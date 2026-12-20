@@ -705,6 +705,10 @@ public final class Executor {
         return ApplicationNames.installed(name)
     }
 
+    /// Closest installed app names for an `open` whose name matched nothing
+    /// (AppNameSuggestions). Replaceable in tests.
+    public var suggestOpen: (String) -> [String] = { ApplicationNames.suggestions($0) }
+
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
     /// bring it forward (drive); background opens without taking focus.
     /// Returns an error string or nil. Replaceable in tests.
@@ -777,7 +781,13 @@ public final class Executor {
                 }
                 target = .link(url: url, browser: browser)
             } else {
-                guard let resolved = resolveOpen(name) else { return fail("open_not_found") }
+                guard let resolved = resolveOpen(name) else {
+                    // "open_not_found: IntelliJ IDEA Ultimate, IntelliJ IDEA CE":
+                    // the brain reads the code before the colon and shows the
+                    // names as "did you mean". Nothing is opened.
+                    let close = suggestOpen(name)
+                    return fail(close.isEmpty ? "open_not_found" : "open_not_found: " + close.joined(separator: ", "))
+                }
                 target = resolved
             }
         } catch let error as OpenTarget.LinkError {

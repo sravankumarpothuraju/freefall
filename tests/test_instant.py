@@ -586,6 +586,13 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
         ("Open Notes.", 'open "Notes"', "open_not_found", "no app or folder"),
         ("Open Amazon.com.", 'open "https://Amazon.com"', "open_not_found", "no app or folder"),
         ("open YouTube", 'open "YouTube"', "off_target_app", "only acts in its target app"),
+        # The client lists the closest installed apps after the code.
+        (
+            "open intellj",
+            'open "intellj"',
+            "open_not_found: IntelliJ IDEA Ultimate, IntelliJ IDEA CE",
+            "no app or folder by that name; did you mean “IntelliJ IDEA Ultimate” or “IntelliJ IDEA CE”?",
+        ),
     ],
 )
 def test_open_refusals_stay_instant_and_never_call_planner(

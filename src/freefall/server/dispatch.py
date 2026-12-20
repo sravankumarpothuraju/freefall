@@ -394,11 +394,38 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+def open_suggestions(error) -> list[str]:
+    """Installed app names a client sent with `open_not_found: A, B, C`
+    (closest first), else []. Suggestions only: nothing was opened."""
+    if not isinstance(error, str):
+        return []
+    code, sep, detail = error.partition(":")
+    if code.strip() != "open_not_found" or not sep:
+        return []
+    names = [n.strip() for n in detail.split(",")]
+    return [n[:80] for n in names if n and n.isprintable()][:3]
+
+
+def did_you_mean(names) -> str:
+    """'did you mean A, B or C?' for `open_suggestions`, else ''."""
+    if not names:
+        return ""
+    quoted = [f"“{n}”" for n in names]
+    listed = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " or " + quoted[-1]
+    return f"did you mean {listed}?"
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    hint = RECOVERY_HINTS.get(error.split(":")[0].strip())
+    if hint and (names := open_suggestions(error)):
+        hint += (
+            " Installed apps with a close name: " + ", ".join(f'"{n}"' for n in names) + ". If one is what the "
+            "user asked for, open it by that exact name; if you are not sure which, ask with say."
+        )
+    return hint
 
 
 def client_to_session(at, frame):

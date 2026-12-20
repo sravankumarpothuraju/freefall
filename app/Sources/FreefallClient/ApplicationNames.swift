@@ -61,4 +61,23 @@ enum ApplicationNames {
         guard hits.count == 1, let url = hits.first else { return nil }
         return .app(path: url.path)
     }
+
+    /// Closest installed app names (filenames without ".app") for a name that
+    /// matched nothing, for the "did you mean" part of `open_not_found`. Only
+    /// suggests: nothing here opens an app.
+    static func suggestions(_ name: String, directories: [String] = OpenTarget.appDirectories(
+        home: FileManager.default.homeDirectoryForCurrentUser.path
+    )) -> [String] {
+        let query = name.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty, !query.contains("/"), !query.hasPrefix("~") else { return [] }
+        let fm = FileManager.default
+        var names: [String] = []
+        for dir in directories {
+            let entries = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+            for entry in entries where (entry as NSString).pathExtension.lowercased() == "app" {
+                names.append((entry as NSString).deletingPathExtension)
+            }
+        }
+        return AppNameSuggestions.closest(to: query, among: names)
+    }
 }

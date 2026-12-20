@@ -41,7 +41,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -1392,7 +1392,10 @@ class Session:
                         else "stopped"
                     )
                 )
+                close = did_you_mean(open_suggestions(why))
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                if close:
+                    why = f"{why}; {close}"
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
