@@ -377,6 +377,8 @@ RECOVERY_HINTS = {
     "in an app that is already open.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
+    "self_target": "Freefall's own window is in front, so that would quit or close Freefall itself. Bring the app "
+    'you mean to the front first with open "App name", then press the keys again.',
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
@@ -417,9 +419,14 @@ def did_you_mean(names) -> str:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    hint = RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    # self_target: the client sent nothing (it refused to close Freefall
+    # itself), so Drive may recover too: the planner brings the app forward.
+    if mode not in ("background", "dry-run") and not (code == "self_target" and mode == "drive"):
+        return None
+    hint = RECOVERY_HINTS.get(code)
     if hint and (names := open_suggestions(error)):
         hint += (
             " Installed apps with a close name: " + ", ".join(f'"{n}"' for n in names) + ". If one is what the "
