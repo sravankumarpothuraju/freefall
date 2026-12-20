@@ -182,6 +182,18 @@ public final class Executor {
             return base == "fn" || base == "globe" ? nil : base
         })
     }
+    /// ⌘Q quits and ⌘W closes whatever app is in front. When that is
+    /// Freefall itself (the user just typed into its popover), the chord would
+    /// quit or close Freefall mid-task instead of the app the user meant, so it
+    /// is never sent; the model is told to bring the app forward first.
+    static let selfTargetRefused = "self_target: Freefall is in front, so this would quit or close Freefall itself; "
+        + "bring the app to close to the front first (open \"App name\"), then press the keys again"
+    /// True when `keys` contain ⌘Q or ⌘W (also ⌘⌥W, ⌘⇧W and the like).
+    static func quitsOrCloses(_ keys: [String]) -> Bool {
+        let set = chordKeys(keys)
+        return set.contains("cmd") && (set.contains("q") || set.contains("w"))
+    }
+
     /// Why these keys down together are never sent, or nil.
     static func refusedChord(_ keys: [String], appOnly: Bool) -> String? {
         let set = chordKeys(keys)
@@ -268,6 +280,12 @@ public final class Executor {
         if mode != .dryRun && mode != .guide {
             if case .press(let keys) = cmd, let why = Self.refusedChord(held.keys + keys, appOnly: keysStayInApp) {
                 return ExecOutcome(ok: false, error: why, via: "none")
+            }
+            if case .press(let keys) = cmd, Self.quitsOrCloses(held.keys + keys), frontmostPID() == ownPID {
+                return ExecOutcome(ok: false, error: Self.selfTargetRefused, via: "none")
+            }
+            if case .hold(let key) = cmd, Self.quitsOrCloses(held.keys + [key]), frontmostPID() == ownPID {
+                return ExecOutcome(ok: false, error: Self.selfTargetRefused, via: "none")
             }
             if case .type = cmd, shortcutModifierHeld {
                 return ExecOutcome(ok: false, error: Self.modifiedTypeRefused, via: "none")

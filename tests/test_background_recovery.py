@@ -193,6 +193,16 @@ def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
     assert len(seen) == 1
 
 
+def test_self_target_is_recoverable_in_drive_too():
+    err = 'self_target: Freefall is in front, so this would quit or close Freefall itself'
+    for mode in ("drive", "background", "dry-run"):
+        assert recoverable(err, mode) == RECOVERY_HINTS["self_target"]
+    assert 'open "App name"' in RECOVERY_HINTS["self_target"]
+    assert recoverable(err, "guide") is None
+    # Other refusals still stop a Drive run, as before.
+    assert recoverable("open_not_found", "drive") is None and recoverable("off_target_app", "drive") is None
+
+
 def test_recoverable_table_and_prompts():
     assert recoverable("no_target_app", "background") == RECOVERY_HINTS["no_target_app"]
     assert recoverable("off_target_app", "background") and recoverable("open_not_found", "dry-run")
