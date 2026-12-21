@@ -1400,6 +1400,8 @@ class Brain:
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.action == "deny" and verdict.reason.endswith("(not confirmed)"):
+            timing.extra["not_confirmed"] = True  # dispatch.stop_reason says so
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:

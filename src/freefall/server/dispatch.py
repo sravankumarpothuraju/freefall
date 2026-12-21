@@ -417,6 +417,18 @@ def did_you_mean(names) -> str:
     return f"did you mean {listed}?"
 
 
+def stop_reason(line, error, extra):
+    """Why a run stopped on a refused or failed line, in the user's words.
+    Live, a confirmation whose countdown ran out read "command failed or
+    denied", which looked like a bug; the user never saw that it was waiting
+    for them."""
+    if extra.get("not_confirmed"):
+        return f"not approved: {line} needed your OK (you said no, or the countdown ran out)"
+    if error:
+        return f"{line} failed ({str(error).split(':')[0].strip()})"
+    return f"blocked for safety: {line}"
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str):
@@ -603,7 +615,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(stop_reason(cmd.raw, error, timing.extra))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -642,7 +654,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger(stop_reason("type", "type_too_long", {}))
         return True
 
     async def report(self, timing):
