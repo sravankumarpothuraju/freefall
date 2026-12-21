@@ -644,6 +644,10 @@ class Brain:
         self.hints.append(f"User most likely means: {answers[0].choice}{where}")
         self.print(f"target -> {answers[0].choice}{where}")
 
+    def turn_hints(self) -> list[str]:
+        """The hints for the turn about to start."""
+        return self.hints
+
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
         """Guide mode never acts: True for every line it does not allow.
@@ -1759,6 +1763,7 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        hints = self.turn_hints()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1771,7 +1776,7 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
@@ -1782,7 +1787,7 @@ class Brain:
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{**parts, "hints": [h for h in hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
         images = list(frames) + self.extra_images
