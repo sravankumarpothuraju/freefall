@@ -31,6 +31,14 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
     return any(rms_dbfs(pcm[i : i + step]) > SILENCE_DBFS for i in range(0, len(pcm), step))
 
 
+def describe_recording(pcm: bytes, rate: int) -> str:
+    """Length and loudest 30 ms of a recording, for brain.log. No words."""
+    step = max(2, int(rate * _WINDOW_S) * 2)
+    peak = max((rms_dbfs(pcm[i : i + step]) for i in range(0, len(pcm), step)), default=-120.0)
+    level = "silent" if peak <= -120 else f"loudest {peak:.0f} dBFS"
+    return f"{len(pcm) / 2 / rate:.1f} s, {level}{'' if peak > SILENCE_DBFS else ', too quiet to be speech'}"
+
+
 # [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
 _TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
 

@@ -30,6 +30,7 @@
 > | Say why a run stopped | A confirmation that timed out read "command failed or denied", which looked like a bug | [#10](https://github.com/sravankumarpothuraju/freefall/pull/10) |
 > | Type numbers one key at a time | Calculator reads one character per key event, so `12*34=` arrived as `1` | [#11](https://github.com/sravankumarpothuraju/freefall/pull/11) |
 > | Keep keys in the app the task opened | After a stray click, typing and Return went to a chat window behind and sent a message | [#12](https://github.com/sravankumarpothuraju/freefall/pull/12) |
+> | Log why push to talk heard nothing | A dead microphone and a lost request looked the same; the log now has length and level, never words | [#13](https://github.com/sravankumarpothuraju/freefall/pull/13) |
 >
 > Everything else in this README describes the original project.
 
