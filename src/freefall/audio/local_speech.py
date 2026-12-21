@@ -337,6 +337,29 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+def token_limit(seconds: float) -> int:
+    """The most tokens a recording this long can need. Whisper never ends its
+    answer on audio without words: it wrote its full 448 tokens, 6 s for a 2 s
+    clip, and the real request waited behind it. 20 a second is well above fast
+    speech, also in scripts that take several tokens per letter."""
+    return min(448, 24 + int(seconds * 20))
+
+
+def limit_decoding(asr, seconds) -> None:
+    """Caps onnx-asr's Whisper decoder at token_limit(seconds()). The library
+    (pinned in pyproject.toml) has no option for it; without its `_decoding`
+    nothing changes."""
+    inner = getattr(asr, "asr", asr)
+    decode = getattr(inner, "_decoding", None)
+    if decode is None:
+        return
+
+    def capped(features, tokens, max_length=448):
+        return decode(features, tokens, min(max_length, token_limit(seconds())))
+
+    inner._decoding = capped
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -352,6 +375,9 @@ class Model:
         self.asr = onnx_asr.load_model(
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
+        self.seconds = 0.0  # length of the recording being transcribed (_run holds the lock)
+        if spec.startswith("whisper:"):
+            limit_decoding(self.asr, lambda: self.seconds)
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
         np = self.np
@@ -361,6 +387,7 @@ class Model:
             wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
         if len(wave) < RATE // 10:
             return ""
+        self.seconds = len(wave) / RATE
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()

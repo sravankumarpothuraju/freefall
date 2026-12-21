@@ -85,6 +85,7 @@ class EarlyTranscriber:
     stt: STT
     rate: int
     pause_ms: int = 250
+    min_voice_ms: int = 150  # less is a mouse click or a knock, not words: no early run for it
     margin_db: float = 12.0  # above the noise floor counts as voice
     min_db: float = -45.0  # absolute floor for voice
     after_margin_db: float = 6.0  # quiet is at most this far above the floor ...
@@ -92,6 +93,7 @@ class EarlyTranscriber:
     noise_db: float = -60.0
     stats: EarlyStats = field(default_factory=EarlyStats)
     _heard: bool = False
+    _voiced: int = 0  # samples of voice so far
     _silent: int = 0  # samples of quiet since the last voiced window
     _snap_len: int | None = None  # bytes of the recording the running transcription covers
     _valid: bool = False  # only quiet audio arrived after the snapshot
@@ -129,6 +131,7 @@ class EarlyTranscriber:
                 continue
             if level == "voice":
                 self._heard = True
+                self._voiced += step // 2
             self._silent = 0
             if self._snap_len is not None and self._valid:
                 # They went on talking, maybe softly: the early transcript is
@@ -137,6 +140,7 @@ class EarlyTranscriber:
                 self.stats.discarded += 1
         if (
             self._heard
+            and self._voiced * 1000 >= self.min_voice_ms * self.rate
             and self._silent * 1000 >= self.pause_ms * self.rate
             and not self._valid
             and (self._task is None or self._task.done())
