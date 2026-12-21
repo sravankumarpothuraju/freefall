@@ -21,7 +21,7 @@ from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, describe_recording, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
@@ -702,6 +702,12 @@ class Session:
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
             if not text:
+                if transcript is None:
+                    # Length and level only, never words: a silent microphone
+                    # and an unclear recording look the same on screen.
+                    log(f"push to talk: No speech heard ({describe_recording(pcm, 24000)})")
+                else:
+                    log("push to talk: No speech heard (on-device transcript was empty)")
                 await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
@@ -817,9 +823,11 @@ class Session:
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
+                    log("push to talk: Still transcribing the last recording; this one was dropped")
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
                 if not self.audio:
+                    log("push to talk: No audio arrived from the microphone")
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
