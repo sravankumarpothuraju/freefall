@@ -96,3 +96,16 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+/// Live: a task cut off by a quit stayed under Now, its timer at 1355 minutes.
+@Test func tasksLeftUnfinishedByAQuitAreStoppedAtLaunch() {
+    let start = Date(timeIntervalSince1970: 1000)
+    let done = TaskRecord(id: "d", title: "Done", state: "done", started: start, ended: start.addingTimeInterval(4), mode: "drive")
+    let tasks = TaskBook.closingUnfinished([
+        TaskRecord(id: "a", title: "Close system settings.", state: "active", started: start, mode: "drive"),
+        TaskRecord(id: "q", title: "Next", state: "queued", started: start, mode: "drive"), done,
+    ])
+    #expect(tasks.map(\.state) == ["stopped", "stopped", "done"])
+    #expect(tasks[0].duration == 0 && tasks[0].notes == [TaskBook.closedNote])
+    #expect(tasks[2] == done)
+}

@@ -52,6 +52,22 @@ struct PendingText: Equatable, ExpressibleByStringLiteral {
 enum TaskBook {
     static func run(session: String?, task: String) -> String { "\(session ?? "")/\(task)" }
 
+    static let closedNote = "Freefall closed before this finished"
+
+    /// At launch no task is running. One left "active" (Freefall quit or
+    /// crashed mid-task) stayed under Now with its timer counting for days.
+    /// When it really ended is unknown, so no made-up duration is shown.
+    static func closingUnfinished(_ tasks: [TaskRecord]) -> [TaskRecord] {
+        tasks.map { t in
+            guard t.state == "active" || t.state == "queued" else { return t }
+            var t = t
+            t.state = "stopped"
+            t.ended = t.ended ?? t.started
+            t.notes.append(closedNote)
+            return t
+        }
+    }
+
     /// Applies a task update; a task first seen gets a new record (fresh
     /// UUID, start time and mode) even when an older run had the same task id.
     static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
@@ -518,7 +534,7 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        tasks = TaskBook.closingUnfinished(HistoryStore.load())
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
