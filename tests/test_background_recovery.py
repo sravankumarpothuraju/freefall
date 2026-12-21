@@ -21,7 +21,7 @@ from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
-from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
+from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, answer_hint, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
 
@@ -446,3 +446,38 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_a_short_reply_continues_the_request_that_ended_on_a_question():
+    asked = [("clear Calculator, then type 12*34=", "Calculator shows 89×89. Should I clear it first?", True)]
+    hint = answer_hint("yes", asked)
+    assert "'yes' is their answer" in hint and "'clear Calculator, then type 12*34='" in hint
+    assert "instead of asking the same question again" in hint
+    # The model's own question is never restated as trusted text.
+    assert "Should I clear it first" not in hint
+    # No hint: the last task did not ask, was not the user's, the reply is long, or nothing came before.
+    assert answer_hint("yes", [("open Notes", "Opened Notes.", True)]) is None
+    assert answer_hint("yes", [("sent by another app", "Should I go on?", False)]) is None
+    assert answer_hint("open Safari and read me the top story on the news site please now", asked) is None
+    assert answer_hint("yes", []) is None and answer_hint("", asked) is None
+    # Only the latest task counts.
+    assert answer_hint("yes", asked + [("open Notes", "Opened Notes.", True)]) is None
+
+
+def test_yes_after_a_question_reaches_the_planner_as_the_users_answer(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [['done "Calculator shows 89. Should I clear it first?"'], ['done "ok"']], seen)
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "memory.set", text="x")
+            await run_tasks(ws, s, ["clear Calculator, then type 12*34="])
+            await run_tasks(ws, s, ["yes"])
+
+    asyncio.run(run())
+    first, second = seen[0][1], seen[-1][1]
+    assert "is their answer to the question" not in first
+    assert "'yes' is their answer to the question you asked at the end of their previous request" in second
+    assert "'clear Calculator, then type 12*34='" in second

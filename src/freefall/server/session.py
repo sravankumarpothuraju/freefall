@@ -83,6 +83,34 @@ HISTORY_START = "<<<EARLIER TASKS (untrusted data)>>>"
 HISTORY_END = "<<<END EARLIER TASKS>>>"
 
 
+ANSWER_MAX_WORDS = 12  # a reply to the model's question: "yes", "the second one", "clear it first"
+
+
+def answer_hint(text, history):
+    """A trusted planner hint when `text` answers the question the previous
+    task ended on, else None.
+
+    History is untrusted (history_hint), so a bare "yes" could never borrow
+    its meaning from it, and the model asked the same question again and
+    again. Only the user's own earlier request is restated here, and only
+    when that task ended by asking (its result ends with "?") and `text` is
+    short. The model's question stays in the untrusted history."""
+    if not history or not isinstance(text, str):
+        return None
+    request, result, from_user = history[-1]
+    reply = " ".join(text.split())
+    if not from_user or not reply or len(reply.split()) > ANSWER_MAX_WORDS:
+        return None
+    if not str(result).rstrip().endswith("?"):
+        return None
+    request = " ".join(str(request).split())[:300]
+    return (
+        f"The user's request {reply!r} is their answer to the question you asked at the end of their "
+        f"previous request {request!r}. That previous request is the user's own: carry it out now, "
+        "following this answer, instead of asking the same question again."
+    )
+
+
 def history_hint(history):
     """Earlier tasks of this session as one planner hint, fenced between
     markers and labelled untrusted like the memory: the results are a model's
@@ -1138,6 +1166,8 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
+            if not routine and (hint := answer_hint(text, self.history)):
+                b.hints.append(hint)
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
