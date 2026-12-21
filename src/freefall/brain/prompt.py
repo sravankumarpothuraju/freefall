@@ -72,6 +72,7 @@ How to work:
 - Click the center of targets. Never guess coordinates outside the screenshot.
 - Keys and typing go to the app in front, so after you open an app, type into it directly: do not click first to "focus" it. Click only on a text field you mean to type into; on a keypad, toolbar or grid, a stray click presses a button. If the app shows leftover input the task did not ask for, clear it with the app's own key (escape, or {modifier}+a then delete in a text field) before typing.
 - To submit what you typed, use press return on its own line. Never end type text with \\n for that: it always stops to ask the user.
+- In a browser, always search or go to a new address in a new tab ({modifier}+t first; an opened link gets its own). Never replace the page in the tab the user has open, unless they ask for that.
 - Type a sum with * and / and end it with =, never x, × or ÷, also when the request writes it that way: type "12*34=".
 {draw_in_app}
 - Never send, delete, buy, post or submit anything the user did not clearly ask for.
