@@ -330,3 +330,57 @@ async def until_frame(s, seq):
             return
         await asyncio.sleep(0.01)
     raise AssertionError(f"frame {seq} never reached the ring")
+
+
+def still_after(frames, quiet=0.1, most=0.4):
+    """Seconds _still waits, and the newest frame then. `frames`: (delay,
+    changed) pushed one after the other once the first change was seen."""
+    from types import SimpleNamespace
+
+    from freefall.brain.loop import Brain
+    from freefall.clock import SessionClock
+
+    async def go():
+        clock, ring = SessionClock(), FrameRing()
+
+        def push(changed):
+            ring.push(Frame(jpeg=jpeg("white"), width=128, height=96, t=clock.now(), changed=changed))
+
+        push(True)
+        brain = SimpleNamespace(
+            ring=ring,
+            clock=clock,
+            cfg=SimpleNamespace(settle_quiet_s=quiet, settle_max_s=most),
+            killswitch=SimpleNamespace(stopped=False),
+        )
+
+        async def later():
+            for delay, changed in frames:
+                await asyncio.sleep(delay)
+                push(changed)
+
+        sender = asyncio.create_task(later())
+        t0 = time.perf_counter()
+        await Brain._still(brain, ring.newest())
+        took, seq = time.perf_counter() - t0, ring.newest().seq
+        sender.cancel()
+        return took, seq - 1
+
+    return asyncio.run(go())
+
+
+def test_the_next_turn_waits_for_the_finished_picture():
+    # Live: `type "99*99="` changed the screen at once and showed the result
+    # one frame later; the turn had already started on the first picture.
+    took, frames = still_after([(0.05, True)])
+    assert frames == 1 and 0.14 <= took < 0.35
+
+
+def test_a_still_screen_costs_only_the_quiet_time():
+    took, _ = still_after([(0.05, False)])  # a frame without a change is quiet
+    assert 0.09 <= took < 0.2
+
+
+def test_a_screen_that_never_rests_is_not_waited_for():
+    took, _ = still_after([(0.05, True)] * 20)
+    assert 0.38 <= took < 0.6
