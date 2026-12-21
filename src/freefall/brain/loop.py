@@ -178,6 +178,10 @@ class BrainConfig:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    # After the first change, the screen must stay still this long before the
+    # next turn looks at it, but the wait is never longer than settle_max_s.
+    settle_quiet_s: float = 0.35  # the app sends at most 4 frames a second
+    settle_max_s: float = 0.8
     dry_run: bool = True
     verify_done: bool = True
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
@@ -2170,6 +2174,8 @@ class Brain:
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
             )
+            if changed is not None:
+                await self._still(changed)
             moved = self._moved_since_mutation(self._last_posted_client_t)
             if changed is None and not moved and self._last_mutating_cmd is not None:
                 cmd = self._last_mutating_cmd
@@ -2188,6 +2194,21 @@ class Brain:
                     )
             self._last_mutating_cmd = None
         return no_change
+
+    async def _still(self, changed: Frame) -> None:
+        """Wait until no changed frame came for settle_quiet_s, at most
+        settle_max_s. The first one can be half way: live, the turn after
+        `type "99*99="` started 50 ms later on a picture without the result,
+        and the model clicked and typed the sum again (7 s)."""
+        deadline = self.clock.now() + self.cfg.settle_max_s
+        while (left := deadline - self.clock.now()) > 0 and not self.killswitch.stopped:
+            seq = changed.seq
+            later = await self.ring.wait_for(
+                lambda f, seq=seq: f.changed and f.seq > seq, min(self.cfg.settle_quiet_s, left)
+            )
+            if later is None:
+                return
+            changed = later
 
     async def screen_moved(self) -> bool | None:
         """After the last action line that ran: True when a changed frame
