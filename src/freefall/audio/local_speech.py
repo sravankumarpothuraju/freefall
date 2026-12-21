@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import importlib.metadata
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -360,6 +361,21 @@ def limit_decoding(asr, seconds) -> None:
     inner._decoding = capped
 
 
+def whisper_languages(asr) -> tuple[str, ...]:
+    """The languages a loaded Whisper can be told, from its own token list
+    ("<|en|>"); () for another kind of model."""
+    tokens = getattr(getattr(asr, "asr", asr), "_tokens", None) or {}
+    return tuple(t[2:-2] for t in tokens if re.fullmatch(r"<\|[a-z]{2,3}\|>", t))
+
+
+def looped(text: str) -> bool:
+    """Whisper stuck on one syllable, not words: live, an English request came
+    out as 50 times the same Hindi letters. One piece with a letter in it,
+    10 or more times in a row, over at least half the text."""
+    m = re.search(r"(?=\S*[^\W\d_])(\S{1,12}?\s?)\1{9,}", text)
+    return m is not None and any(c.isalpha() for c in m[1]) and 2 * len(m[0]) >= len(text)
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -378,6 +394,8 @@ class Model:
         self.seconds = 0.0  # length of the recording being transcribed (_run holds the lock)
         if spec.startswith("whisper:"):
             limit_decoding(self.asr, lambda: self.seconds)
+        # Models that must be told the language, and Whisper, which can be.
+        self.languages = m.languages or whisper_languages(self.asr)
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
         np = self.np
@@ -389,8 +407,16 @@ class Model:
             return ""
         self.seconds = len(wave) / RATE
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
-        return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        options = {"language": language_hint} if language_hint in self.languages else self.options
+        text = str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        if not looped(text):
+            return text
+        # Most likely the wrong language was detected: once more in the
+        # user's own. Still stuck, or it was told the language: no words.
+        if options or not self.languages:
+            return ""
+        text = str(self.asr.recognize(wave, sample_rate=RATE, language=language(self.languages))).strip()
+        return "" if looped(text) else text
 
 
 _model: Model | None = None
