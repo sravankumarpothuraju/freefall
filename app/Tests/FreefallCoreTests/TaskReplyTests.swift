@@ -10,6 +10,7 @@ struct TaskReplyTests {
         #expect(reply([#"instant: open "Notes" (ok)"#]) == "Opened Notes")
         #expect(reply([#"instant: open "https://www.google.com/search?q=C%2B%2B+jobs+near+me" (ok)"#]) == "Searched Google for C++ jobs near me")
         #expect(reply([#"instant: open "https://example.com/a" (ok)"#]) == "Opened example.com")
+        #expect(reply([#"instant: open "https://claude.ai/new?q=hi" (ok)"#]) == "Opened Claude with your question")
         #expect(reply(["Best pizza results are showing."]) == "Best pizza results are showing.")
     }
 

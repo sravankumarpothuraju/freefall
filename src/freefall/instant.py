@@ -14,7 +14,12 @@
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
+    ask Claude | ask Claude X  -> open "https://claude.ai/new?q=..."
+                                  (alone: about the last request that failed)
     google X | search google (or the web) for X | search for X on google
+    open Calculator and type 25 times 4 | calculate 25 times 4
+                               -> open "Calculator", clear it, type "25*4="
+                                  (macOS; plain arithmetic only, sums.py)
     open <browser> and search for X
                                -> open "https://www.google.com/search?q=X"
                                   (a named browser must be the default one)
@@ -45,6 +50,7 @@ from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
+from .sums import match_sum
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
@@ -199,6 +205,40 @@ def web_search(request: str, default_browser: Callable[[], str | None] | None = 
     return "https://www.google.com/search?q=" + quote_plus(q)
 
 
+CLAUDE = "https://claude.ai/new"
+# Speech-to-text also writes the name as "Claud", "Clawed" or "Cloud".
+_ASK_CLAUDE = re.compile(
+    r"ask\s+(?:claude|claud|clawed|cloud)(?:\s+(?:for\s+(?:help|ideas|suggestions)|about\s+(?:it|this|that)|instead))?",
+    re.I,
+)
+_ASK_CLAUDE_TOPIC = re.compile(r"ask\s+(?:claude|claud|clawed)\s*[,:]?\s+(?P<q>.+)", re.I)
+
+
+def ask_claude(request: str, failed: tuple[str, str] | None = None) -> str | None:
+    """The Claude address with a question filled in, else None. "Ask Claude"
+    alone takes the user's last request that failed, as (request, reason).
+    Only these words send anything: a failure never opens it by itself."""
+    s = " ".join(request.split()).rstrip(" .!")
+    if _ASK_CLAUDE.fullmatch(s):
+        if failed is None:
+            return CLAUDE
+        what, why = (" ".join(t.split()).rstrip(" .") for t in failed)
+        ask = f'My Mac voice assistant could not do "{what[:70]}". How can I do it?'
+        # The reason in as many whole words as the address has room for.
+        words = why.split()
+        while words:
+            longer = f'My Mac voice assistant could not do "{what[:70]}": {" ".join(words)}. How can I do it?'
+            if len(CLAUDE + "?q=" + quote_plus(longer)) <= MAX_LINK_CHARS:
+                ask = longer
+                break
+            words.pop()
+        return CLAUDE + "?q=" + quote_plus(ask)
+    m = _ASK_CLAUDE_TOPIC.fullmatch(s)
+    if m is None or not m["q"].isprintable():
+        return None
+    return CLAUDE + "?q=" + quote_plus(m["q"])
+
+
 def default_browser() -> str | None:
     """This Mac's default browser (its path); None elsewhere or when unknown."""
     if sys.platform != "darwin":
@@ -236,8 +276,8 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
-    text: str = ""  # open: the name; type: the text
+    kind: str  # open | scroll | press | click | type | repeat | sum
+    text: str = ""  # open: the name; type: the text; sum: the keys
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -264,6 +304,7 @@ def match(
     platform: str | None = None,
     app: str | None = None,
     browser: Callable[[], str | None] | None = None,
+    failed: tuple[str, str] | None = None,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -274,6 +315,7 @@ def match(
     the client reports; None: unknown). Find, back, forward, reload and new
     tab match only when it is a known browser (BROWSER_ONLY).
     `browser` looks up the default browser (web_search); None: unknown.
+    `failed` is the last request that failed and why (ask_claude).
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -282,8 +324,10 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
-    if link := web_search(request, browser):
+    if link := ask_claude(request, failed) or web_search(request, browser):
         return Intent("open", text=link)
+    if resolve_platform(platform) == "macos" and (keys := match_sum(request)):
+        return Intent("sum", text=keys)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -470,6 +514,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
+    if k == "sum":
+        # Its window needs a moment before it takes keys. Escape clears what
+        # is left of the last sum, and a half-typed one needs it twice.
+        return ['open "Calculator"', "wait 400", "press escape", "press escape", "type " + quote(intent.text)]
     if k == "open":
         if error := link_error(intent.text):
             raise InstantError(error)

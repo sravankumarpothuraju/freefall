@@ -20,7 +20,9 @@ import Testing
                      "audio_empty", "capture_start", "task", "error", "something_new"] {
             let n = CompanionNotice.error(code: code, message: long)
             #expect(n.short.count <= CompanionNotice.limit, "\(code): \(n.short)")
-            #expect(!n.short.isEmpty && n.full == long.trimmingCharacters(in: .whitespaces))
+            // Only a task that got stuck offers Claude.
+            let offer = ["stuck", "max_turns"].contains(code) ? ". " + CompanionNotice.askClaude : ""
+            #expect(!n.short.isEmpty && n.full == long.trimmingCharacters(in: .whitespaces) + offer)
         }
     }
 

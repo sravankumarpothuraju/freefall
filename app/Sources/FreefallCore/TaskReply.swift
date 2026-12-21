@@ -29,6 +29,7 @@ public enum TaskReply {
                .replacingOccurrences(of: "+", with: " ").removingPercentEncoding, !q.isEmpty {
             return "Searched Google for \(q)"
         }
+        if host == "claude.ai" { return "Opened Claude with your question" }
         return "Opened \(host)"
     }
 }

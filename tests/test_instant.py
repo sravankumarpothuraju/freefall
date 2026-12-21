@@ -724,3 +724,45 @@ def test_the_model_is_told_to_search_in_a_new_tab(platform, key):
 
     text = system_prompt("px", platform=platform, app_client=True)
     assert f"in a new tab ({key} first" in text and "Never replace the page" in text
+
+
+def test_ask_claude_fills_in_the_last_request_that_failed():
+    from urllib.parse import parse_qs, urlsplit
+
+    def ask(text, failed=None):
+        m = instant.match(text, platform="macos", failed=failed)
+        assert m is not None and instant.plan(m, 1280, 720)  # fits the address limit
+        assert m.text.startswith("https://claude.ai/new")
+        return parse_qs(urlsplit(m.text).query).get("q", [None])[0]
+
+    failed = ("Open RustDesk and connect to my PC.", "RustDesk could not connect: the PC may be offline. " * 8)
+    for text in ("Ask Claude.", "ask cloud", "ask Claude for help", "ask claude about this"):
+        q = ask(text, failed)
+        assert q.startswith('My Mac voice assistant could not do "Open RustDesk and connect to my PC": RustDesk could')
+        assert q.endswith("How can I do it?")
+    assert ask("ask Claude") is None  # nothing failed: an empty chat
+    assert ask("Ask Claude how to resize a photo on a Mac.") == "how to resize a photo on a Mac"
+    assert ask("ask Claude", ("x" * 500, "é" * 500))
+    assert instant.match("open Claude", platform="macos") == instant.Intent("open", text="Claude")
+    assert instant.match("ask cloud storage to sync", platform="macos") is None
+
+
+def test_a_failure_is_kept_for_ask_claude_and_never_opens_it_by_itself(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run") as (ws, s):
+            await send(ws, "input.text.append", text="open Zzyzx")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c, ok=False, error="open_not_found")
+            await until(ws, "error", code="instant")
+            await asyncio.wait_for(s.job, 1)
+            assert s.serial == 1 and s.failed[0] == "open Zzyzx"
+            await send(ws, "input.text.append", text="ask Claude")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"].startswith('open "https://claude.ai/new?q=') and "Zzyzx" in c["line"]
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())

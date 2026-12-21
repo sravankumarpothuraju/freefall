@@ -76,6 +76,8 @@ public struct CompanionNotice: Equatable, Sendable {
     static let slowStep = "Try again, or pick a faster model."
     static let networkStep = "Check your connection or proxy, then try again."
 
+    static let askClaude = "Say “ask Claude” for ideas."
+
     static func modelProblem(_ lower: String) -> (short: String, step: String)? {
         if lower.contains("401") || lower.contains("403") || lower.contains("api key") || lower.contains("unauthorized") {
             return ("The model refused the key", keyStep)
@@ -94,6 +96,7 @@ public struct CompanionNotice: Equatable, Sendable {
     static func withNextStep(_ full: String, code: String) -> String {
         let named = ["timeout", "stuck", "max_turns", "unverified", "instant", "insert", "agent_acting", "acting_lock",
                      "audio", "audio_busy", "audio_empty", "capture_start"]
+        if code == "stuck" || code == "max_turns" { return full + (full.hasSuffix(".") ? " " : ". ") + askClaude }
         guard !named.contains(code), let step = modelProblem(full.lowercased())?.step else { return full }
         let known = [keyStep, quotaStep, slowStep, networkStep, "Re-enter the key", "Wait a minute",
                      "Try again in a minute", "Check your connection"]

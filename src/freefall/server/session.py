@@ -37,6 +37,7 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
+from ..sums import answer
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -332,6 +333,7 @@ class Session:
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        self.failed = None  # (request, reason) of the last request, when it failed: "ask Claude"
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -1168,6 +1170,7 @@ class Session:
                 platform=self.platform,
                 app=app,
                 browser=instant.default_browser,
+                failed=self.failed,
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
@@ -1315,10 +1318,12 @@ class Session:
                 self.remember(t, outcome)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
+            self.failed = None
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
+                    self.failed = (t.title, result.summary or "")
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
@@ -1332,6 +1337,7 @@ class Session:
                     # The last thing it told the user is often the reason. It
                     # can quote the screen, so it stays out of the log.
                     message = f"{message}. {b.said[-1]}"[:300]
+                self.failed = (t.title, b.said[-1] if b.said else message)
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
@@ -1419,7 +1425,10 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
-                await b.raw(lines)
+                await b.raw(lines[:1])
+                # Never type a sum anywhere but in the app that was to open.
+                if len(lines) > 1 and not any(m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings):
+                    await b.raw(lines[1:])
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 if spoken and intent.kind == "open" and failed:
                     error = failed[0].extra.get("error")
@@ -1462,9 +1471,13 @@ class Session:
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 if close:
                     why = f"{why}; {close}"
+                self.failed = (t.title, why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+                self.failed = None
+                if intent.kind == "sum" and (result := answer(intent.text)):
+                    self.tasks.note(result, t.id)  # shown next to the pointer
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
