@@ -12,7 +12,7 @@ from freefall.config import Config
 from freefall.server.session import Session, failure_message
 
 
-def finish(result=None, raises=None, monkeypatch=None):
+def finish(result=None, raises=None, monkeypatch=None, said=()):
     async def run():
         session = Session(Config())
         session.emit = AsyncMock()
@@ -25,7 +25,7 @@ def finish(result=None, raises=None, monkeypatch=None):
             return result
 
         try:
-            await session.plan(SimpleNamespace(run=fake_run, cfg=SimpleNamespace(guide=False), said=[]), task)
+            await session.plan(SimpleNamespace(run=fake_run, cfg=SimpleNamespace(guide=False), said=list(said)), task)
             errors = [c.kwargs for c in session.emit.await_args_list if c.args == ("error",)]
             return errors, session.tasks.notes(task.id), session.describe(session.tasks.get(task.id))["state"]
         finally:
@@ -68,6 +68,16 @@ def test_each_status_has_its_own_message(result, message):
     assert errors == [{"code": result.status, "message": message}]
     # An unverified run keeps the model's claim in History, marked as unverified.
     assert notes == (["Not verified: opened Mail"] if result.status == "unverified" else [message])
+
+
+def test_running_out_of_turns_repeats_the_last_thing_it_said(capsys):
+    said = ["Connecting to the PC.", "The remote PC is offline."]
+    errors, notes, _ = finish(RunResult("max_turns", turns=10), said=said)
+    plain = "Stopped after 10 turns without finishing"
+    assert errors == [{"code": "max_turns", "message": f"{plain}. The remote PC is offline."}]
+    assert notes == [plain]
+    err = capsys.readouterr().err
+    assert plain in err and "offline" not in err
 
 
 def test_unexpected_exception_is_named_not_hidden(capsys):
