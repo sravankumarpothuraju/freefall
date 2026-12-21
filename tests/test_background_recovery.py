@@ -523,3 +523,15 @@ def test_planner_is_told_to_type_after_open_without_a_focus_click():
     text = system_prompt()
     assert "do not click first" in text
     assert "a stray click presses a button" in text
+
+
+def test_the_same_request_again_starts_from_the_current_screen():
+    # Live: retrying "open Calculator and type 12*34=" made the model repeat its
+    # earlier "previous attempts were interrupted, should I...?" without acting.
+    asked = "Calculator is open. Should I enter 12 x 34 = now?"
+    history = [("open Notes", "Opened Notes.", True), ("open Calculator and type 12*34=", asked, False)]
+    hint = history_hint(history, "Open calculator and type 12*34= ")
+    assert "open Notes" in hint and asked not in hint
+    assert "judge the current task by the current screenshot" in hint
+    assert history_hint(history[1:], "open Calculator and type 12*34=") is None
+    assert asked in history_hint(history, "do it")  # a follow-up still sees it
