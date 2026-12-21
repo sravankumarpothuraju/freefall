@@ -33,6 +33,8 @@
 > | Log why push to talk heard nothing | A dead microphone and a lost request looked the same; the log now has length and level, never words | [#13](https://github.com/sravankumarpothuraju/freefall/pull/13) |
 > | End tasks cut off by a quit | An interrupted task stayed under Now with its timer at 1355 minutes | [#14](https://github.com/sravankumarpothuraju/freefall/pull/14) |
 > | Send when you pause | A clicked mic needed a second click, so spoken requests got lost | [#15](https://github.com/sravankumarpothuraju/freefall/pull/15) |
+> | Speech: no wait behind an empty clip | A clip without words took 6.2 s to transcribe, now about 1.5 s | [#16](https://github.com/sravankumarpothuraju/freefall/pull/16) |
+> | Report the front app after each command | The model was told the old app was still in front after an `open` | [#17](https://github.com/sravankumarpothuraju/freefall/pull/17) |
 >
 > Everything else in this README describes the original project.
 
