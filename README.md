@@ -14,6 +14,18 @@
   <img src="https://img.shields.io/badge/Linux-preview-555555" alt="Linux preview">
 </p>
 
+> ### About this fork
+> This is [Sravan Kumar Pothuraju](https://github.com/sravankumarpothuraju)'s fork of [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) (MIT). I run Freefall daily on macOS 27 and fix the problems I hit. Every change below comes from a real failure found while using it, with tests.
+>
+> | Change | What was wrong | Pull request |
+> |---|---|---|
+> | Never send ⌘Q / ⌘W to Freefall itself | "Close System Settings" typed into the popover quit **Freefall** mid-task (safety bug) | [#1](https://github.com/sravankumarpothuraju/freefall/pull/1) |
+> | A short reply continues the task | Answering "yes" to the assistant's question started a new task, so it asked the same question forever | [#2](https://github.com/sravankumarpothuraju/freefall/pull/2) |
+> | Honest step labels | History said "Opened System Settings" in a dry run and for a failed open | [#3](https://github.com/sravankumarpothuraju/freefall/pull/3) |
+> | "Did you mean …?" for app names | "open intellj" failed with no hint; now suggests IntelliJ IDEA CE / Ultimate, never opens a guess | [#4](https://github.com/sravankumarpothuraju/freefall/pull/4) |
+>
+> Everything else in this README describes the original project.
+
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
 
 <p align="center">
