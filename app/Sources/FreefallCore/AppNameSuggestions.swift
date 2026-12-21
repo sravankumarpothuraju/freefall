@@ -4,6 +4,8 @@ import Foundation
 /// error can say "did you mean ...". Suggestions only: `open` still needs an
 /// exact name (ApplicationNames), so a typo or a misheard name never opens a
 /// different app by itself. The user or the model picks one and says it again.
+/// One exception, decided by the brain (`misheard_app` in dispatch.py): a
+/// spoken `open` with exactly one app name a single letter off.
 ///
 /// A candidate is close when the query, ignoring case, spaces and punctuation,
 /// is within a few edits of the whole name, of the name's start, or of one of

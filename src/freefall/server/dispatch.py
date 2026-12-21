@@ -410,6 +410,34 @@ def open_suggestions(error) -> list[str]:
     return [n[:80] for n in names if n and n.isprintable()][:3]
 
 
+def misheard_app(heard: str, names) -> str | None:
+    """The one app a spoken name must have meant ("nodes" -> Notes), else None.
+
+    Only a whole name one letter off, with the same first letter and at least
+    4 letters, and only when no other suggestion is that close, not even in one
+    of its words. Anything less sure stays a question ("did you mean")."""
+
+    def plain(s: str) -> str:
+        return "".join(c for c in s.lower() if c.isalnum())
+
+    def near(a: str, b: str) -> bool:  # at most one letter changed, added or missing
+        if len(a) > len(b):
+            a, b = b, a
+        if len(b) - len(a) > 1:
+            return False
+        i = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), len(a))
+        return a[i + (len(a) == len(b)) :] == b[i + 1 :]
+
+    q = plain(heard)
+    if len(q) < 4:
+        return None
+    close = [n for n in names if near(q, plain(n)) or any(near(q, plain(w)) for w in n.split())]
+    if len(close) != 1:
+        return None
+    n = plain(close[0])
+    return close[0] if near(q, n) and n[:1] == q[:1] else None
+
+
 def did_you_mean(names) -> str:
     """'did you mean A, B or C?' for `open_suggestions`, else ''."""
     if not names:
