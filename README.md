@@ -24,6 +24,7 @@
 > | Honest step labels | History said "Opened System Settings" in a dry run and for a failed open | [#3](https://github.com/sravankumarpothuraju/freefall/pull/3) |
 > | "Did you mean …?" for app names | "open intellj" failed with no hint; now suggests IntelliJ IDEA CE / Ultimate, never opens a guess | [#4](https://github.com/sravankumarpothuraju/freefall/pull/4) |
 > | Type after open, no "focus" click | "open Calculator and type 12*34=" clicked a key first and showed 8,181 instead of 408 | [#6](https://github.com/sravankumarpothuraju/freefall/pull/6) |
+> | Retry starts from the current screen | Asking the same thing again made the model repeat its old question word for word instead of acting | [#7](https://github.com/sravankumarpothuraju/freefall/pull/7) |
 >
 > Everything else in this README describes the original project.
 

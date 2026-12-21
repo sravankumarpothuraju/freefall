@@ -24,7 +24,45 @@ import Testing
             opens.calls.append((t, activate))
             return nil
         }
+        // Never this Mac's real apps: a test sets these when it needs them.
+        e.runningPID = { _ in nil }
+        e.forceActivate = { _ in }
+        e.frontmostWait = 0.02
         return e
+    }
+
+    /// Live: in Drive, `open "Calculator"` drew Calculator on top while the
+    /// keyboard stayed with Claude (macOS cooperative activation), and
+    /// `type "12*34="` went into Claude's message box. Open now makes sure
+    /// the app took the keyboard, retries through macOS's `open` tool, and
+    /// fails rather than report success when focus never moves.
+    @Test func driveOpenMakesSureTheAppTookTheKeyboard() {
+        let opens = Opens()
+        let e = executor(.drive, opens: opens)
+        e.runningPID = { $0 == "/Applications/Safari.app" ? 4242 : nil }
+        var front: pid_t = 1
+        var forced: [String] = []
+        e.frontmostPID = { front }
+        // The retry brings it forward: success.
+        e.forceActivate = { path in forced.append(path); front = 4242 }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(forced == ["/Applications/Safari.app"])
+        // Already in front: no retry.
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(forced.count == 1)
+        // Focus never moves: an honest failure, and nothing was typed.
+        front = 1
+        e.forceActivate = { path in forced.append(path) }
+        let stuck = e.execute(.open(target: "Safari"), mapping: nil)
+        #expect(!stuck.ok && stuck.error?.hasPrefix("open_not_frontmost") == true)
+        #expect(forced.count == 2 && e.postedCount == 0)
+        // Background never asks for focus.
+        let bg = executor(.background, opens: opens)
+        bg.runningPID = e.runningPID
+        bg.frontmostPID = { 1 }
+        bg.forceActivate = { path in forced.append(path) }
+        #expect(bg.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(forced.count == 2)
     }
 
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
@@ -165,6 +203,7 @@ import Testing
         for mode in [InputMode.dryRun, .drive] {
             let other = executor(mode, opens: opens)
             other.runningPID = { _ in 4242 }
+            other.frontmostPID = { 4242 }  // drive: the opened app took the keyboard
             #expect(other.execute(.open(target: "Safari"), mapping: nil).ok && other.lastPID == nil)
         }
     }
