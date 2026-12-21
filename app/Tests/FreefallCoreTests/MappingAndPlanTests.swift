@@ -101,6 +101,9 @@ import Testing
         }
         #expect(try texts("12*34=") == ["1", "2", "*", "3", "4", "="])
         #expect(try texts("x=12") == ["x=12"])
+        #expect(try texts("10x9=") == ["1", "0", "x", "9", "="])
+        #expect(try texts("2 X 3x4") == ["2", " ", "X", " ", "3", "x", "4"])
+        #expect(try texts("10x9 box") == ["10x9 box"])
         #expect(try texts("\u{1F600}1") == ["\u{1F600}", "1"])
     }
 
