@@ -1335,6 +1335,10 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        // The 0.5 s report skips while a command runs, so the next turn was
+        // still told the app from before an `open`. The result starts that
+        // turn: what is in front now goes out ahead of it.
+        publishState(force: true)
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
