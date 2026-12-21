@@ -211,6 +211,42 @@ public final class Executor {
     static func isKey(_ e: OSEvent) -> Bool { e.kind == .keyDown || e.kind == .keyUp || e.kind == .unicode }
     static let keysOffTarget = "target_not_front: the shared app is not in front; keys would reach another app"
     static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
+
+    // MARK: Whole-display Drive: keys stay in the opened app
+
+    /// The app the task's last Drive `open` brought forward. Its keys must
+    /// land there: live, a click meant for Calculator hit the Claude window
+    /// behind it, and the next `type` and Return sent a chat message.
+    private(set) var openedApp: (path: String, pid: pid_t)?
+    /// A click since that `open`: it may have picked another window on
+    /// purpose, so focus is not pulled back, the keys are refused instead.
+    private var clickedSinceOpen = false
+    /// The app that has the keyboard. Being in front does not prove it
+    /// (cooperative activation), so Accessibility answers first.
+    public lazy var keyboardPID: () -> pid_t? = { [unowned self] in
+        AXPermission.trusted ? Apps.keyboardFocus ?? self.frontmostPID() : self.frontmostPID()
+    }
+    static let keysWrongApp = "keys_wrong_app: another app has the keyboard, not the one opened for this task; nothing was typed"
+    static let keysLeftApp = "target_changed: the opened app lost the keyboard while typing; stopped and released held keys"
+
+    /// A new task starts wherever the user is.
+    public func forgetOpenedApp() { openedApp = nil }
+
+    /// cmd+tab, cmd+space and the like move the keyboard on purpose.
+    static func switchesApp(_ keys: [String]) -> Bool {
+        let k = Set(keys)
+        return k.contains("cmd") && (k.contains("tab") || k.contains("space"))
+    }
+
+    /// Whether keys may go out now. One more try to bring the app forward,
+    /// unless a click may have left it on purpose.
+    private func openedAppHasKeyboard(_ app: (path: String, pid: pid_t)) -> Bool {
+        if waitFor(app.pid, keyboardPID) { return true }
+        if clickedSinceOpen { return false }
+        forceActivate(app.path)
+        return waitFor(app.pid, keyboardPID)
+    }
+
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -363,13 +399,25 @@ public final class Executor {
                 }
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
+            } else if targetApp == nil, let app = openedApp {
+                if runningPID(app.path) != app.pid {
+                    openedApp = nil  // it quit: nothing to hold keys to
+                } else if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
+                    guard openedAppHasKeyboard(app) else {
+                        releaseAll()
+                        return ExecOutcome(ok: false, error: Self.keysWrongApp, via: "none", planned: planned, cursor: cursor)
+                    }
+                    keyGuard = { [unowned self] in self.keyboardPID() == app.pid }
+                }
+                if planned.contains(where: { $0.kind == .mouseDown }) { clickedSinceOpen = true }
+                if case .press(let keys) = cmd, Self.switchesApp(planHeld.keys + keys) { openedApp = nil }
             }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
             } catch is TargetLeftFront {
                 // Keys stop only on the pid path, so what went out went to the pid.
-                return ExecOutcome(ok: false, error: Self.targetChanged, via: keysTo != nil ? "pid-events" : "hid-events",
+                return ExecOutcome(ok: false, error: targetApp == nil ? Self.keysLeftApp : Self.targetChanged, via: keysTo != nil ? "pid-events" : "hid-events",
                                    postedAt: t, planned: planned, cursor: cursor)
             } catch let refused as RefusedKeys {
                 return ExecOutcome(ok: false, error: refused.message, via: "none", planned: planned, cursor: cursor)
@@ -867,6 +915,11 @@ public final class Executor {
                 if !waitFrontmost(pid) { return fail(Self.openNotFrontmost) }
             }
         }
+        if mode == .drive {
+            openedApp = nil
+            clickedSinceOpen = false
+            if case .app(let path) = target, let pid = runningPID(path) { openedApp = (path, pid) }
+        }
         var observed = ["open": kind]
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
@@ -1067,10 +1120,12 @@ public final class Executor {
         return execute(.type(text: text), mapping: mapping)  // keys to the focused field
     }
 
-    func waitFrontmost(_ pid: pid_t) -> Bool {
+    func waitFrontmost(_ pid: pid_t) -> Bool { waitFor(pid, frontmostPID) }
+
+    private func waitFor(_ pid: pid_t, _ current: () -> pid_t?) -> Bool {
         let deadline = Date().addingTimeInterval(frontmostWait)
         while true {
-            if frontmostPID() == pid { return true }
+            if current() == pid { return true }
             if !(Date() < deadline) { return false }  // `<` only: see #1167
             usleep(20_000)
         }

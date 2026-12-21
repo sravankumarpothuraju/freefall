@@ -225,6 +225,14 @@ def test_self_target_is_recoverable_in_drive_too():
     assert recoverable("open_not_found", "drive") is None and recoverable("off_target_app", "drive") is None
 
 
+def test_keys_for_the_wrong_app_are_recoverable_in_drive():
+    err = "keys_wrong_app: another app has the keyboard; nothing was typed"
+    assert recoverable(err, "drive") == RECOVERY_HINTS["keys_wrong_app"]
+    assert recoverable(err, "guide") is None
+    # Part of the text may be out: that still stops the run.
+    assert recoverable("target_changed: lost the keyboard while typing", "drive") is None
+
+
 def test_recoverable_table_and_prompts():
     assert recoverable("no_target_app", "background") == RECOVERY_HINTS["no_target_app"]
     assert recoverable("off_target_app", "background") and recoverable("open_not_found", "dry-run")

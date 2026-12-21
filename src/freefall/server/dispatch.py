@@ -379,6 +379,8 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "self_target": "Freefall's own window is in front, so that would quit or close Freefall itself. Bring the app "
     'you mean to the front first with open "App name", then press the keys again.',
+    "keys_wrong_app": "another app has the keyboard, so nothing was typed. A click may have landed on a window "
+    'behind. Write open "App name" for the app you mean, then type.',
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
@@ -434,9 +436,10 @@ def recoverable(error, mode):
     if not isinstance(error, str):
         return None
     code = error.split(":")[0].strip()
-    # self_target: the client sent nothing (it refused to close Freefall
-    # itself), so Drive may recover too: the planner brings the app forward.
-    if mode not in ("background", "dry-run") and not (code == "self_target" and mode == "drive"):
+    # self_target, keys_wrong_app: the client sent nothing (it refused to
+    # close Freefall itself, or to type into an app the task did not open),
+    # so Drive may recover too: the planner brings the app forward.
+    if mode not in ("background", "dry-run") and not (code in ("self_target", "keys_wrong_app") and mode == "drive"):
         return None
     hint = RECOVERY_HINTS.get(code)
     if hint and (names := open_suggestions(error)):
