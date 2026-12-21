@@ -14,6 +14,10 @@
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
+    google X | search google (or the web) for X | search for X on google
+    open <browser> and search for X
+                               -> open "https://www.google.com/search?q=X"
+                                  (a named browser must be the default one)
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
     another page | one more page -> the same scroll again within 15 s, else one page down
@@ -30,8 +34,11 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import quote_plus
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
@@ -144,6 +151,68 @@ def is_browser(app: str | None) -> bool:
     return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
 
 
+_WEB = r"(?:google|the web|the internet|online)"
+_SEARCHES = tuple(
+    re.compile(p, re.I)
+    for p in (
+        rf"(?:(?:open|go to|use)\s+(?P<browser>[\w ]{{2,30}}?)\s+and\s+)search(?:\s+(?:on\s+)?{_WEB})?\s+for\s+(?P<q>.+)",
+        rf"search\s+(?:on\s+)?{_WEB}\s+for\s+(?P<q>.+)",
+        r"google\s+(?P<q>.+)",
+        rf"search\s+for\s+(?P<q>.+?)\s+(?:on\s+(?:google|the web|the internet)|online)",
+    )
+)
+# More steps after the search, or a search inside a site: for the model.
+_MORE_STEPS = re.compile(
+    r"\b(and|then|after|before|click|open|send|email|"
+    r"(?:on|in) (?:youtube|amazon|gmail|github|reddit|maps|wikipedia|images|this|my))\b|[,;:!\n]",
+    re.I,
+)
+MAX_SEARCH_CHARS = 120
+
+
+def _browser_key(name: str | None) -> str:
+    """ "Google Chrome", "chrome", "/Applications/Google Chrome.app" -> "chrome"."""
+    n = re.sub(r"\.app/?$", "", (name or "").strip().lower()).rpartition("/")[2]
+    return re.sub(r"^(?:the|google|microsoft|mozilla)\s+|\s+browser$", "", n)
+
+
+def web_search(request: str, default_browser: Callable[[], str | None] | None = None) -> str | None:
+    """The Google results address for a plain web search, else None. One step:
+    no address bar, and no Return that could send something elsewhere. Links
+    open in the default browser, so another named browser goes to the model."""
+    s = " ".join(request.split()).rstrip(" .")
+    m = next((m for p in _SEARCHES if (m := p.fullmatch(s))), None)
+    if m is None:
+        return None
+    q = m["q"].strip()
+    words = q.removesuffix("?").rstrip()
+    first = words.split()[0].lower() if words else ""
+    if not words or len(q) > MAX_SEARCH_CHARS or not q.isprintable() or _MORE_STEPS.search(words):
+        return None
+    if first in {"chrome", "maps", "docs", "drive", "sheets", "calendar", "it", "this", "that"} and len(q.split()) < 3:
+        return None  # "google maps": an app or site, or something on screen
+    if browser := m.groupdict().get("browser"):
+        # Only asked when a browser is named: looking it up takes a moment.
+        key = _browser_key(browser)
+        if key != "google" and (default_browser is None or key != _browser_key(default_browser())):
+            return None
+    return "https://www.google.com/search?q=" + quote_plus(q)
+
+
+def default_browser() -> str | None:
+    """This Mac's default browser (its path); None elsewhere or when unknown."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        from AppKit import NSWorkspace
+        from Foundation import NSURL
+
+        url = NSWorkspace.sharedWorkspace().URLForApplicationToOpenURL_(NSURL.URLWithString_("https://example.com"))
+        return str(url.path()) if url else None
+    except Exception:
+        return None
+
+
 def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     mac = resolve_platform(platform) == "macos"
     if name == "back":
@@ -194,6 +263,7 @@ def match(
     now: float | None = None,
     platform: str | None = None,
     app: str | None = None,
+    browser: Callable[[], str | None] | None = None,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -203,6 +273,7 @@ def match(
     `app` is the app input goes to (the target app, else the frontmost app
     the client reports; None: unknown). Find, back, forward, reload and new
     tab match only when it is a known browser (BROWSER_ONLY).
+    `browser` looks up the default browser (web_search); None: unknown.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -211,6 +282,8 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    if link := web_search(request, browser):
+        return Intent("open", text=link)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)

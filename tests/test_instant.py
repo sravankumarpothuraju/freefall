@@ -667,3 +667,52 @@ def test_a_spoken_misheard_app_name_opens_the_one_close_app(monkeypatch, second_
             assert "did you mean" in (await until(ws, "error", code="instant"))["message"]
 
     asyncio.run(run())
+
+
+CHROME = "/Applications/Google Chrome.app"
+
+
+@pytest.mark.parametrize(
+    "text, query",
+    [
+        ("Open Google Chrome and search for Shravan Potrajo.", "Shravan+Potrajo"),  # live
+        ("open chrome and search google for best pizza near me", "best+pizza+near+me"),
+        ("open Google and search for C++ jobs", "C%2B%2B+jobs"),
+        ("search the web for what is 5% of 80?", "what+is+5%25+of+80%3F"),
+        ("please google salt lake city", "salt+lake+city"),
+        ("search for hotels in Dallas on Google", "hotels+in+Dallas"),
+        ("google a & b #1", "a+%26+b+%231"),
+    ],
+)
+def test_a_plain_web_search_opens_the_results(text, query):
+    m = instant.match(text, platform="macos", browser=lambda: CHROME)
+    assert m == instant.Intent("open", text="https://www.google.com/search?q=" + query)
+    assert instant.plan(m, 1280, 720, None) == [f'open "{m.text}"']
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "open Safari and search for cats",  # not the default browser
+        "open Mail and search for the invoice",
+        "open chrome and search for cats and open the first result",
+        "google cats then email it to Anna",
+        "search for cats",  # where: the app in front may be Mail
+        "search youtube for cats",
+        "google cats on youtube",
+        "google maps",
+        "google this",
+        "google " + "x" * 200,
+    ],
+)
+def test_other_searches_go_to_the_model(text):
+    assert instant.match(text, platform="macos", browser=lambda: CHROME) is None
+
+
+def test_the_default_browser_is_only_looked_up_when_one_is_named():
+    def lookup():
+        raise AssertionError("looked up")
+
+    assert instant.match("google cats", browser=lookup) is not None
+    assert instant.match("scroll down", browser=lookup) is not None
+    assert instant.match("open chrome and search for cats") is None  # unknown default
