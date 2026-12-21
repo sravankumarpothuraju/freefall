@@ -716,3 +716,11 @@ def test_the_default_browser_is_only_looked_up_when_one_is_named():
     assert instant.match("google cats", browser=lookup) is not None
     assert instant.match("scroll down", browser=lookup) is not None
     assert instant.match("open chrome and search for cats") is None  # unknown default
+
+
+@pytest.mark.parametrize("platform, key", [("macos", "cmd+t"), ("windows", "ctrl+t")])
+def test_the_model_is_told_to_search_in_a_new_tab(platform, key):
+    from freefall.brain.prompt import system_prompt
+
+    text = system_prompt("px", platform=platform, app_client=True)
+    assert f"in a new tab ({key} first" in text and "Never replace the page" in text
