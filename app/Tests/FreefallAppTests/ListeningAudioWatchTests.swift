@@ -347,3 +347,54 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+// MARK: - A clicked mic sends on a pause
+
+/// Feeds levels every 50 ms; the time it ended, or nil.
+private func endOf(_ spans: [(Double, TimeInterval)]) -> TimeInterval? {
+    var p = TalkPause()
+    var now = 0.0
+    for (level, seconds) in spans {
+        for _ in 0..<Int((seconds / 0.05).rounded()) {
+            if p.ends(level: level, now: now) { return now }
+            now += 0.05
+        }
+    }
+    return nil
+}
+
+@Test func aPauseAfterSpeechEndsTheRequest() throws {
+    // A breath between words does not; a real pause does.
+    let end = try #require(endOf([(0, 0.5), (0.5, 1), (0, 1), (0.5, 1), (0, 5)]))
+    #expect(abs(end - (3.5 + TalkPause.pause)) < 0.15)
+    // Over a steady fan, and for someone who speaks at once.
+    #expect(endOf([(0.3, 0.5), (0.55, 2), (0.3, 5)]) != nil)
+    #expect(try #require(endOf([(0.5, 1), (0, 5)])) < 3)
+    // Still talking: never cut off.
+    #expect(endOf([(0, 0.5), (0.5, 0.5), (0.1, 0.3), (0.5, 20), (0.1, 0.3), (0.5, 5)]) == nil)
+}
+
+@Test func silenceOrAKnockGivesUpInsteadOfSending() throws {
+    for spans in [[(0.0, 20.0)], [(0.3, 20.0)], [(0, 1), (0.8, 0.1), (0, 20)]] {
+        #expect(abs(try #require(endOf(spans)) - TalkPause.giveUp) < 0.15)
+    }
+}
+
+@MainActor
+@Test func onlyTheMicButtonSendsOnAPause() async {
+    for button in [true, false] {
+        let mic = FakeMic()
+        let s = watchState(mic)
+        var now = 0.0
+        s.audioClock = { now }
+        s.startListening(sendOnPause: button)
+        #expect(s.listening)
+        for level in Array(repeating: 0.0, count: 10) + Array(repeating: 0.5, count: 20) + Array(repeating: 0.0, count: 50) {
+            mic.onLevel?(level)
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            now += 0.05
+        }
+        #expect(s.listening == !button && mic.stops == (button ? 1 : 0))
+        s.stopListening()
+    }
+}

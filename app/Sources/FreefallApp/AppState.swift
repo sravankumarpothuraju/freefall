@@ -351,6 +351,8 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    /// Set while the mic was opened by a click: a pause then sends the request.
+    private var talkPause: TalkPause?
     @Published var live = false
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
@@ -1217,6 +1219,7 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.audioGeneration == gen else { return }
                 self.overlay.model.setMicLevel(lv)
+                if self.listening, self.talkPause?.ends(level: lv, now: self.audioClock()) == true { self.stopListening() }
             }
         }
         mic.onChunk = { [weak self] c in
@@ -1358,7 +1361,9 @@ final class AppState: ObservableObject {
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
-    func startListening() {
+    /// `sendOnPause`: the mic button, where nothing is held: it sends by
+    /// itself after a pause (TalkPause); a second click still sends at once.
+    func startListening(sendOnPause: Bool = false) {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
@@ -1371,6 +1376,7 @@ final class AppState: ObservableObject {
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
         session?.beginTalk()
+        talkPause = sendOnPause ? TalkPause() : nil
         beginAudioCapture(requiresLive: false)
         do {
             try mic.start()
@@ -1387,6 +1393,7 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         listening = false
+        talkPause = nil
         session?.endAudio()
         overlay.model.set(state: .thinking)
     }
