@@ -67,3 +67,38 @@ def test_answers_rejects_malformed_rows_with_value_error(rows):
 def test_answers_keeps_a_valid_answer():
     (answer,) = answers([Q], [{"name": "done", "type": "predicate", "probability": 0.25}], "fixture", 0.0)
     assert answer.probability == 0.25
+
+
+GOOD = '{"answers": [{"name": "done", "type": "predicate", "probability": 0.25}]}'
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        GOOD,
+        f"```json\n{GOOD}\n```",
+        f"The sum is on screen.\n\n{GOOD}",
+        f"{GOOD}\n\nThe display shows 9600.",
+        f"The sum is on screen.\n```json\n{GOOD}\n```",
+        f"```json\n{GOOD}\n```\nThe display shows 9600.",
+    ],
+)
+def test_a_sentence_around_the_answers_is_ignored(reply):
+    assert decide(reply)[0].probability == 0.25
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "",
+        "It is done.",
+        f"{GOOD}\n{GOOD}",  # two answers
+        f"The page says {GOOD} but it is not done.",  # quoted, not answered
+        f"The page says {GOOD}. My answer: {GOOD}",
+        GOOD[:-3],  # cut off
+    ],
+)
+def test_an_unclear_reply_is_refused_and_says_only_its_shape(reply):
+    with pytest.raises(ValueError, match="not a JSON answers object") as e:
+        decide(reply)
+    assert "page" not in str(e.value) and f"{len(reply)} characters" in str(e.value)
