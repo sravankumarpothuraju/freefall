@@ -1024,6 +1024,7 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
+        s.events.reply = { [weak self] text in self?.showAnswer(text) }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.

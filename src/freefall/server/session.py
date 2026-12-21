@@ -1328,6 +1328,10 @@ class Session:
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
+                if result.status == "max_turns" and b.said:
+                    # The last thing it told the user is often the reason. It
+                    # can quote the screen, so it stays out of the log.
+                    message = f"{message}. {b.said[-1]}"[:300]
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
