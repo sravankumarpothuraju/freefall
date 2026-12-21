@@ -44,6 +44,8 @@
 > | Web searches open in one step, in a new tab | "Open Chrome and search for ..." stopped at an approval prompt after 13 s | [#24](https://github.com/sravankumarpothuraju/freefall/pull/24) |
 > | Freefall writes back next to the pointer: what it heard, and how it ended or why it stopped | A failed connection ended after 56 s with only "Stopped after 10 turns" | [#25](https://github.com/sravankumarpothuraju/freefall/pull/25) |
 > | Moving the mouse off the mic button no longer cancels the request, and a takeover says so | "Open nodes" stopped after 1.1 s without a word; looking up an unknown app name went from 1.12 s to 0.009 s | [#26](https://github.com/sravankumarpothuraju/freefall/pull/26) |
+> | Spoken sums go straight to Calculator | "Open Calculator and type 25 times 8" took 6 to 11 s, nearly all of it waiting for the model | [#27](https://github.com/sravankumarpothuraju/freefall/pull/27) |
+> | "Ask Claude" opens a chat with the question filled in | When Freefall got stuck there was nothing to do next | [#28](https://github.com/sravankumarpothuraju/freefall/pull/28) |
 >
 > Everything else in this README describes the original project.
 
