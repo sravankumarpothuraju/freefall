@@ -201,6 +201,40 @@ import Testing
         #expect(poster.log.contains { $0.0.kind == .keyDown })
     }
 
+    /// ⌘Q and ⌘W go to the app in front. When that is Freefall itself (the
+    /// user typed into its popover), they would quit or close Freefall
+    /// mid-task: refused, nothing posted. Another app in front still gets them.
+    @Test(arguments: ["press cmd+q", "press cmd+w", "press cmd+option+w", "press cmd+shift+w", "press rightcmd+q"])
+    func quitAndCloseNeverReachFreefallItself(text: String) {
+        for mode in [InputMode.drive, .background] {
+            let (e, poster) = executor(mode)
+            e.restrictClicksToTarget = false
+            e.frontmostPID = { e.ownPID }
+            let out = e.execute(line(text), mapping: nil)
+            #expect(!out.ok && out.error == Executor.selfTargetRefused, "\(mode) \(text)")
+            #expect(poster.log.isEmpty)
+        }
+        let (other, poster) = executor(.drive)
+        other.restrictClicksToTarget = false
+        other.frontmostPID = { other.ownPID + 1 }
+        #expect(other.execute(line(text), mapping: nil).ok, "\(text)")
+        #expect(poster.log.contains { $0.0.kind == .keyDown })
+    }
+
+    @Test func quitBuiltFromHeldKeysNeverReachesFreefallItself() {
+        let (e, poster) = executor(.drive)
+        e.restrictClicksToTarget = false
+        e.frontmostPID = { e.ownPID }
+        #expect(e.execute(.hold(key: "cmd"), mapping: nil).ok)
+        let pressed = e.execute(.press(keys: ["q"]), mapping: nil)
+        #expect(!pressed.ok && pressed.error == Executor.selfTargetRefused)
+        let held = e.execute(.hold(key: "w"), mapping: nil)
+        #expect(!held.ok && held.error == Executor.selfTargetRefused)
+        #expect(!poster.log.contains { $0.0.kind == .keyDown && ($0.0.key == "q" || $0.0.key == "w") })
+        // Other keys while cmd is held still work: cmd+c copies.
+        #expect(e.execute(.press(keys: ["c"]), mapping: nil).ok)
+    }
+
     @Test func aSessionChordBuiltFromHeldKeysIsStoppedBeforeItsLastKey() {
         let (e, poster) = privateDrive(front: { 42 })
         #expect(e.execute(.hold(key: "control"), mapping: nil).ok)
