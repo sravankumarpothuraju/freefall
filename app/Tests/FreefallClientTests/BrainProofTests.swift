@@ -92,6 +92,24 @@ import Testing
         #expect(sent.value.map(\.type) == [EventType.sessionCreate])
     }
 
+    /// Live: after `open "Calculator"` the model was still told Claude was in
+    /// front, as the timed report skips while commands run.
+    @Test func theStateGoesOutBeforeACommandsResult() throws {
+        let (s, sent) = session(owner: false)
+        s.opened()
+        s.handle(created(proof: nil))
+        s.handle(commands)
+        #expect(s.inFlight != nil)
+        sent.value = []
+        s.lastState = nil  // as if another app came to the front
+        s.publishState()  // the timer: skipped while it runs
+        #expect(sent.value.isEmpty)
+        let cmd = try #require(s.inFlight)
+        s.finish(cmd, ExecOutcome(ok: true, via: "none"))
+        #expect(sent.value.map(\.type) == [EventType.clientState, EventType.commandResults])
+        s.stateTimer?.invalidate()
+    }
+
     @Test func aProofFromAnotherNonceIsRefused() {
         let (s, _) = session(owner: true)
         var why: String?

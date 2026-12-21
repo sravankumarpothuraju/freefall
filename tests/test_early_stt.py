@@ -153,6 +153,20 @@ def test_silence_alone_never_starts_a_transcription():
     asyncio.run(run())
 
 
+def test_a_mouse_click_starts_no_early_run():
+    # Live: the click on the mic button started one on a clip without words,
+    # and the real request waited behind it.
+    async def run():
+        stt = CountingSTT()
+        early = EarlyTranscriber(stt, RATE)
+        feed_all(early, voiced(60), quiet(800))
+        assert early.stats.started == 0
+        feed_all(early, voiced(600), quiet(400))  # then the request itself
+        assert early.stats.started == 1 and await early.take() == "search for jev"
+
+    asyncio.run(run())
+
+
 def test_a_failed_early_run_falls_back_to_the_full_transcription():
     async def run():
         early = EarlyTranscriber(CountingSTT(fail=True), RATE)
