@@ -1323,6 +1323,9 @@ class Session:
                     candidate = b.recording.candidate(result.status)
             else:
                 message = failure_message(result)
+                if result.status == "max_turns" and b.said:
+                    # The last thing it told the user is often the reason.
+                    message = f"{message}. {b.said[-1]}"[:300]
                 if result.status == "timeout" or timed_out(result.error or ""):
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
                 self.tasks.note(failure_note(result, message), t.id)

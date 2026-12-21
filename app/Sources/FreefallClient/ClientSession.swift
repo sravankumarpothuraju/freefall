@@ -100,6 +100,8 @@ public struct SessionEvents {
     public var task: (TaskUpdated) -> Void = { _ in }
     public var clock: (ClockReport) -> Void = { _ in }
     public var say: (String) -> Void = { _ in }
+    /// How the user's task ended, in one plain line.
+    public var reply: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
@@ -812,6 +814,8 @@ public final class ClientSession {
     var lastFrameSeq: UInt32 = 0
     /// The task whose `open` the executor holds keys to.
     private var openedForTask: String?
+    /// The last `say` line of the running task: not written twice.
+    private var lastSaid: String?
 
     /// When ScreenCaptureKit last delivered a real frame (never the gray
     /// self-test frames). Proof that Screen Recording works even when
@@ -949,8 +953,15 @@ public final class ClientSession {
                 if t.state == "active", t.task_id != openedForTask {
                     openedForTask = t.task_id
                     executor.forgetOpenedApp()
+                    lastSaid = nil
+                    // What was understood, on screen while the work starts.
+                    if t.startedByUser, live == nil { overlay?.model.transcript(t.title) }
+                } else if t.task_id == openedForTask, t.state != "active", t.state != "queued" {
+                    openedForTask = nil
+                    if live == nil { reply(t) }
                 }
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                // Ending on a say line is a question or a problem, not a success.
+                if t.state == "done", overlay?.model.state != .error, lastSaid == nil || TaskReply.text(for: t) != lastSaid { overlay?.model.set(state: .done) }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -987,7 +998,9 @@ public final class ClientSession {
                 }
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
-                overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
+                let notice = CompanionNotice.error(code: e.code, message: e.message)
+                overlay?.model.showError(notice.short)
+                if notice.full != notice.short, live == nil { overlay?.model.say(notice.full) }
                 events.error(e)
             }
         default:
@@ -1045,8 +1058,22 @@ public final class ClientSession {
                            clip: inkClip(m)))
     }
 
+    /// How the user's task ended, written next to the pointer. A stop has its
+    /// reason from the `error` event, and a last say line is already there.
+    private func reply(_ t: TaskUpdated) {
+        guard let model = overlay?.model else { return }
+        if t.state == "done", t.startedByUser {
+            let text = TaskReply.text(for: t)
+            if text != lastSaid { model.say(text) }
+            events.reply(text)
+        } else if model.bubble?.style == .transcript {
+            model.bubble = nil
+        }
+    }
+
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
+        lastSaid = text
         overlay?.model.say(text)
         if live == nil, !stopped { speaker?.speak(text) }
         events.say(text)
