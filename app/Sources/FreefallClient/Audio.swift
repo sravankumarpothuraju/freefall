@@ -209,6 +209,46 @@ public final class MicStreamer: MicrophoneStreaming {
     }
 }
 
+/// Decides when a request spoken after a click on the mic is over: speech was
+/// heard, then a pause. Fed the ring levels (0...1, -50...0 dBFS). The room's
+/// own noise sets the bar, so a fan does not keep the mic open. Pure and
+/// clock-injected. Holding the talk keys never uses it: the release decides.
+public struct TalkPause: Equatable, Sendable {
+    /// Long enough for a breath between words.
+    public static let pause: TimeInterval = 1.5
+    /// Nothing said for this long after the click: stop, and say so.
+    public static let giveUp: TimeInterval = 8
+    /// Speech this short is a click or a knock, not a request.
+    static let minSpeech: TimeInterval = 0.25
+    static let overNoise = 0.12  // 6 dB
+    static let quietest = 0.1  // -45 dBFS
+
+    private var startedAt: TimeInterval?
+    private var last: TimeInterval?
+    /// Starts at a normal room, so someone who talks at once is not the noise.
+    private var floor = 0.25
+    private var spoken: TimeInterval = 0
+    private var lastSpeech: TimeInterval?
+
+    public init() {}
+
+    /// One level reading. True when the request is over.
+    public mutating func ends(level: Double, now: TimeInterval) -> Bool {
+        let start = startedAt ?? now
+        startedAt = start
+        let dt = min(max(now - (last ?? now), 0), 0.2)
+        last = now
+        // Follows quiet at once and noise that starts later slowly.
+        floor = min(level, floor + 0.005 * dt)
+        if level > max(floor + Self.overNoise, Self.quietest) {
+            spoken += dt
+            lastSpeech = now
+        }
+        guard spoken >= Self.minSpeech, let heard = lastSpeech else { return now - start >= Self.giveUp }
+        return now - heard >= Self.pause
+    }
+}
+
 /// Watches whether PCM is still arriving while capture is active. Pure and
 /// clock-injected so tests can drive stalls and recoveries without waiting.
 /// Any PCM counts, including silence: only missing callbacks are a stall.
