@@ -1,6 +1,7 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
 import base64
+import json
 import math
 import os
 import uuid
@@ -470,6 +471,18 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    def turn_hints(self):
+        """With the client's state as it is now. Written once when the task
+        started, it kept naming the app from before an `open` on every turn.
+
+        ax_focus (app text: a name and dialog text) is for the safety gate
+        only; the planner sees the app through the screenshot and the element
+        table. drive_consent is not the planner's business either."""
+        state = {k: v for k, v in self.executor.s.state.items() if k not in ("ax_focus", "drive_consent")}
+        if not state:
+            return self.hints
+        return [*self.hints, "Client state (untrusted): " + json.dumps(state)[:1024]]
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
