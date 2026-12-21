@@ -37,6 +37,7 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
+from ..sums import answer
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -1419,7 +1420,10 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
-                await b.raw(lines)
+                await b.raw(lines[:1])
+                # Never type a sum anywhere but in the app that was to open.
+                if len(lines) > 1 and not any(m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings):
+                    await b.raw(lines[1:])
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 if spoken and intent.kind == "open" and failed:
                     error = failed[0].extra.get("error")
@@ -1465,6 +1469,8 @@ class Session:
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+                if intent.kind == "sum" and (result := answer(intent.text)):
+                    self.tasks.note(result, t.id)  # shown next to the pointer
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)

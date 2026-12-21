@@ -15,6 +15,9 @@
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
     google X | search google (or the web) for X | search for X on google
+    open Calculator and type 25 times 4 | calculate 25 times 4
+                               -> open "Calculator", clear it, type "25*4="
+                                  (macOS; plain arithmetic only, sums.py)
     open <browser> and search for X
                                -> open "https://www.google.com/search?q=X"
                                   (a named browser must be the default one)
@@ -45,6 +48,7 @@ from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
+from .sums import match_sum
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
@@ -236,8 +240,8 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
-    text: str = ""  # open: the name; type: the text
+    kind: str  # open | scroll | press | click | type | repeat | sum
+    text: str = ""  # open: the name; type: the text; sum: the keys
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -284,6 +288,8 @@ def match(
         request = request[: please.start()].rstrip().removesuffix(",")
     if link := web_search(request, browser):
         return Intent("open", text=link)
+    if resolve_platform(platform) == "macos" and (keys := match_sum(request)):
+        return Intent("sum", text=keys)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -470,6 +476,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
+    if k == "sum":
+        # Its window needs a moment before it takes keys. Escape clears what
+        # is left of the last sum, and a half-typed one needs it twice.
+        return ['open "Calculator"', "wait 400", "press escape", "press escape", "type " + quote(intent.text)]
     if k == "open":
         if error := link_error(intent.text):
             raise InstantError(error)
