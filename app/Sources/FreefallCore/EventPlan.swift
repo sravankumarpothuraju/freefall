@@ -78,6 +78,14 @@ public enum EventPlanner {
     public static let scrollPxPerLine = 40
     public static let typeChunk = 20  // CGEventKeyboardSetUnicodeString takes up to 20 UTF-16 units
 
+    /// Text with no letters (numbers, sums, codes) goes out one character per
+    /// key event. Calculator, number pads and one-digit-per-box code fields
+    /// read only the first character of an event: live, `type "12*34="` sent
+    /// as one event left Calculator showing 1.
+    public static func chunkUnits(for text: String) -> Int {
+        text.unicodeScalars.contains { $0.properties.isAlphabetic } ? typeChunk : 1
+    }
+
     public enum PlanError: Error, Equatable { case noMapping }
 
     /// Translate one command into OS events. Mutates `held` for hold/release.
@@ -127,9 +135,10 @@ public enum EventPlanner {
             var evs: [OSEvent] = []
             var chunk = ""
             var units = 0
+            let limit = chunkUnits(for: text)
             for ch in text {
                 let u = ch.utf16.count
-                if units + u > typeChunk {
+                if units > 0, units + u > limit {
                     evs.append(OSEvent(.unicode, flags: f, text: chunk))
                     chunk = ""
                     units = 0

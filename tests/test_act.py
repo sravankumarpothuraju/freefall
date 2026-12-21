@@ -205,6 +205,12 @@ def test_type_chunks_and_scroll_direction():
     assert plan("scroll 10 10 0 -5")[1].dy == 1
 
 
+def test_text_without_letters_is_typed_one_character_per_event():
+    # Calculator keeps only the first character of a multi-character event.
+    assert [e.text for e in plan('type "12*34="')] == list("12*34=")
+    assert [e.text for e in plan('type "x=12"')] == ["x=12"]
+
+
 def test_drag_has_down_moves_up():
     kinds = [e.kind for e in plan("drag 0 0 100 100") if e.kind != "sleep"]
     assert kinds[0] == "mouse_move" and kinds[1] == "mouse_down" and kinds[-1] == "mouse_up"

@@ -89,8 +89,19 @@ import Testing
         let evs = try EventPlanner.plan(.type(text: text), mapping: nil, held: &held)
         #expect(evs.map { $0.text?.count ?? 0 } == [20, 20, 5])
         // emoji are 2 UTF-16 units and must not be split
-        let e = try EventPlanner.plan(.type(text: String(repeating: "\u{1F600}", count: 11)), mapping: nil, held: &held)
-        #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
+        let e = try EventPlanner.plan(.type(text: "a" + String(repeating: "\u{1F600}", count: 11)), mapping: nil, held: &held)
+        #expect(e.map { $0.text?.utf16.count ?? 0 } == [19, 4])
+    }
+
+    /// Calculator keeps only the first character of a multi-character event.
+    @Test func textWithoutLettersIsTypedOneCharacterPerEvent() throws {
+        var held = HeldState()
+        func texts(_ t: String) throws -> [String] {
+            try EventPlanner.plan(.type(text: t), mapping: nil, held: &held).compactMap(\.text)
+        }
+        #expect(try texts("12*34=") == ["1", "2", "*", "3", "4", "="])
+        #expect(try texts("x=12") == ["x=12"])
+        #expect(try texts("\u{1F600}1") == ["\u{1F600}", "1"])
     }
 
     @Test func scrollDirection() throws {
