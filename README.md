@@ -39,6 +39,7 @@
 > | Open the app a misheard name clearly meant | "Open Notes" was heard as "nodes" and nothing opened | [#19](https://github.com/sravankumarpothuraju/freefall/pull/19) |
 > | Type sums written with an x | "100x96=" left Calculator showing 1 and was typed twice | [#20](https://github.com/sravankumarpothuraju/freefall/pull/20) |
 > | Read checker replies with text around the answer | 9 of 42 checker replies could not be read | [#21](https://github.com/sravankumarpothuraju/freefall/pull/21) |
+> | Local speech uses the chosen language | An English request was heard as Hindi and came out as one repeated syllable | [#22](https://github.com/sravankumarpothuraju/freefall/pull/22) |
 >
 > Everything else in this README describes the original project.
 
