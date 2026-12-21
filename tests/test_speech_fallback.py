@@ -135,6 +135,28 @@ def test_silence_never_asks_for_a_fallback(monkeypatch):
     assert events == [("error", {"code": "audio", "message": "No speech heard"})]
 
 
+def test_unheard_speech_is_logged_with_its_level_and_no_words(monkeypatch):
+    lines = []
+    monkeypatch.setattr(session_mod, "log", lines.append)
+    _route(monkeypatch, _Says("[BLANK_AUDIO] (secret)"), downloaded=None)
+
+    async def run():
+        s = Session(Config(stt="off"))
+
+        async def emit(kind, **data):
+            pass
+
+        s.emit = emit
+        await s.listen(b"\x00\x00" * 48000)  # a dead microphone
+        await s.listen(VOICED)  # sound, but only noise tags came back
+        await s.close()
+
+    asyncio.run(run())
+    assert lines[0] == "push to talk: No speech heard (2.0 s, silent, too quiet to be speech)"
+    assert lines[1].startswith("push to talk: No speech heard (") and "loudest" in lines[1]
+    assert "quiet" not in lines[1] and "secret" not in lines[1]
+
+
 def test_downloaded_picks_a_ready_model_other_than_the_configured_one(monkeypatch):
     ready = {"canary:180m-flash", "whisper:small"}
     monkeypatch.setattr(local_speech, "problem", lambda spec: None if spec in ready else "not downloaded")
