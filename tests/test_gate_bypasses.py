@@ -297,3 +297,17 @@ def test_cancel_alone_is_not_risky():
     t = parse_table(payload(el(12, "AXButton", "Cancel", 2, 2)))
     v = asyncio.run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line("press #12", elements=t)))
     assert v.action == "allow"
+
+
+def test_open_by_name_skips_the_risk_call_but_links_do_not():
+    # Live: every `open "Calculator"` waited 1.0-1.2 s for an online risk
+    # score that always came back 0.0. A plain app or folder name now skips
+    # the call; a link still asks, and so does a risky decider on links.
+    d = FakeDecider({"risk": 4})
+    gate = SafetyGate(d, platform="macos")
+    v = asyncio.run(gate.check(parse_line('open "Calculator"'), None, "Task: x"))
+    assert v.action == "allow" and v.backend == "fast path"
+    v = asyncio.run(gate.check(parse_line('open "Downloads"'), None, "Task: x"))
+    assert v.action == "allow"
+    v = asyncio.run(gate.check(parse_line('open "https://example.com"'), None, "Task: x"))
+    assert v.action == "confirm"

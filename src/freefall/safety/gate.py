@@ -62,6 +62,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, Sequence
 
+from ..open_links import SCHEME as LINK_SCHEME
 from ..commands import (
     Command,
     command_element,
@@ -2084,6 +2085,14 @@ class SafetyGate:
         names = element_names(el)
         return bool(names) and all(fast_name_ok(n) for n in names)
 
+    def plain_open(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+        """`open` of an app or folder name (no link scheme), with nothing held."""
+        if not self.fast_path or self.mode == "off" or cmd.verb != "open":
+            return False
+        if self.held_keys(held) or self.mouse_held(held):
+            return False
+        return not LINK_SCHEME.match(str(cmd.args.get("text", "")).strip())
+
     def fast_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
         """First tier: why this command needs no decider call, or None. Only
         `press #N` on, and `type #N` into, an ordinary named text field."""
@@ -2190,6 +2199,11 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        if v is None and self.needs_risk_check(cmd, held) and self.plain_open(cmd, held):
+            # An app or folder by name: it only launches or brings forward,
+            # and the decider scored it 0.0 every time while each call cost
+            # about a second per step (live, 1.0-1.2 s). Links still ask it.
+            return Verdict("allow", "fast path: opens an app or folder by name", None, 0.0, "fast path")
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
