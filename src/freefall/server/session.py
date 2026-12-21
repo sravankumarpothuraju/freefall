@@ -41,7 +41,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, misheard_app, open_suggestions, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -418,6 +418,7 @@ class Session:
         # the app with memory.set. Held in this session only, never written
         # here; it reaches only the planner prompt.
         self.memory = ""
+        self.spoken = False  # the request being started came from push to talk
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -718,7 +719,11 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                self.spoken = True  # a misheard app name may be corrected
+                try:
+                    await self.start(text, user=True)  # spoken by the user
+                finally:
+                    self.spoken = False
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1378,7 +1383,7 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, self.spoken))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1388,7 +1393,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, spoken=False):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1407,6 +1412,16 @@ class Session:
                 await self.publish_tasks()
                 await b.raw(lines)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                if spoken and intent.kind == "open" and failed:
+                    error = failed[0].extra.get("error")
+                    if name := misheard_app(intent.text, open_suggestions(error)):
+                        # Speech-to-text wrote "nodes" for Notes. Same gate and
+                        # checks again; a second miss is reported as before.
+                        self.tasks.note(f"heard {intent.text!r}, opening {name}", t.id)
+                        b = self.brain(decider=decider, model=NoModel())
+                        lines = instant.plan(instant.Intent("open", text=name), frame.width, frame.height, None)
+                        await b.raw(lines)
+                        failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 ran = not failed and len(b.timings) >= len(lines)
                 # A scroll the client accepted can still move nothing (the
                 # point is over a part that does not scroll, or the app
