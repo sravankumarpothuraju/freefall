@@ -81,9 +81,11 @@ public enum EventPlanner {
     /// Text with no letters (numbers, sums, codes) goes out one character per
     /// key event. Calculator, number pads and one-digit-per-box code fields
     /// read only the first character of an event: live, `type "12*34="` sent
-    /// as one event left Calculator showing 1.
+    /// as one event left Calculator showing 1. An x between digits counts as
+    /// a sign: "100x96=" (as speech-to-text writes a sum) did the same.
     public static func chunkUnits(for text: String) -> Int {
-        text.unicodeScalars.contains { $0.properties.isAlphabetic } ? typeChunk : 1
+        let rest = text.replacingOccurrences(of: "(?<=[0-9]) ?[xX] ?(?=[0-9])", with: "", options: .regularExpression)
+        return rest.unicodeScalars.contains { $0.properties.isAlphabetic } ? typeChunk : 1
     }
 
     public enum PlanError: Error, Equatable { case noMapping }
