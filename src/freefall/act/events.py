@@ -3,6 +3,7 @@ what live mode would post."""
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, field
 
@@ -131,8 +132,10 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         evs = []
         # Text with no letters (numbers, sums, codes) goes one character per
         # event: Calculator reads only the first character of an event, so
-        # `type "12*34="` sent as one left it showing 1.
-        size = TYPE_CHUNK if any(ch.isalpha() for ch in text) else 1
+        # `type "12*34="` sent as one left it showing 1. An x between digits
+        # counts as a sign: "100x96=" did the same.
+        rest = re.sub(r"(?<=[0-9]) ?[xX] ?(?=[0-9])", "", text)
+        size = TYPE_CHUNK if any(ch.isalpha() for ch in rest) else 1
         for i in range(0, len(text), size):
             evs.append(OSEvent("unicode", text=text[i : i + size], flags=f))
         return evs

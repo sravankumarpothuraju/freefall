@@ -209,6 +209,9 @@ def test_text_without_letters_is_typed_one_character_per_event():
     # Calculator keeps only the first character of a multi-character event.
     assert [e.text for e in plan('type "12*34="')] == list("12*34=")
     assert [e.text for e in plan('type "x=12"')] == ["x=12"]
+    assert [e.text for e in plan('type "10x9="')] == list("10x9=")
+    assert [e.text for e in plan('type "2 X 3x4"')] == list("2 X 3x4")
+    assert [e.text for e in plan('type "10x9 box"')] == ["10x9 box"]
 
 
 def test_drag_has_down_moves_up():
