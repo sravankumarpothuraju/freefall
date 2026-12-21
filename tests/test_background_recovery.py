@@ -535,3 +535,12 @@ def test_the_same_request_again_starts_from_the_current_screen():
     assert "judge the current task by the current screenshot" in hint
     assert history_hint(history[1:], "open Calculator and type 12*34=") is None
     assert asked in history_hint(history, "do it")  # a follow-up still sees it
+
+
+def test_a_stopped_run_says_why_in_plain_words():
+    # Live: a confirmation that timed out read "command failed or denied".
+    from freefall.server.dispatch import stop_reason
+
+    assert stop_reason("press cmd+q", None, {"not_confirmed": True}).startswith("not approved: press cmd+q")
+    assert stop_reason('open "x"', "open_failed: detail", {}) == 'open "x" failed (open_failed)'
+    assert stop_reason("click 1 2", None, {"verdict": "deny"}) == "blocked for safety: click 1 2"
