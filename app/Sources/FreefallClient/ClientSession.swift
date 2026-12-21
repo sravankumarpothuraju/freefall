@@ -810,6 +810,8 @@ public final class ClientSession {
     var framesHeld: (why: SecureFieldMask.Hold, since: Double)?
     /// The last frame seq sent this session, across capture restarts.
     var lastFrameSeq: UInt32 = 0
+    /// The task whose `open` the executor holds keys to.
+    private var openedForTask: String?
 
     /// When ScreenCaptureKit last delivered a real frame (never the gray
     /// self-test frames). Proof that Screen Recording works even when
@@ -944,6 +946,10 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                if t.state == "active", t.task_id != openedForTask {
+                    openedForTask = t.task_id
+                    executor.forgetOpenedApp()
+                }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }

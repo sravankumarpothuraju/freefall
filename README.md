@@ -27,6 +27,9 @@
 > | Retry starts from the current screen | Asking the same thing again made the model repeat its old question word for word instead of acting | [#7](https://github.com/sravankumarpothuraju/freefall/pull/7) |
 > | Open really moves keyboard focus | In Drive, Calculator showed on top but typing went into the app behind it (macOS cooperative activation) | [#8](https://github.com/sravankumarpothuraju/freefall/pull/8) |
 > | Faster opens | Each `open "App"` waited ~1 s for an online risk check that always scored 0 | [#9](https://github.com/sravankumarpothuraju/freefall/pull/9) |
+> | Say why a run stopped | A confirmation that timed out read "command failed or denied", which looked like a bug | [#10](https://github.com/sravankumarpothuraju/freefall/pull/10) |
+> | Type numbers one key at a time | Calculator reads one character per key event, so `12*34=` arrived as `1` | [#11](https://github.com/sravankumarpothuraju/freefall/pull/11) |
+> | Keep keys in the app the task opened | After a stray click, typing and Return went to a chat window behind and sent a message | [#12](https://github.com/sravankumarpothuraju/freefall/pull/12) |
 >
 > Everything else in this README describes the original project.
 
