@@ -37,6 +37,8 @@
 > | Report the front app after each command | The model was told the old app was still in front after an `open` | [#17](https://github.com/sravankumarpothuraju/freefall/pull/17) |
 > | Front app in the prompt on every turn | The prompt kept the app from the start of the task | [#18](https://github.com/sravankumarpothuraju/freefall/pull/18) |
 > | Open the app a misheard name clearly meant | "Open Notes" was heard as "nodes" and nothing opened | [#19](https://github.com/sravankumarpothuraju/freefall/pull/19) |
+> | Type sums written with an x | "100x96=" left Calculator showing 1 and was typed twice | [#20](https://github.com/sravankumarpothuraju/freefall/pull/20) |
+> | Read checker replies with text around the answer | 9 of 42 checker replies could not be read | [#21](https://github.com/sravankumarpothuraju/freefall/pull/21) |
 >
 > Everything else in this README describes the original project.
 
