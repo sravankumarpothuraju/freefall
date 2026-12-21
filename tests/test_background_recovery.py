@@ -513,3 +513,13 @@ def test_yes_after_a_question_reaches_the_planner_as_the_users_answer(monkeypatc
     assert "is their answer to the question" not in first
     assert "'yes' is their answer to the question you asked at the end of their previous request" in second
     assert "'clear Calculator, then type 12*34='" in second
+
+
+def test_planner_is_told_to_type_after_open_without_a_focus_click():
+    # Live: "open Calculator and type 12*34=" clicked a Calculator key "to
+    # focus" it before typing, so the display read 8,181 instead of 408.
+    from freefall.brain.prompt import system_prompt
+
+    text = system_prompt()
+    assert "do not click first" in text
+    assert "a stray click presses a button" in text
