@@ -223,3 +223,59 @@ def test_whisper_decoding_is_capped_by_the_length_of_the_recording():
     inner._decoding(None, None)
     assert asked == [64, 3, 448]
     local_speech.limit_decoding(SimpleNamespace(), lambda: 1.0)  # another model kind: left alone
+
+
+LOOP = "\u0905\u092a\u0928\u094d" + "\u091f\u094d" * 52  # live: an English request
+
+
+def test_a_stuck_syllable_is_not_words():
+    for text in (LOOP, "the " * 12, "ha" * 30):
+        assert local_speech.looped(text), text
+    for text in (
+        "",
+        "Open Calculator and type 100x96=",
+        "type 1000000000000",
+        "no no no no, open Notes",
+        "scroll down, scroll down, scroll down",
+        "write hahahahahahahahahahaha in the note called jokes for my sister",
+    ):
+        assert not local_speech.looped(text), text
+
+
+def whisper(replies, tokens=("<|en|>", "<|hi|>", "<|transcribe|>")):
+    """A Model around a fake Whisper: `replies` maps the language it was told
+    (None: detect) to its text."""
+    from types import SimpleNamespace
+
+    np = pytest.importorskip("numpy")
+    asked = []
+
+    def recognize(wave, sample_rate, language=None):
+        asked.append(language)
+        return replies[language]
+
+    m = object.__new__(local_speech.Model)
+    m.np, m.spec, m.options, m.seconds = np, "whisper:small", {}, 0.0
+    m.asr = SimpleNamespace(recognize=recognize, asr=SimpleNamespace(_tokens=dict.fromkeys(tokens, 1)))
+    m.languages = local_speech.whisper_languages(m.asr)
+    return m, asked
+
+
+def test_whisper_is_told_the_language_from_settings():
+    m, asked = whisper({None: "detected", "en": "open notes"})
+    second = b"\x00\x10" * 16000
+    assert m.languages == ("en", "hi")
+    assert m.transcribe(second, 16000, "en") == "open notes"
+    assert m.transcribe(second, 16000) == "detected"  # no setting: it still detects
+    assert m.transcribe(second, 16000, "xx") == "detected"  # one it does not know
+    assert asked == ["en", None, None]
+
+
+def test_a_stuck_transcript_is_tried_once_in_the_users_language(monkeypatch):
+    monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "en-US")
+    second = b"\x00\x10" * 16000
+    m, asked = whisper({None: LOOP, "en": "open calculator"})
+    assert m.transcribe(second, 16000) == "open calculator" and asked == [None, "en"]
+    m, asked = whisper({None: LOOP, "en": LOOP})
+    assert m.transcribe(second, 16000) == "" and asked == [None, "en"]
+    assert m.transcribe(second, 16000, "en") == "" and asked == [None, "en", "en"]  # told already: no retry
