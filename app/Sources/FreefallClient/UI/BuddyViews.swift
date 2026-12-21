@@ -306,7 +306,7 @@ public struct SpeechBubble: View {
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
             }
         }
-        .lineLimit(4)
+        .lineLimit(7)
         .frame(maxWidth: 240 - 24, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 9)
