@@ -1504,7 +1504,7 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line, ok: out.ok, via: out.via), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1522,6 +1522,39 @@ final class AppState: ObservableObject {
 }
 
 extension Step {
+    /// Plain words for a step as it ended: "Opened Notes" when it ran,
+    /// "Would open Notes" in a dry run (nothing reached an app) and "Could
+    /// not open notez" when it failed. The past tense alone read as success
+    /// for steps that never happened.
+    static func words(for line: String, ok: Bool, via: String) -> String {
+        if via == "dry-run" { return "Would " + plan(for: line) }
+        if !ok { return "Could not " + plan(for: line) }
+        return words(for: line)
+    }
+
+    /// The step as an action not (yet) done, lowercase: "open Notes", "click".
+    static func plan(for line: String) -> String {
+        guard let c = CommandParser.parse(line)?.command else { return "run \(line)" }
+        switch c {
+        case .type(let t), .typeElement(_, let t): return "type \"\(t)\""
+        case .click: return "click"
+        case .double: return "double-click"
+        case .press(let k): return "press \(k.joined(separator: "+"))"
+        case .scroll: return "scroll"
+        case .drag: return "drag"
+        case .move: return "move"
+        case .wait(let ms): return "wait \(ms) ms"
+        case .say(let t): return "say \"\(t)\""
+        case .inspect: return "look closer"
+        case .pressElement: return "press"
+        case .focusElement: return "focus"
+        case .open(let name): return "open \(name)"
+        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "point" : "point at \"\(l)\""
+        case .clearInk: return "clear the drawings"
+        default: return "run \(line)"
+        }
+    }
+
     /// Plain words for a command line ("click 712 116" -> "Clicked").
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
