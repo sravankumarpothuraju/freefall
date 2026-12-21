@@ -616,3 +616,54 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize(
+    "heard, names, want",
+    [
+        ("nodes", ["Notes", "Visual Studio Code", "Claude Code URL Handler"], "Notes"),  # live
+        ("calculater", ["Calculator"], "Calculator"),
+        ("safar", ["Safari"], "Safari"),
+        ("nodes", ["Notes", "Nodes Pro"], None),  # two are close
+        ("votes", ["Notes"], None),  # another first letter
+        ("intellj", ["IntelliJ IDEA Ultimate"], None),  # part of a name only
+        ("nots", ["Notion"], None),
+        ("map", ["Maps"], None),  # too short
+        ("nodes", [], None),
+    ],
+)
+def test_misheard_app_needs_one_clear_match(heard, names, want):
+    from freefall.server.dispatch import misheard_app
+
+    assert misheard_app(heard, names) == want
+
+
+@pytest.mark.parametrize("second_ok", [True, False])
+def test_a_spoken_misheard_app_name_opens_the_one_close_app(monkeypatch, second_ok):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+    refusal = "open_not_found: Notes, Visual Studio Code"
+
+    async def run():
+        async with client("dry-run", stt="fake:open nodes") as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 12000)  # 1 s: long enough for both words
+            await send(ws, "input.audio.end")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "nodes"'
+            await ack(ws, c, ok=False, error=refusal)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Notes"'
+            if second_ok:
+                await ack(ws, c)
+                await until(ws, "task.updated", state="done")
+            else:  # tried once, then reported
+                await ack(ws, c, ok=False, error="open_not_found")
+                assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+            await asyncio.wait_for(s.job, 1)
+            # Typed: still only a suggestion.
+            await send(ws, "input.text.append", text="open nodes")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c, ok=False, error=refusal)
+            assert "did you mean" in (await until(ws, "error", code="instant"))["message"]
+
+    asyncio.run(run())
