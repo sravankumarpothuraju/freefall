@@ -11,6 +11,7 @@ import Testing
 
     func executor(_ mode: InputMode, target: String? = nil, opens: Opens) -> Executor {
         let e = Executor(mode: mode, targetApp: target)
+        e.suggestOpen = { name in name.lowercased() == "intellj" ? ["IntelliJ IDEA Ultimate", "IntelliJ IDEA CE"] : [] }
         e.resolveOpen = { name in
             switch name.lowercased() {
             case "safari": return .app(path: "/Applications/Safari.app")
@@ -126,6 +127,19 @@ import Testing
             #expect(!miss.ok && miss.error == (mode == .guide ? Executor.guideRefusal : "open_not_found") && e.postedCount == 0)
         }
         #expect(opens.calls.count == 2)
+    }
+
+    /// A name that matches nothing lists the closest installed apps in the
+    /// error, and still opens nothing: suggestions never become a guess.
+    @Test func openMissSuggestsClosestAppsAndOpensNothing() {
+        let opens = Opens()
+        for mode in [InputMode.background, .drive, .dryRun] {
+            let e = executor(mode, opens: opens)
+            let miss = e.execute(.open(target: "intellj"), mapping: nil)
+            #expect(!miss.ok && miss.error == "open_not_found: IntelliJ IDEA Ultimate, IntelliJ IDEA CE")
+            #expect(e.postedCount == 0)
+        }
+        #expect(opens.calls.isEmpty)
     }
 
     /// Background mode stopped on step 1 with `no_target_app`: `open "Safari"`

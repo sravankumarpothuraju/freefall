@@ -20,7 +20,14 @@ import pytest
 from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
+from freefall.server.dispatch import (
+    CLIPBOARD_NOTICE,
+    MAX_RECOVERIES,
+    RECOVERY_HINTS,
+    did_you_mean,
+    open_suggestions,
+    recoverable,
+)
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, answer_hint, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
@@ -191,6 +198,21 @@ def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
 
     asyncio.run(run())
     assert len(seen) == 1
+
+
+def test_open_not_found_suggestions():
+    err = "open_not_found: IntelliJ IDEA Ultimate, IntelliJ IDEA CE"
+    assert open_suggestions(err) == ["IntelliJ IDEA Ultimate", "IntelliJ IDEA CE"]
+    assert open_suggestions("open_not_found") == [] and open_suggestions("off_target_app: X") == []
+    assert open_suggestions(None) == [] and open_suggestions("open_not_found: a, b, c, d") == ["a", "b", "c"]
+    assert did_you_mean(["System Settings"]) == "did you mean “System Settings”?"
+    assert did_you_mean(["A", "B", "C"]) == "did you mean “A”, “B” or “C”?"
+    assert did_you_mean([]) == ""
+    hint = recoverable(err, "background")
+    assert hint.startswith(RECOVERY_HINTS["open_not_found"])
+    assert '"IntelliJ IDEA Ultimate", "IntelliJ IDEA CE"' in hint and "exact name" in hint
+    assert recoverable("open_not_found", "background") == RECOVERY_HINTS["open_not_found"]
+    assert recoverable(err, "drive") is None  # Drive still stops; only the planner hint changes
 
 
 def test_self_target_is_recoverable_in_drive_too():
