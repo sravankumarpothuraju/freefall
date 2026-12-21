@@ -205,9 +205,16 @@ def test_drive_consent_omitted_from_planner_hints():
         async with client() as (ws, s):
             await send(ws, "client.state", drive_consent=False, frontmost_app="Notes")
             await asyncio.sleep(0.05)
-            hints = "\n".join(s.brain(planning=False).hints)
+            b = s.brain(planning=False)
+            hints = "\n".join(b.turn_hints())
             assert "drive_consent" not in hints
             assert "Notes" in hints
+            # Live: after `open "Calculator"` every later turn was still told
+            # the app from the start of the task.
+            await send(ws, "client.state", frontmost_app="Calculator")
+            await asyncio.sleep(0.05)
+            hints = "\n".join(b.turn_hints())
+            assert "Calculator" in hints and "Notes" not in hints
 
     asyncio.run(run())
 
