@@ -855,6 +855,18 @@ public final class Executor {
             case .folder: break
             }
         }
+        // Drive: the app must really take the keyboard. Since macOS 14
+        // (cooperative activation) a menu-bar app's request can draw the
+        // window on top while keys stay with the app the user was in: live,
+        // "open Calculator and type 12*34=" typed into Claude's message box.
+        // macOS's own `open` tool is not held back, so it gets one more go;
+        // if focus still does not move, say so instead of reporting success.
+        if mode == .drive, case .app(let path) = target, let pid = runningPID(path), frontmostPID() != pid {
+            if !waitFrontmost(pid) {
+                forceActivate(path)
+                if !waitFrontmost(pid) { return fail(Self.openNotFrontmost) }
+            }
+        }
         var observed = ["open": kind]
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
@@ -892,6 +904,18 @@ public final class Executor {
     }
 
     /// The running process for an app bundle path. Replaceable in tests.
+    /// Drive `open` whose app did not take the keyboard, even after a retry.
+    static let openNotFrontmost = "open_not_frontmost: the app opened but did not come to the front; keys would reach another app"
+
+    /// Brings an app forward through macOS's `open` tool (LaunchServices),
+    /// which cooperative activation does not hold back. Replaceable in tests.
+    public var forceActivate: (String) -> Void = { path in
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-a", path]
+        do { try p.run(); p.waitUntilExit() } catch {}
+    }
+
     public var runningPID: (String) -> pid_t? = { path in
         let url = URL(fileURLWithPath: path).standardizedFileURL
         return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
