@@ -162,7 +162,7 @@ struct PopoverView: View {
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
+            Button { state.listening ? state.stopListening() : state.startListening(sendOnPause: true) } label: {
                 ZStack {
                     Circle().fill(state.listening ? P.canopy : Color.clear)
                     Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
@@ -173,7 +173,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
+            .help("Click and speak: it sends when you pause. Or hold \(state.companion.talk.display).")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)

@@ -52,6 +52,22 @@ struct PendingText: Equatable, ExpressibleByStringLiteral {
 enum TaskBook {
     static func run(session: String?, task: String) -> String { "\(session ?? "")/\(task)" }
 
+    static let closedNote = "Freefall closed before this finished"
+
+    /// At launch no task is running. One left "active" (Freefall quit or
+    /// crashed mid-task) stayed under Now with its timer counting for days.
+    /// When it really ended is unknown, so no made-up duration is shown.
+    static func closingUnfinished(_ tasks: [TaskRecord]) -> [TaskRecord] {
+        tasks.map { t in
+            guard t.state == "active" || t.state == "queued" else { return t }
+            var t = t
+            t.state = "stopped"
+            t.ended = t.ended ?? t.started
+            t.notes.append(closedNote)
+            return t
+        }
+    }
+
     /// Applies a task update; a task first seen gets a new record (fresh
     /// UUID, start time and mode) even when an older run had the same task id.
     static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
@@ -335,6 +351,8 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    /// Set while the mic was opened by a click: a pause then sends the request.
+    private var talkPause: TalkPause?
     @Published var live = false
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
@@ -518,7 +536,7 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        tasks = TaskBook.closingUnfinished(HistoryStore.load())
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -1201,6 +1219,7 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.audioGeneration == gen else { return }
                 self.overlay.model.setMicLevel(lv)
+                if self.listening, self.talkPause?.ends(level: lv, now: self.audioClock()) == true { self.stopListening() }
             }
         }
         mic.onChunk = { [weak self] c in
@@ -1342,7 +1361,9 @@ final class AppState: ObservableObject {
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
-    func startListening() {
+    /// `sendOnPause`: the mic button, where nothing is held: it sends by
+    /// itself after a pause (TalkPause); a second click still sends at once.
+    func startListening(sendOnPause: Bool = false) {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
@@ -1355,6 +1376,7 @@ final class AppState: ObservableObject {
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
         session?.beginTalk()
+        talkPause = sendOnPause ? TalkPause() : nil
         beginAudioCapture(requiresLive: false)
         do {
             try mic.start()
@@ -1371,6 +1393,7 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         listening = false
+        talkPause = nil
         session?.endAudio()
         overlay.model.set(state: .thinking)
     }
