@@ -46,6 +46,49 @@ import Testing
         #expect(s.acceptsTakeover)
     }
 
+    /// Live: "Open nodes" was cancelled 1.1 s in, before anything ran, as the
+    /// hand left the mic button, and nothing said why.
+    @MainActor @Test func theHandLeavingTheMicButtonDoesNotCancelTheRequest() throws {
+        func session() -> ClientSession {
+            var config = SessionConfig()
+            config.mode = .dryRun
+            config.captureEnabled = false
+            let s = ClientSession(config: config, overlay: OverlayController())
+            s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
+            return s
+        }
+        func input(_ s: ClientSession, _ kind: ObservedInput.Kind, after: Double = 0.5) -> ObservedInput {
+            ObservedInput(kind: kind, time: s.clock.now() + after, x: 0, y: 0)
+        }
+        func command(_ line: String) throws -> WireCommand? {
+            try Envelope(type: EventType.commands, ts: 1, data: ["cmds": [["cmd_id": "c", "line": .string(line), "mode": "dry-run"]]])
+                .payload(CommandsEvent.self).cmds.first
+        }
+        let s = session()
+        s.sentFromMicButton()
+        s.userInput(.interrupt, from: input(s, .mouseMove))
+        #expect(s.acceptsTakeover && s.connection.sentEvents == 0)
+        s.userInput(.interrupt, from: input(s, .mouseMove, after: 2.5))  // later: a takeover again
+        #expect(!s.acceptsTakeover && s.connection.sentEvents == 1)
+        #expect(s.overlay?.model.bubble?.text == ClientSession.takeoverReply)
+        for (line, cancels) in [(#"open "nodes""#, false), ("click 10 10", true)] {
+            let s = session()
+            s.sentFromMicButton()
+            s.queue = [try #require(try command(line))]
+            s.userInput(.interrupt, from: input(s, .mouseMove))
+            #expect(s.queue.isEmpty == cancels, "\(line)")
+        }
+        for kind in [ObservedInput.Kind.mouseDown, .keyDown, .scroll, .mouseDrag] {
+            let s = session()
+            s.sentFromMicButton()
+            s.userInput(.interrupt, from: input(s, kind))
+            #expect(!s.acceptsTakeover && s.connection.sentEvents == 1)
+        }
+        let other = session()  // the shortcut or typing: no grace
+        other.userInput(.interrupt, from: input(other, .mouseMove))
+        #expect(!other.acceptsTakeover)
+    }
+
     @MainActor @Test func typingDuringGuideBackgroundOrConfirmationDoesNotCancelTheTask() {
         for mode in InputMode.allCases {
             var config = SessionConfig()

@@ -85,6 +85,26 @@ import Testing
         #expect(ApplicationNames.installed("Gamma", directories: [one.path, two.path]) == nil)
     }
 
+    /// Names are remembered between lookups, but never for an app that is gone.
+    @Test func aRemovedAppIsForgotten() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = try writeApp(in: dir, id: "example.gone")
+        #expect(path(ApplicationNames.installed("example.gone", directories: [dir.path])) == real(app))
+        #expect(path(ApplicationNames.installed("example.gone", directories: [dir.path])) == real(app))
+        try FileManager.default.removeItem(at: app)
+        #expect(ApplicationNames.installed("example.gone", directories: [dir.path]) == nil)
+    }
+
+    /// The live case: "nodes" is no app here, so every bundle is looked at.
+    @Test func aSecondLookupOfAnUnknownNameIsFast() {
+        let clock = ContinuousClock()
+        let first = clock.measure { _ = ApplicationNames.installed("no such app here") }
+        let second = clock.measure { _ = ApplicationNames.installed("nor this one") }
+        print("installed app names: first \(first), then \(second)")
+        #expect(second < .milliseconds(200))
+    }
+
     // MARK: - Private mode: only the shared app opens, whatever name is used
 
     private func executor(target: String, dir: URL, mode: InputMode = .dryRun) -> (Executor, () -> [OpenTarget]) {

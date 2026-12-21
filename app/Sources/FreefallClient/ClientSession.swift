@@ -290,8 +290,8 @@ public final class ClientSession {
             let t = UserInputTap(clock: clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
-                DispatchQueue.main.async { self?.userInput(d) }
+            t.onDecision = { [weak self] d, input in
+                DispatchQueue.main.async { self?.userInput(d, from: input) }
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
@@ -1362,6 +1362,7 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        micGraceUntil = -.infinity  // Freefall is acting: any deliberate move takes over
         // The 0.5 s report skips while a command runs, so the next turn was
         // still told the app from before an `open`. The result starts that
         // turn: what is in front now goes out ahead of it.
@@ -1382,6 +1383,21 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
+    /// After the mic button sends a request, the hand that clicked it leaves
+    /// the button. That move is not a takeover while nothing has run yet, or
+    /// while only an app is being opened, which does not use the pointer.
+    /// Clicks, keys, scrolling and Escape still stop at once.
+    static let micGrace = 2.0
+    private var micGraceUntil = -Double.infinity
+
+    public func sentFromMicButton() { micGraceUntil = clock.now() + Self.micGrace }
+
+    func userInput(_ d: InputArbiter.Decision, from input: ObservedInput) {
+        if d == .interrupt, input.kind == .mouseMove, input.time < micGraceUntil,
+           executor.held.isEmpty, ([inFlight].compactMap { $0 } + queue).allSatisfy({ $0.line.hasPrefix("open ") }) { return }
+        userInput(d)
+    }
+
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
         case .ignore: return
@@ -1392,6 +1408,8 @@ public final class ClientSession {
             overlay?.model.set(state: .paused, text: "Stopped")
         }
     }
+
+    static let takeoverReply = "Stopped, because you used the mouse or keyboard. Ask again when you are ready."
 
     public func userStop() {
         stopped = true
@@ -1419,7 +1437,10 @@ public final class ClientSession {
         }
         guard let scope else { return }
         if interruptPlan || !ids.isEmpty || scope == .escape || !released.isEmpty {
-            if scope == .userInput { takeoverPending = true }
+            if scope == .userInput {
+                takeoverPending = true
+                if live == nil { overlay?.model.say(Self.takeoverReply) }
+            }
             send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
             events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
         }
