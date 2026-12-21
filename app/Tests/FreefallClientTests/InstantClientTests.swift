@@ -9,8 +9,8 @@ import Testing
 @Suite struct InstantClientTests {
     final class Opens { var calls: [(OpenTarget, Bool)] = [] }
 
-    func executor(_ mode: InputMode, target: String? = nil, opens: Opens) -> Executor {
-        let e = Executor(mode: mode, targetApp: target)
+    func executor(_ mode: InputMode, target: String? = nil, opens: Opens, poster: EventPoster? = nil) -> Executor {
+        let e = Executor(mode: mode, targetApp: target, poster: poster)
         e.suggestOpen = { name in name.lowercased() == "intellj" ? ["IntelliJ IDEA Ultimate", "IntelliJ IDEA CE"] : [] }
         e.resolveOpen = { name in
             switch name.lowercased() {
@@ -63,6 +63,61 @@ import Testing
         bg.forceActivate = { path in forced.append(path) }
         #expect(bg.execute(.open(target: "Safari"), mapping: nil).ok)
         #expect(forced.count == 2)
+    }
+
+    /// Live: a click meant for Calculator hit the Claude window behind it,
+    /// and `type` plus Return then sent a chat message.
+    @Test func driveKeysStayInTheOpenedApp() {
+        let mapping = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        var keyboard: pid_t = 4242
+        var forced = 0
+        func opened() -> (Executor, RecordingPoster) {
+            let poster = RecordingPoster()  // never real keys
+            let e = executor(.drive, opens: Opens(), poster: poster)
+            e.runningPID = { $0 == "/Applications/Safari.app" ? 4242 : nil }
+            e.frontmostPID = { 4242 }  // "in front" proves nothing
+            e.keyboardPID = { keyboard }
+            e.forceActivate = { _ in forced += 1 }
+            #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+            return (e, poster)
+        }
+        func keys(_ p: RecordingPoster) -> Int { p.log.filter { $0.0.kind == .unicode || $0.0.kind == .keyDown }.count }
+
+        // It has the keyboard: keys go out.
+        let (ok, okLog) = opened()
+        #expect(ok.execute(.type(text: "hi"), mapping: nil).ok && keys(okLog) == 1)
+
+        // A click left the app: nothing is typed, no Return, and focus is not pulled back.
+        #expect(ok.execute(.click(x: 5, y: 5, button: .left, count: 1), mapping: mapping).ok)
+        keyboard = 1
+        for cmd in [Command.type(text: "12"), .press(keys: ["return"])] {
+            let out = ok.execute(cmd, mapping: nil)
+            #expect(!out.ok && out.error == Executor.keysWrongApp)
+        }
+        #expect(keys(okLog) == 1 && forced == 0)
+        // A new task starts wherever the user is.
+        ok.forgetOpenedApp()
+        #expect(ok.execute(.type(text: "hi"), mapping: nil).ok && keys(okLog) == 2)
+
+        // Without a click the app is brought forward once, then the keys go.
+        keyboard = 4242
+        let (back, backLog) = opened()
+        keyboard = 1
+        back.forceActivate = { _ in forced += 1; keyboard = 4242 }
+        #expect(back.execute(.type(text: "hi"), mapping: nil).ok && forced == 1 && keys(backLog) == 1)
+
+        // The keyboard leaves mid-text: typing stops there.
+        let (mid, midLog) = opened()
+        var checks = 0
+        mid.keyboardPID = { checks += 1; return checks <= 3 ? 4242 : 1 }
+        #expect(mid.execute(.type(text: "12345"), mapping: nil).error == Executor.keysLeftApp && keys(midLog) == 2)
+
+        // cmd+tab leaves on purpose.
+        keyboard = 4242
+        let (sw, swLog) = opened()
+        #expect(sw.execute(.press(keys: ["cmd", "tab"]), mapping: nil).ok)
+        keyboard = 1
+        #expect(sw.execute(.type(text: "hi"), mapping: nil).ok && keys(swLog) == 3)
     }
 
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
