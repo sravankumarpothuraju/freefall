@@ -31,6 +31,8 @@
 > | Type numbers one key at a time | Calculator reads one character per key event, so `12*34=` arrived as `1` | [#11](https://github.com/sravankumarpothuraju/freefall/pull/11) |
 > | Keep keys in the app the task opened | After a stray click, typing and Return went to a chat window behind and sent a message | [#12](https://github.com/sravankumarpothuraju/freefall/pull/12) |
 > | Log why push to talk heard nothing | A dead microphone and a lost request looked the same; the log now has length and level, never words | [#13](https://github.com/sravankumarpothuraju/freefall/pull/13) |
+> | End tasks cut off by a quit | An interrupted task stayed under Now with its timer at 1355 minutes | [#14](https://github.com/sravankumarpothuraju/freefall/pull/14) |
+> | Send when you pause | A clicked mic needed a second click, so spoken requests got lost | [#15](https://github.com/sravankumarpothuraju/freefall/pull/15) |
 >
 > Everything else in this README describes the original project.
 
