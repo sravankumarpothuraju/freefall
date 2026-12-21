@@ -1394,6 +1394,7 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         listening = false
+        if talkPause != nil { session?.sentFromMicButton() }
         talkPause = nil
         session?.endAudio()
         overlay.model.set(state: .thinking)
