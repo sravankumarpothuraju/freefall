@@ -208,3 +208,18 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_whisper_decoding_is_capped_by_the_length_of_the_recording():
+    from types import SimpleNamespace
+
+    asked = []
+    inner = SimpleNamespace(_decoding=lambda features, tokens, max_length=448: asked.append(max_length))
+    now = [2.0]
+    local_speech.limit_decoding(SimpleNamespace(asr=inner), lambda: now[0])
+    inner._decoding(None, None)
+    inner._decoding(None, None, 3)  # language detection keeps its own, smaller limit
+    now[0] = 60.0
+    inner._decoding(None, None)
+    assert asked == [64, 3, 448]
+    local_speech.limit_decoding(SimpleNamespace(), lambda: 1.0)  # another model kind: left alone
