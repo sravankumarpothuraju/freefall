@@ -1437,6 +1437,12 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # element (the table element of the last `focus #N` / `type #N`, and the
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
+# macOS chords that only hide, switch, move or size windows. They change no
+# content and close nothing, so they are not worth a risk check by themselves.
+WINDOW_KEYS = {frozenset(k) for k in (
+    ("cmd", "h"), ("cmd", "option", "h"), ("cmd", "`"),
+    *(("control", "fn", k) for k in ("left", "right", "f", "c", "r")),
+)}
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end",
              "volumeup", "volumedown", "mute"}
 
@@ -2037,7 +2043,7 @@ class SafetyGate:
             return False
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
-            if self.platform == "macos" and keys == {"cmd", "h"}:
+            if self.platform == "macos" and frozenset(keys) in WINDOW_KEYS:
                 return bool(self.held or held)
             return not (keys <= SAFE_KEYS or keys in self.safe_combos)
         return True

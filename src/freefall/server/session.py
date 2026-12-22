@@ -46,6 +46,7 @@ from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
 from .spoken import answer_verdict, normalized, wake_request
+from .windows import WindowFocus
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -432,6 +433,7 @@ class Session:
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
+        self.window_pair = None
         self.pending_left = None  # (time, left app) while waiting for the other app
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -1537,7 +1539,7 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, self.spoken))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1547,7 +1549,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, spoken=False):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1565,6 +1567,21 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 await self.publish_tasks()
                 message = None
+                focus = None
+                if intent.kind == "window" or (spoken and self.mode == "drive" and intent.kind == "tile"):
+                    front = self.target_app or self.state.get("frontmost_app")
+                    if intent.text == "swap":
+                        if self.window_pair:
+                            intent = instant.Intent("window", text="swap", keys=(self.window_pair[0],))
+                        else:
+                            message = "I haven't tiled a pair of windows in this session."
+                    focus = WindowFocus(intent, front, self.window_pair)
+                    if focus.pair and intent.keys:
+                        if focus.app == front:
+                            intent = instant.Intent("window", text=intent.text)
+                        elif not apps.running(focus.app):
+                            message = f"{focus.app} is not open."
+                    b.executor.window_focus = focus
                 if intent.kind == "ask":
                     message = "Which app should go on the right?"
                 elif intent.kind == "quit" and not apps.running(intent.keys[0]):
@@ -1589,7 +1606,17 @@ class Session:
                     batches.extend((index, item, part) for part in parts)
                 moved = True
                 expected = 0
+                failed = []
                 for index, item, part in batches:
+                    if focus:
+                        line = await focus.prepare(part[0], b.executor.stopping)
+                        if line is None:
+                            if focus.message and not b.executor.stopping():
+                                self.failed = (t.title, focus.message)
+                                await b.raw(["say " + quote(focus.message)])
+                                raise instant.InstantError(focus.message)
+                            break
+                        part = [line]
                     expected += len(part)
                     if intent.parts or intent.kind == "pair":
                         number = index if intent.parts else expected
@@ -1613,6 +1640,11 @@ class Session:
                             break
                 still_open = b.quit_report == "still_open"
                 ran = not failed and len(b.timings) >= sum(len(lines) for _, lines in groups)
+                if ran and focus and focus.pair and not message and not b.executor.stopping():
+                    self.window_pair = focus.result()
+                    if focus.uncertain:
+                        message = "The sides may be swapped. Say “swap them” to switch them."
+                        await b.raw(["say " + quote(message)])
                 if ran and intent.kind == "pair":
                     message = "Opened " + " and ".join(intent.keys)
                 elif ran and b.quit_report == "done":
@@ -1646,6 +1678,8 @@ class Session:
                 )
                 close = did_you_mean(open_suggestions(why))
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                if focus and why.startswith("open_not_frontmost"):
+                    why = f"{focus.app} did not come forward."
                 if close:
                     why = f"{why}; {close}"
                 why = step + why

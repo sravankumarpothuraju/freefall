@@ -349,7 +349,7 @@ def test_hide_only_skips_risk_without_held_keys(monkeypatch):
     assert not gate.needs_risk_check(hide)
     assert gate.needs_risk_check(hide, held=["option"])
     assert gate.needs_risk_check(hide, held=["mouse"])
-    assert gate.needs_risk_check(parse_line("press cmd+option+h"))
+    assert gate.needs_risk_check(parse_line("press cmd+shift+h"))
 
 
 def test_scroll_must_move_before_next_step(monkeypatch):
