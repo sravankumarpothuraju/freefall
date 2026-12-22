@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import apps, draw, instant
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -37,13 +37,12 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
-from ..side_by_side import heard_as_claude
 from ..sums import answer
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, misheard_app, open_suggestions, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -426,6 +425,7 @@ class Session:
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
+        self.pending_left = None  # (time, left app) while waiting for the other app
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
@@ -1159,6 +1159,9 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        pending, self.pending_left = self.pending_left, None
+        drive = (mode or self.mode) == "drive"
+        names = apps.installed() if (drive or self.spoken) and resolve_platform(self.platform) == "macos" else ()
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1176,6 +1179,10 @@ class Session:
             app = self.target_app or (front if isinstance(front, str) else None)
             intent = instant.match(
                 text,
+                names=names,
+                spoken=self.spoken,
+                drive=drive,
+                pending_left=pending[1] if pending and self.clock.now() - pending[0] <= 45 else None,
                 last_scroll=self.last_scroll,
                 now=self.clock.now(),
                 platform=self.platform,
@@ -1202,6 +1209,9 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
+            if not routine and self.spoken and (hint := apps.hint(text, names)):
+                b.hints.append(hint)
+                b.private_hints.append(hint)
             if not routine and (hint := answer_hint(text, self.history)):
                 b.hints.append(hint)
         self.stopped.discard(t.id)
@@ -1410,7 +1420,7 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider, self.spoken))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1420,7 +1430,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None, spoken=False):
+    async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1435,31 +1445,35 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
-                await b.raw(lines[:1])
-                # Never type a sum anywhere but in the app that was to open.
-                # Nor place a window when its app did not open: one step at a time.
-                rest = [[line] for line in lines[1:]] if intent.kind == "tile" else [lines[1:]]
-                for part in rest:
-                    if not part or any(m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings):
-                        break
+                message = None
+                if intent.kind == "ask":
+                    message = "Which app should go on the right?"
+                elif intent.kind == "quit" and not apps.running(intent.keys[0]):
+                    message = f"{intent.keys[0]} is not open"
+                if message:
+                    lines = ["say " + quote(message)]
+                else:
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                if intent.heard:
+                    self.tasks.note(f"heard {intent.heard!r}, opening {intent.text}", t.id)
+                # Wait for each acknowledgement before sending a dependent step.
+                parts = [lines[:1], lines[1:]] if intent.kind == "sum" else [[line] for line in lines]
+                for part in parts:
                     await b.raw(part)
-                failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-                if spoken and intent.kind == "open" and failed:
-                    error = failed[0].extra.get("error")
-                    name = misheard_app(intent.text, open_suggestions(error))
-                    if not name and str(error).startswith("open_not_found"):
-                        name = heard_as_claude(intent.text)  # "Open clawed."
-                    if name:
-                        # Speech-to-text wrote "nodes" for Notes. Same gate and
-                        # checks again; a second miss is reported as before.
-                        self.tasks.note(f"heard {intent.text!r}, opening {name}", t.id)
-                        b = self.brain(decider=decider, model=NoModel())
-                        lines = instant.plan(instant.Intent("open", text=name), frame.width, frame.height, None)
-                        await b.raw(lines)
-                        failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                    failed = [
+                        m for m in b.timings
+                        if m.extra.get("error") or m.extra.get("verdict") == "deny"
+                        or m.extra.get("skipped") or m.extra.get("repeat_skipped")
+                    ]
+                    if failed or b.interrupted.is_set() or b.killswitch.stopped or b.quit_report == "still_open":
+                        break
+                still_open = b.quit_report == "still_open"
                 ran = not failed and len(b.timings) >= len(lines)
+                if ran and intent.kind == "pair":
+                    message = "Opened " + " and ".join(intent.keys)
+                elif ran and b.quit_report == "done":
+                    message = f"Closed {intent.keys[0]}" + "".join(f" and opened {n}" for n in intent.keys[1:])
                 # A scroll the client accepted can still move nothing (the
                 # point is over a part that does not scroll, or the app
                 # ignores the event): it is done only when the screen shows it.
@@ -1467,7 +1481,12 @@ class Session:
                 if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
                     moved = await b.screen_moved()
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if ran and moved is not True:
+            if still_open:
+                self.stopped.add(t.id)
+                why = f"{intent.keys[0]} is still open. It may be asking about unsaved work."
+                self.failed = (t.title, why)
+                self.tasks.note(why, t.id)
+            elif ran and moved is not True:
                 self.stopped.add(t.id)
                 status = "no_change" if moved is False else "unchecked"
                 why = self.SCROLL_NOT_SEEN[status]
@@ -1495,6 +1514,13 @@ class Session:
             else:
                 status = "done"
                 self.failed = None
+                if message:
+                    self.tasks.note(message, t.id)
+                    if intent.kind == "ask":
+                        status = "asked"
+                        self.asked.add(t.id)
+                        self.failed = (t.title, message)
+                        self.pending_left = (self.clock.now(), intent.text)
                 if intent.kind == "sum" and (result := answer(intent.text)):
                     self.tasks.note(result, t.id)  # shown next to the pointer
         except AgentActing as exc:
@@ -1761,6 +1787,7 @@ class Session:
         return self.job
 
     async def stop(self, notify=True):
+        self.pending_left = None
         self.stopping = True
         try:
             cancelled = []

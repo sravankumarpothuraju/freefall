@@ -31,6 +31,49 @@ import Testing
         return e
     }
 
+    @Test func driveQuitChecksFocusAndWaitsForTheOpenedProcess() {
+        let quit = Command.press(keys: ["cmd", "q"])
+        func opened() -> Executor {
+            let e = executor(.drive, opens: Opens(), poster: RecordingPoster())
+            e.runningPID = { _ in 4242 }
+            e.frontmostPID = { 4242 }
+            e.keyboardPID = { 4242 }
+            #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+            return e
+        }
+
+        let wrong = opened()
+        wrong.frontmostPID = { 1234 }
+        let refused = wrong.execute(quit, mapping: nil)
+        #expect(!refused.ok && refused.error == Executor.quitNotFrontmost && wrong.postedCount == 0)
+
+        let exited = opened()
+        var polls: [pid_t] = []
+        exited.processRunning = { polls.append($0); return polls.count == 1 }
+        let done = exited.execute(quit, mapping: nil)
+        #expect(done.ok && done.observed["quit"] == "done" && exited.postedCount > 0)
+        #expect(polls == [4242, 4242] && exited.openedApp == nil)
+
+        let dialog = opened()
+        dialog.processRunning = { _ in true }
+        dialog.quitWait = 0
+        let waiting = dialog.execute(quit, mapping: nil)
+        #expect(waiting.ok && waiting.observed["quit"] == "still_open")
+
+        let stopped = opened()
+        let stop = DispatchSemaphore(value: 0)
+        stopped.processRunning = { _ in stop.signal(); return true }
+        let cancelled = stopped.execute(quit, mapping: nil, placementStop: stop)
+        #expect(!cancelled.ok && cancelled.observed["quit"] == nil)
+
+        let clicked = opened()
+        let mapping = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        #expect(clicked.execute(.click(x: 5, y: 5, button: .left, count: 1), mapping: mapping).ok)
+        clicked.processRunning = { _ in Issue.record("unexpected quit wait"); return false }
+        let ordinary = clicked.execute(quit, mapping: nil)
+        #expect(ordinary.ok && ordinary.observed["quit"] == nil)
+    }
+
     /// Live: "ask Claude chat app ..." opened claude.ai in Chrome while the
     /// Claude app was already open. A new chat goes to the app when there is one.
     @Test func askClaudeOpensTheAppWhenInstalled() throws {

@@ -222,6 +222,11 @@ public final class Executor {
     /// A click since that `open`: it may have picked another window on
     /// purpose, so focus is not pulled back, the keys are refused instead.
     private var clickedSinceOpen = false
+    static let quitNotFrontmost = "quit_not_frontmost: the opened app is no longer in front"
+    /// Asked of the kernel: NSWorkspace catches up only on the main run loop.
+    public var processRunning: (pid_t) -> Bool = { kill($0, 0) == 0 }
+    var quitWait: TimeInterval = 2
+
     /// The app that has the keyboard. Being in front does not prove it
     /// (cooperative activation), so Accessibility answers first.
     public lazy var keyboardPID: () -> pid_t? = { [unowned self] in
@@ -384,6 +389,7 @@ public final class Executor {
             // panel that takes keyboard focus while the app stays in front
             // (Spotlight, Alfred, the emoji picker) and system shortcuts
             // (screenshots) never get them. Clicks stay HID events.
+            var quitting: pid_t?
             var keyGuard: (() -> Bool)?
             var keysTo: PostTarget?
             if targetApp != nil, restrictClicksToTarget {
@@ -404,7 +410,14 @@ public final class Executor {
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
             } else if targetApp == nil, let app = openedApp {
-                if runningPID(app.path) != app.pid {
+                if !clickedSinceOpen, held.keys.isEmpty, case .press(let keys) = cmd, keys == ["cmd", "q"] {
+                    // Approval may have taken a while. Never pull focus back to quit.
+                    guard runningPID(app.path) == app.pid else {
+                        return ExecOutcome(ok: false, error: Self.quitNotFrontmost, via: "none", planned: planned)
+                    }
+                    quitting = app.pid
+                    keyGuard = { [unowned self] in self.frontmostPID() == app.pid && self.keyboardPID() == app.pid }
+                } else if runningPID(app.path) != app.pid {
                     openedApp = nil  // it quit: nothing to hold keys to
                 } else if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
                     guard openedAppHasKeyboard(app) else {
@@ -420,7 +433,9 @@ public final class Executor {
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
             } catch is TargetLeftFront {
-                // Keys stop only on the pid path, so what went out went to the pid.
+                if quitting != nil {
+                    return ExecOutcome(ok: false, error: Self.quitNotFrontmost, via: "none", planned: planned)
+                }
                 return ExecOutcome(ok: false, error: targetApp == nil ? Self.keysLeftApp : Self.targetChanged, via: keysTo != nil ? "pid-events" : "hid-events",
                                    postedAt: t, planned: planned, cursor: cursor)
             } catch let refused as RefusedKeys {
@@ -431,7 +446,25 @@ public final class Executor {
             // Keys posted to the shared app's process are not HID events.
             let via = planned.isEmpty ? "noop"
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
-            return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            var out = ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            if let pid = quitting {
+                let stop = placementStop ?? DispatchSemaphore(value: 0)
+                let deadline = DispatchTime.now() + quitWait
+                while processRunning(pid) {
+                    if DispatchTime.now() >= deadline {
+                        out.observed["quit"] = "still_open"
+                        return out
+                    }
+                    if stop.wait(timeout: min(deadline, .now() + .milliseconds(40))) == .success {
+                        out.ok = false
+                        out.error = "stopped"
+                        return out
+                    }
+                }
+                forgetOpenedApp()
+                out.observed["quit"] = "done"
+            }
+            return out
         case .background:
             return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
         }
