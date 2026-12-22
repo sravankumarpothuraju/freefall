@@ -227,6 +227,10 @@ public struct TalkPause: Equatable, Sendable {
     /// A microphone that is starting up delivers silence. That is not the room.
     static let warmUp: TimeInterval = 0.3
 
+    /// Waiting for "yes" or "no": one quick word counts, and nothing follows it.
+    public var answer = false
+    private var needed: TimeInterval { answer ? 0.12 : Self.minSpeech }
+
     private var startedAt: TimeInterval?
     private var last: TimeInterval?
     /// Starts at a normal room, so someone who talks at once is not the noise.
@@ -236,7 +240,7 @@ public struct TalkPause: Equatable, Sendable {
     private var spoken: TimeInterval = 0
     private var lastSpeech: TimeInterval?
     private var speechSeq: UInt32 = 0
-    public var hasSpeech: Bool { spoken >= Self.minSpeech }
+    public var hasSpeech: Bool { spoken >= needed }
     public var speechStarted: Bool { lastSpeech != nil }
     public var shortPauseSeq: UInt32?
 
@@ -258,10 +262,10 @@ public struct TalkPause: Equatable, Sendable {
         // Even a softer continuation cancels the shortcut. The level arrives
         // before the chunks for this microphone buffer.
         if level > max(floor + Self.overNoise, Self.quietest) { speechSeq = seq }
-        guard spoken >= Self.minSpeech, let heard = lastSpeech else { return now - start >= Self.giveUp }
+        guard spoken >= needed, let heard = lastSpeech else { return now - start >= Self.giveUp }
         // A delayed hint must cover the most recent speech in this recording.
         let short = shortPauseSeq.map { $0 > speechSeq && $0 <= seq } ?? false
-        return now - heard >= (short ? 0.5 : Self.pause)
+        return now - heard >= (short || answer ? 0.5 : Self.pause)
     }
 }
 

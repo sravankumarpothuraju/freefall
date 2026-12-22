@@ -738,6 +738,8 @@ class Session:
                 # A task can finish while its answer is being transcribed.
                 # Never queue a second task behind one still acting.
                 if running and (self.turn_busy() or not (self.pending_left or answer_hint(text, self.history))):
+                    if not self.turn_busy():
+                        await self.emit("say", text="I was still busy. Please say that again.")
                     return
                 await self.emit("audio.heard", text=text, close=False)
             if not text:

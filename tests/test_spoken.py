@@ -116,7 +116,14 @@ def test_session_controls_and_busy_speech():
         s = session()
         s.stop = AsyncMock()
         for text in ("cancel this", "stop please", "mic off", "stop listening now", "open Notes", "[noise]"):
+            s.emit.reset_mock()
             await s.listen(b"", transcript=text, continuous=True, busy=True)
+            # The task ended meanwhile: never run late, but never dropped in silence.
+            assert [c.args[0] for c in s.emit.await_args_list] == ([] if text == "[noise]" else ["say"])
+        s.emit.reset_mock()
+        s.acting = True
+        await s.listen(b"", transcript="open Notes", continuous=True, busy=True)
+        s.acting = False
         s.emit.assert_not_awaited()
         s.start.assert_not_awaited()
         s.stop.assert_not_awaited()
@@ -178,3 +185,14 @@ def test_local_session_drops_empty_and_discarded_audio_then_accepts_a_command():
         s.start.assert_awaited_once_with("open Notes", user=True)
 
     asyncio.run(run())
+
+
+def test_volume_keys_do_not_wait_for_a_risk_score(monkeypatch):
+    from brain_host import as_brain_host
+    from freefall.safety.gate import SafetyGate
+
+    as_brain_host(monkeypatch, "macos")
+    gate = SafetyGate(None, platform="macos")
+    for key in ("volumeup", "volumedown", "mute"):
+        assert not gate.needs_risk_check(parse_line(f"press {key}"))
+    assert gate.needs_risk_check(parse_line("press space"))

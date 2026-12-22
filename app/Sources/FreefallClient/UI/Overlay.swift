@@ -209,7 +209,7 @@ struct PillContent: View {
                 let hint = c.listening ? "Listening · Say yes or no" : "Click Approve"
                 ConfirmPill(summary: "\(hint) · \(c.summary)", remaining: c.remaining(at: time),
                             total: c.total, hovering: c.hoverStart != nil,
-                            onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
+                            onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false, source: .click) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
