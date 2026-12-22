@@ -742,6 +742,8 @@ def test_ask_claude_fills_in_the_last_request_that_failed():
         assert q.endswith("How can I do it?")
     assert ask("ask Claude") is None  # nothing failed: an empty chat
     assert ask("Ask Claude how to resize a photo on a Mac.") == "how to resize a photo on a Mac"
+    assert ask("Ask Claude using the Claude chat how to resize a photo") == "how to resize a photo"
+    assert ask("ask Claude in the app store what is best") == "in the app store what is best"
     assert ask("ask Claude", ("x" * 500, "é" * 500))
     assert instant.match("open Claude", platform="macos") == instant.Intent("open", text="Claude")
     assert instant.match("ask cloud storage to sync", platform="macos") is None

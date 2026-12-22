@@ -211,7 +211,11 @@ _ASK_CLAUDE = re.compile(
     r"ask\s+(?:claude|claud|clawed|cloud)(?:\s+(?:for\s+(?:help|ideas|suggestions)|about\s+(?:it|this|that)|instead))?",
     re.I,
 )
-_ASK_CLAUDE_TOPIC = re.compile(r"ask\s+(?:claude|claud|clawed)\s*[,:]?\s+(?P<q>.+)", re.I)
+_ASK_CLAUDE_TOPIC = re.compile(
+    r"ask\s+(?:claude|claud|clawed)\s*[,:]?\s+"
+    r"(?:(?:using|in|on)\s+(?:the\s+)?(?:claude|claud)\s+(?:chat|app)\s*,?\s+)?(?P<q>.+)",
+    re.I,
+)
 
 
 def ask_claude(request: str, failed: tuple[str, str] | None = None) -> str | None:

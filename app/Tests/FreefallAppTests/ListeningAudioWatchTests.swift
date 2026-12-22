@@ -374,6 +374,17 @@ private func endOf(_ spans: [(Double, TimeInterval)]) -> TimeInterval? {
     #expect(endOf([(0, 0.5), (0.5, 0.5), (0.1, 0.3), (0.5, 20), (0.1, 0.3), (0.5, 5)]) == nil)
 }
 
+/// Live: a two-word request was sent 6.5 s after the click. A starting mic
+/// delivers silence, which made the room's own noise count as speech.
+@Test func roomNoiseAfterAMicStartingUpDoesNotKeepItOpen() throws {
+    let end = try #require(endOf([(0, 0.1), (0.25, 0.4), (0.6, 1), (0.25, 20)]))
+    #expect(abs(end - (1.5 + TalkPause.pause)) < 0.15)
+    // Also when one reading later on drops to nothing.
+    #expect(try #require(endOf([(0.25, 0.5), (0, 0.05), (0.25, 0.4), (0.6, 1), (0.25, 20)])) < 3.5)
+    // Someone who speaks softly after a knock is still heard.
+    #expect(try #require(endOf([(0.2, 0.5), (1, 0.05), (0.2, 0.3), (0.45, 2), (0.2, 20)])) > 2.8)
+}
+
 @Test func silenceOrAKnockGivesUpInsteadOfSending() throws {
     for spans in [[(0.0, 20.0)], [(0.3, 20.0)], [(0, 1), (0.8, 0.1), (0, 20)]] {
         #expect(abs(try #require(endOf(spans)) - TalkPause.giveUp) < 0.15)

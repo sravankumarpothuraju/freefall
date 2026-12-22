@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import FreefallCore
 
 public struct SessionConfig {
@@ -1395,8 +1396,12 @@ public final class ClientSession {
     func userInput(_ d: InputArbiter.Decision, from input: ObservedInput) {
         if d == .interrupt, input.kind == .mouseMove, input.time < micGraceUntil,
            executor.held.isEmpty, ([inFlight].compactMap { $0 } + queue).allSatisfy({ $0.line.hasPrefix("open ") }) { return }
+        // Which kind of input stopped it, never which key or where.
+        if acceptsTakeover { Self.inputLog.notice("stopped by user input: \(String(describing: input.kind), privacy: .public)") }
         userInput(d)
     }
+
+    private static let inputLog = Logger(subsystem: "ai.freefall.app", category: "input")
 
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
