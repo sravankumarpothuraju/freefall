@@ -2104,6 +2104,9 @@ class Brain:
                 self.replans_skipped += 1
                 self._log("replan_skipped", frame_seq=f.seq, why="same elements, area already changing")
                 continue
+            if self._answering and self._last_mutating_cmd is None:
+                self._log("replan_skipped", frame_seq=f.seq, why="writing an answer")
+                return  # asked again below: an answer may start during the call
             plan = "; ".join(self.confirmed[-6:]) or self.task
             answers = await self._decide(
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]

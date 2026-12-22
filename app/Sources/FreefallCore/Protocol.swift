@@ -26,6 +26,7 @@ public enum EventType {
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
     // brain -> client
+    public static let shortPause = "audio.short_pause"
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
@@ -234,6 +235,12 @@ public struct LiveTranscript: Codable, Equatable, Sendable {
     public var role: String  // user | agent
     public var text: String
     public var final: Bool?
+}
+
+/// The recording up to audio chunk `seq` is a complete plain command: it may
+/// end after a shorter pause. A hint only; nothing runs before input.audio.end.
+public struct ShortPause: Codable, Equatable, Sendable {
+    public var seq: UInt32
 }
 
 public struct LiveActivity: Codable, Equatable, Sendable {
@@ -709,7 +716,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "audio.short_pause"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

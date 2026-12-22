@@ -157,12 +157,22 @@ class EarlyTranscriber:
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
 
+    def preview(self) -> str | None:
+        """Read a finished, still valid run without consuming it."""
+        task = self._task
+        if self._valid and task and task.done() and not task.cancelled() and task.exception() is None:
+            return task.result()
+        return None
+
     async def take(self) -> str | None:
         """The early transcript when it covers everything that was said, else None.
 
         None also when the early run failed: the caller then transcribes the
         whole recording, which reports any error the usual way."""
         task, valid = self._task, self._valid
+        # Release can split the last 30 ms window just as speech resumes.
+        if valid and self._rest and self._level(self._rest) != "quiet":
+            valid = False
         self._task, self._valid, self._snap_len = None, False, None
         if task is None:
             return None

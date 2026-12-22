@@ -46,6 +46,13 @@ def test_anything_else_goes_to_the_model(text):
     assert match_side_by_side(text) is None
 
 
+def test_tile_plan_places_each_app_as_soon_as_it_opens():
+    intent = instant.match("Claude and Notes side by side", platform="macos")
+    assert instant.plan(intent, 1280, 800) == [
+        'open "Claude"', "press control+fn+left", 'open "Notes"', "press control+fn+right",
+    ]
+
+
 def test_it_is_for_macos_only():
     text = "Claude on the left and Notes on the right"
     assert instant.match(text, platform="macos").kind == "tile"
@@ -61,7 +68,7 @@ def test_an_app_that_did_not_open_never_moves_another_window(monkeypatch, fails_
         async with client("dry-run") as (ws, s):
             await send(ws, "input.text.append", text="Claude on the left and Notes on the right")
             lines = []
-            while len(lines) < 6:
+            while len(lines) < 4:
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 lines.append(c["line"])
                 if c["line"] == fails_at:
@@ -75,9 +82,9 @@ def test_an_app_that_did_not_open_never_moves_another_window(monkeypatch, fails_
             return lines, s.serial
 
     lines, sent = asyncio.run(run())
-    want = ['open "Claude"', "wait 400", "press control+fn+left", 'open "Notes"', "wait 400", "press control+fn+right"]
+    want = ['open "Claude"', "press control+fn+left", 'open "Notes"', "press control+fn+right"]
     assert lines == want[: len(lines)] and sent == len(lines)
-    assert len(lines) == (6 if fails_at is None else 4)
+    assert len(lines) == (4 if fails_at is None else 3)
 
 
 @pytest.mark.parametrize("error, retried", [("open_not_found", True), ("open_not_frontmost", False)])

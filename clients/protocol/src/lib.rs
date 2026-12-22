@@ -55,6 +55,9 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    /// Only sent to clients with the `audio.short_pause` capability, which this
+    /// client does not have yet.
+    pub const SHORT_PAUSE: &str = "audio.short_pause";
 }
 
 pub const CLIENT_TO_BRAIN: [&str; 19] = [
@@ -78,7 +81,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -93,6 +96,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_STATE,
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
+    ev::SHORT_PAUSE,
     ev::AX_QUERY,
 ];
 
