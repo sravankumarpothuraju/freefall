@@ -46,6 +46,7 @@
 > | Moving the mouse off the mic button no longer cancels the request, and a takeover says so | "Open nodes" stopped after 1.1 s without a word; looking up an unknown app name went from 1.12 s to 0.009 s | [#26](https://github.com/sravankumarpothuraju/freefall/pull/26) |
 > | Spoken sums go straight to Calculator | "Open Calculator and type 25 times 8" took 6 to 11 s, nearly all of it waiting for the model | [#27](https://github.com/sravankumarpothuraju/freefall/pull/27) |
 > | "Ask Claude" opens a chat with the question filled in | When Freefall got stuck there was nothing to do next | [#28](https://github.com/sravankumarpothuraju/freefall/pull/28) |
+> | Sends sooner after you stop talking, and an answered question ends at once | "Open Notes" was sent 6.5 s after the click; a written answer waited 3 s more for a screenshot check | [#29](https://github.com/sravankumarpothuraju/freefall/pull/29) |
 >
 > Everything else in this README describes the original project.
 

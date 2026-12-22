@@ -284,6 +284,23 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     assert result.status == "unverified" and "no turns left" in result.error
 
 
+def test_an_answered_question_is_done_without_a_screen_check():
+    # Live: the check said an answer card was "not done" and cost another turn.
+    decider = FakeDecider({"risk": 0, "step_done": 0.0})
+    brain, provider, _, _ = make(['answer "Try AnyDesk."\ndone "answered"\n'], decider=decider, max_turns=2)
+    brain.cfg.dry_run = False
+    result = asyncio.run(brain.run("is there a better app"))
+    assert (result.status, result.summary, result.turns) == ("done", "answered", 1)
+    assert not any("step_done" in c["questions"] for c in decider.calls)
+
+
+def test_an_answer_after_an_action_is_still_checked():
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    brain, _, _, _ = make(['click 10 10\nanswer "Opened it."\ndone "opened"\n'], decider=decider, max_turns=2)
+    asyncio.run(brain.run("open it"))
+    assert any("step_done" in c["questions"] for c in decider.calls)
+
+
 def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
     class TimeoutDecider(FakeDecider):
         async def decide(self, questions, **kwargs):
