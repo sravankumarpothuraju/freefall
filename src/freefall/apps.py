@@ -12,7 +12,7 @@ _ALIASES = {
     alias.replace(" ", ""): name
     for name, aliases in {
         "Notes": ("nodes", "note"),
-        "RustDesk": ("rush desk", "rust disk", "rusted disk", "rusty desk"),
+        "RustDesk": ("rush desk", "ratch desk", "rust disk", "rusted disk", "rusty desk"),
         "Claude": ("claud", "clawed", "clawd", "clod", "claude code", "claude app"),
         "Google Chrome": ("chrome", "crome", "grow"),
         "Microsoft Word": ("word",),

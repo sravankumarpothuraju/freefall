@@ -1506,6 +1506,7 @@ class Session:
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
+        step = ""
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
@@ -1523,46 +1524,67 @@ class Session:
                     message = "Which app should go on the right?"
                 elif intent.kind == "quit" and not apps.running(intent.keys[0]):
                     message = f"{intent.keys[0]} is not open"
+                items = intent.parts or (intent,)
+                # Check every hide before opening anything, even in a list.
+                for item in items:
+                    if item.kind == "hide" and not apps.running(item.text):
+                        message = f"{item.text} is not open"
+                        break
                 if message:
-                    lines = ["say " + quote(message)]
+                    groups = [(intent, ["say " + quote(message)])]
                 else:
-                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                    pointer = self.pointer_px(frame)
+                    groups = [(item, instant.plan(item, frame.width, frame.height, pointer)) for item in items]
                 if intent.heard:
                     self.tasks.note(f"heard {intent.heard!r}, opening {intent.text}", t.id)
                 # Wait for each acknowledgement before sending a dependent step.
-                parts = [lines[:1], lines[1:]] if intent.kind == "sum" else [[line] for line in lines]
-                for part in parts:
+                batches = []
+                for index, (item, lines) in enumerate(groups, 1):
+                    parts = [lines[:1], lines[1:]] if item.kind == "sum" else [[line] for line in lines]
+                    batches.extend((index, item, part) for part in parts)
+                moved = True
+                expected = 0
+                for index, item, part in batches:
+                    expected += len(part)
+                    if intent.parts or intent.kind == "pair":
+                        number = index if intent.parts else expected
+                        action = f"hide {item.text}" if item.kind == "hide" else part[0]
+                        step = f"Step {number} ({action[:70]}): "
                     await b.raw(part)
                     failed = [
                         m for m in b.timings
                         if m.extra.get("error") or m.extra.get("verdict") == "deny"
                         or m.extra.get("skipped") or m.extra.get("repeat_skipped")
                     ]
-                    if failed or b.interrupted.is_set() or b.killswitch.stopped or b.quit_report == "still_open":
+                    if (
+                        failed or len(b.timings) < expected or b.interrupted.is_set()
+                        or b.killswitch.stopped or b.quit_report == "still_open"
+                    ):
                         break
+                    # Check a scroll before the next command can change the screen.
+                    if item.kind in ("scroll", "repeat") and not b.cfg.dry_run:
+                        moved = await b.screen_moved()
+                        if moved is not True or b.interrupted.is_set() or b.killswitch.stopped:
+                            break
                 still_open = b.quit_report == "still_open"
-                ran = not failed and len(b.timings) >= len(lines)
+                ran = not failed and len(b.timings) >= sum(len(lines) for _, lines in groups)
                 if ran and intent.kind == "pair":
                     message = "Opened " + " and ".join(intent.keys)
                 elif ran and b.quit_report == "done":
                     message = f"Closed {intent.keys[0]}" + "".join(f" and opened {n}" for n in intent.keys[1:])
-                # A scroll the client accepted can still move nothing (the
-                # point is over a part that does not scroll, or the app
-                # ignores the event): it is done only when the screen shows it.
-                moved = True
-                if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
-                    moved = await b.screen_moved()
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if still_open:
                 self.stopped.add(t.id)
                 why = f"{intent.keys[0]} is still open. It may be asking about unsaved work."
                 self.failed = (t.title, why)
                 self.tasks.note(why, t.id)
-            elif ran and moved is not True:
+            elif moved is not True:
                 self.stopped.add(t.id)
                 status = "no_change" if moved is False else "unchecked"
-                why = self.SCROLL_NOT_SEEN[status]
+                why = step + self.SCROLL_NOT_SEEN[status]
                 self.tasks.note(why, t.id)
+                if intent.parts:
+                    self.failed = (t.title, why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}”: {why}"[:300])
             elif not ran:
                 self.stopped.add(t.id)
@@ -1581,6 +1603,7 @@ class Session:
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 if close:
                     why = f"{why}; {close}"
+                why = step + why
                 self.failed = (t.title, why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
@@ -1605,7 +1628,7 @@ class Session:
             await self.emit("error", code="instant", message=str(exc))
         except TimeoutError:
             status = "timeout"
-            message = "Task exceeded its time limit"
+            message = step + "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)

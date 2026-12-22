@@ -2037,6 +2037,8 @@ class SafetyGate:
             return False
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
+            if self.platform == "macos" and keys == {"cmd", "h"}:
+                return bool(self.held or held)
             return not (keys <= SAFE_KEYS or keys in self.safe_combos)
         return True
 

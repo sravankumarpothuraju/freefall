@@ -88,7 +88,7 @@ def test_only_spoken_apps_change():
 
 @pytest.mark.parametrize("request_text", [
     "open Settings and turn on dark mode", "open RustDesk and connect to my PC", "find fish and chips",
-    "open Notes and Chrome and Word", "close Notes and open Chrome and open Word", "volume up and louder",
+    "open Notes and Chrome and unknown", "close Notes and open Chrome and open Word", "volume up and send",
     "open Notes and unknown", "close unknown and open Notes", "close Notes and open unknown",
     "close the tab", "close this", "close the window", "close it", "close Nots", "quit Finder",
     "close Freefall", "close Finder and open Notes", "quit Notes and open Chrome", "open nodes and ~/chrome",
@@ -98,6 +98,8 @@ def test_planner(request_text):
 
 
 @pytest.mark.parametrize("text, lines", [
+    ("open Notes and Chrome and Word", ['open "Notes"', 'open "Google Chrome"', 'open "Microsoft Word"']),
+    ("volume up and louder", ["press volumeup"] * 4),
     ("open nodes and chrome", ['open "Notes"', 'open "Google Chrome"']),
     ("open nodes and open chrome", ['open "Notes"', 'open "Google Chrome"']),
     ("close nodes", ['open "Notes"', "press cmd+q"]),
