@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -76,7 +76,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "audio.short_pause"
+          "live.state", "live.transcript", "live.activity", "ax.query", "audio.short_pause", "audio.heard", "confirm.heard"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -86,7 +86,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
-        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -104,6 +104,8 @@
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "computer.label.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LabelUpdated"}}}},
         {"if": {"properties": {"type": {"const": "audio.short_pause"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ShortPause"}}}},
+        {"if": {"properties": {"type": {"const": "confirm.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmHeard"}}}},
+        {"if": {"properties": {"type": {"const": "audio.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioHeard"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
         {"if": {"properties": {"type": {"enum": ["computer.safety.started", "computer.safety.finished"]}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SafetyEvent"}}}},
         {"if": {"properties": {"type": {"const": "confirm.request"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmRequest"}}}},
@@ -122,8 +124,17 @@
       "description": "The brain always fills id, session and ts.",
       "required": ["type", "id", "session", "ts", "data"]
     },
+    "AudioEnd": {
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain", "x-swift": "AudioEnd",
+      "description": "Ends one recording. discard drops partial audio. confirm_id always means an answer only. recording identifies the attempt echoed in confirm.heard. busy marks speech begun during a task.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "pointer": {"type": "object"}, "hands_free": {"type": "boolean"}, "busy": {"type": "boolean"},
+        "discard": {"type": "boolean"}, "confirm_id": {"type": "string"}, "recording": {"type": "string"}
+      }, "examples": [{}]
+    },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["live.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -382,6 +393,7 @@
         "decider": {"type": ["string", "null"]},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
+        "hands_free": {"type": "boolean", "description": "Accepts local hands-free recordings for audio.session clients."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
@@ -395,6 +407,16 @@
         "detail": {"type": "string"}
       },
       "examples": [{"label": "Listening"}]
+    },
+    "AudioHeard": {
+      "x-events": ["audio.heard"], "x-direction": "brain-to-client", "x-swift": "AudioHeard",
+      "type": "object", "additionalProperties": false, "required": ["text", "close"],
+      "properties": {"text": {"type": "string"}, "close": {"type": "boolean"}}, "examples": [{"text": "hello", "close": false}]
+    },
+    "ConfirmHeard": {
+      "x-events": ["confirm.heard"], "x-direction": "brain-to-client", "x-swift": "ConfirmHeard",
+      "type": "object", "additionalProperties": false, "required": ["confirm_id", "verdict"],
+      "properties": {"confirm_id": {"type": "string"}, "verdict": {"enum": ["yes", "no", "unclear"]}, "recording": {"type": ["string", "null"]}}, "examples": [{"confirm_id": "1", "verdict": "yes"}]
     },
     "ShortPause": {
       "x-events": ["audio.short_pause"], "x-direction": "brain-to-client", "x-swift": "ShortPause",
@@ -461,6 +483,7 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
+        "voice": {"type": "boolean", "default": false},
         "countdown_s": {"type": "number"}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]

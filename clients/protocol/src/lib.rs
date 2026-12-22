@@ -55,8 +55,9 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
-    /// Only sent to clients with the `audio.short_pause` capability, which this
-    /// client does not have yet.
+    /// Optional microphone events. Rust clients do not advertise these capabilities.
+    pub const AUDIO_HEARD: &str = "audio.heard";
+    pub const CONFIRM_HEARD: &str = "confirm.heard";
     pub const SHORT_PAUSE: &str = "audio.short_pause";
 }
 
@@ -97,6 +98,8 @@ pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::SHORT_PAUSE,
+    ev::AUDIO_HEARD,
+    ev::CONFIRM_HEARD,
     ev::AX_QUERY,
 ];
 
@@ -345,6 +348,8 @@ pub struct SessionCreated {
     /// Speech-to-text runs on this computer. Absent from older brains.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hands_free: Option<bool>,
     /// The brain's answer to the owner proof: HMAC-SHA256(token,
     /// "freefall owner brain\n" + nonce). Absent when no proof was asked or
     /// the brain holds no token.
@@ -397,7 +402,38 @@ pub struct Commands {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AudioHeard {
+    pub text: String,
+    pub close: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ConfirmHeard {
+    pub confirm_id: String,
+    pub recording: Option<String>,
+    pub verdict: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct AudioEnd {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hands_free: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discard: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ConfirmRequest {
+    #[serde(default)]
+    pub voice: bool,
     pub confirm_id: String,
     #[serde(default)]
     pub cmd_id: Option<String>,
