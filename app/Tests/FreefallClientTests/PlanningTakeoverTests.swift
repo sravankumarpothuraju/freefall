@@ -68,15 +68,28 @@ import Testing
         s.sentFromMicButton()
         s.userInput(.interrupt, from: input(s, .mouseMove))
         #expect(s.acceptsTakeover && s.connection.sentEvents == 0)
-        s.userInput(.interrupt, from: input(s, .mouseMove, after: 2.5))  // later: a takeover again
+        // Live: a question was cancelled 3.7 s in, while the model was thinking.
+        s.userInput(.interrupt, from: input(s, .mouseMove, after: 4))
+        #expect(s.acceptsTakeover && s.connection.sentEvents == 0)
+        s.userInput(.interrupt, from: input(s, .mouseMove, after: ClientSession.micGrace + 1))  // later: a takeover again
         #expect(!s.acceptsTakeover && s.connection.sentEvents == 1)
         #expect(s.overlay?.model.bubble?.text == ClientSession.takeoverReply)
-        for (line, cancels) in [(#"open "nodes""#, false), ("click 10 10", true)] {
+        for (line, cancels) in [(#"open "nodes""#, false), (#"answer "Try RustDesk""#, false), ("click 10 10", true), ("type \"x\"", true)] {
             let s = session()
             s.sentFromMicButton()
             s.queue = [try #require(try command(line))]
             s.userInput(.interrupt, from: input(s, .mouseMove))
             #expect(s.queue.isEmpty == cancels, "\(line)")
+        }
+        for (line, takesOver) in [(#"answer "Try RustDesk""#, false), (#"open "Notes""#, true)] {
+            let s = session()
+            s.sentFromMicButton()
+            let cmd = try #require(try command(line))
+            s.inFlight = cmd
+            s.finish(cmd, ExecOutcome(ok: true, via: "noop"))
+            s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": "Thinking"]))
+            s.userInput(.interrupt, from: input(s, .mouseMove))
+            #expect(s.acceptsTakeover != takesOver, "after \(line)")
         }
         for kind in [ObservedInput.Kind.mouseDown, .keyDown, .scroll, .mouseDrag] {
             let s = session()
