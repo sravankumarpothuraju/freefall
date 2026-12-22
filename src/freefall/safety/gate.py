@@ -1824,6 +1824,7 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    sensitive: bool = False  # A target floor applies even when the score alone asks.
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -2234,7 +2235,13 @@ class SafetyGate:
                 # than read nothing as "no risk".
                 v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
             elif score >= self.threshold:
-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                els = self._elements(cmd, targets)
+                names = [name for el in els for name in element_names(el)]
+                named = any(element_name(el) for el in els) or bool(re.search(r'(?<! in) "', under))
+                # No name to read out: only a click may approve what nobody can describe.
+                unclear = cmd.verb in {"click", "el_press", "type", "el_type"} and not named
+                sensitive = bool(floor) or unclear or any(not fast_name_ok(name) for name in names)
+                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend, sensitive=sensitive)
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
                 # same press on button "Delete selected" scored 0.93, 0.70 and

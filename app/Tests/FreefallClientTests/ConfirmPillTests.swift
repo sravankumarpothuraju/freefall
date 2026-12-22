@@ -139,3 +139,96 @@ import FreefallCore
         }
     }
 }
+
+@Suite struct SpokenApprovalTests {
+    @Test func typedRequestsAndOldBrainsNeverOpenTheMic() {
+        let overlay = OverlayController()
+        let client = ClientSession(config: SessionConfig(), overlay: overlay)
+        overlay.model.canHearAnswer = { true }
+        var pill = ConfirmRequest(confirmID: "c", cmdID: nil, summary: "Click", countdown: 10)
+        client.endAudio()
+        client.confirm(pill)
+        #expect(overlay.model.confirm?.voice == false)
+        pill.voice = true
+        client.confirm(pill)
+        #expect(overlay.model.confirm?.voice == true)
+        client.sendText("open Notes")
+        client.confirm(pill)
+        #expect(overlay.model.confirm?.voice == false)
+    }
+
+    @Test func anAnswerDuringPlaybackIsIgnoredAndNoEndsThePill() throws {
+        let m = BuddyModel()
+        var muted = false
+        var now = 100.0
+        var replies = [Bool]()
+        m.clock = { now }
+        m.canHearAnswer = { true }
+        m.replyMuted = { muted }
+        m.voiceWindow = { $0 != nil }
+        m.onConfirm = { _, ok in replies.append(ok) }
+        m.requestConfirm(id: "p", summary: "Click", countdown: 5, voice: true)
+        now += 1
+        m.advance(pointer: .zero, now: now)
+        for verdict in ["yes", "no"] {
+            let token = try #require(m.transcribing("p"))
+            muted = verdict == "yes"
+            let data = try JSONSerialization.data(withJSONObject: ["recording": token, "confirm_id": "p", "verdict": verdict])
+            m.heard(try JSONDecoder().decode(ConfirmHeard.self, from: data))
+        }
+        #expect(replies == [false])
+    }
+
+    @Test func verdictIsBoundToOneRecordingAndOnePill() throws {
+        let m = BuddyModel()
+        var now = 100.0
+        var replies = [Bool]()
+        var injected: String?
+        m.clock = { now }
+        m.canHearAnswer = { true }
+        m.injectedReason = { injected }
+        m.voiceWindow = { $0 != nil }
+        m.onConfirm = { _, ok in replies.append(ok) }
+        func heard(_ token: String, _ verdict: String, id: String = "p") throws {
+            let data = try JSONSerialization.data(withJSONObject: ["recording": token, "confirm_id": id, "verdict": verdict])
+            m.heard(try JSONDecoder().decode(ConfirmHeard.self, from: data))
+        }
+        m.requestConfirm(id: "p", summary: "Click", countdown: 5, voice: true)
+        #expect(m.transcribing("p") == nil)
+        now += 1
+        m.advance(pointer: .zero, now: now)
+        let first = try #require(m.transcribing("p"))
+        try heard(first, "yes", id: "old")
+        try heard(first, "unclear")
+        let second = try #require(m.transcribing("p"))
+        try heard(first, "yes")
+        injected = "posted"
+        try heard(second, "yes")
+        #expect(replies.isEmpty)
+        injected = nil
+        let third = try #require(m.transcribing("p"))
+        try heard(third, "yes")
+        try heard(third, "no")
+        #expect(replies == [true])
+    }
+
+    @Test func transcriptionCanHoldTheCountdownOnlyOnceForThreeSeconds() throws {
+        let m = BuddyModel()
+        var now = 100.0
+        var replies = [Bool]()
+        m.clock = { now }
+        m.canHearAnswer = { true }
+        m.voiceWindow = { $0 != nil }
+        m.onConfirm = { _, ok in replies.append(ok) }
+        m.requestConfirm(id: "p", summary: "Click", countdown: 2, voice: true)
+        now += 1
+        m.advance(pointer: .zero, now: now)
+        _ = try #require(m.transcribing("p"))
+        now += 3
+        m.advance(pointer: .zero, now: now)
+        #expect(replies.isEmpty)
+        now += 1
+        m.advance(pointer: .zero, now: now)
+        #expect(replies == [false])
+    }
+}
