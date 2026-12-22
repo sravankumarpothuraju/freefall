@@ -504,6 +504,7 @@ class Brain:
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
+        self._answer_shown = False  # this turn wrote an answer card that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
@@ -1384,6 +1385,7 @@ class Brain:
             self.said.append(cmd.args["text"])
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
+            self._answer_shown = True
             self.said.append(cmd.args["text"])
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
@@ -2433,7 +2435,7 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
-            self._inspected = self._showed = self._refused_turn = False
+            self._inspected = self._showed = self._refused_turn = self._answer_shown = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
@@ -2526,6 +2528,18 @@ class Brain:
                 # the refusals as feedback.
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
+                break
+            if (
+                self._done_summary is not None
+                and self._answer_shown
+                and not self._refused_turn
+                and self._last_mutating_cmd is None
+            ):
+                # A question, answered in writing: this run changed nothing on
+                # screen, so a screenshot has nothing to verify. The check
+                # cost two seconds and could send an answered question back
+                # for another turn.
+                result.status, result.summary = "done", self._done_summary
                 break
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
