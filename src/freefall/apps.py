@@ -1,0 +1,143 @@
+"""Local app names for spoken requests. Keep the inventory on this Mac."""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import time
+from functools import lru_cache
+
+_ALIASES = {
+    alias.replace(" ", ""): name
+    for name, aliases in {
+        "Notes": ("nodes", "note"),
+        "RustDesk": ("rush desk", "rust disk", "rusted disk", "rusty desk"),
+        "Claude": ("claud", "clawed", "clawd", "clod", "claude code", "claude app"),
+        "Google Chrome": ("chrome", "crome"),
+        "Microsoft Word": ("word",),
+    }.items()
+    for alias in aliases
+}
+# Ordinary words too: an app name only where one is expected ("open word").
+_WORDS = {"note", "word"}
+# OpenTarget checks these folders before looking for an app.
+FOLDERS = {"home", "desktop", "documents", "downloads", "pictures", "music", "movies", "public", "applications"}
+
+
+def installed() -> tuple[str, ...]:
+    return _scan(int(time.monotonic() // 60)) if sys.platform == "darwin" else ()
+
+
+@lru_cache(maxsize=1)
+def _scan(minute: int) -> tuple[str, ...]:
+    names = set()
+    for folder in (
+        "/Applications", "/Applications/Utilities", "/System/Applications",
+        "/System/Applications/Utilities", os.path.expanduser("~/Applications"),
+    ):
+        try:
+            for entry in os.listdir(folder):
+                if entry.lower().endswith(".app") and entry.isprintable() and len(entry) > 4:
+                    names.add(entry[:-4])
+        except OSError:
+            continue
+    return tuple(sorted(names))
+
+
+def running(name: str) -> bool:
+    if sys.platform != "darwin":
+        return False
+    try:
+        from AppKit import NSWorkspace
+
+        for app in NSWorkspace.sharedWorkspace().runningApplications():
+            url = app.bundleURL()
+            if url and str(url.lastPathComponent()).casefold() == name.casefold() + ".app":
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _plain(name):
+    return "".join(c for c in name.casefold() if c.isalnum())
+
+
+def _distance(a, b):
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row = row, [i]
+        for j, y in enumerate(b, 1):
+            row.append(min(row[-1] + 1, prev[j] + 1, prev[j - 1] + (x != y)))
+    return row[-1]
+
+
+def _index(names):
+    """A collision blocks both the alias and the spelling fallback."""
+    index = {}
+    for name in names:
+        key = _plain(name)
+        index[key] = name if index.get(key, name) == name else None
+    for alias, target in _ALIASES.items():
+        installed_name = index.get(_plain(target))
+        if installed_name and installed_name.casefold() == target.casefold():
+            index.setdefault(alias, installed_name)
+    return index
+
+
+def resolve(heard, names, *, spelling=True, spoken=True) -> str | None:
+    """Typed names need a literal match. Quitting and planner hints skip spelling."""
+    if not spoken:
+        return next((n for n in names if n.casefold() == heard.casefold()), None)
+    key = _plain(heard)
+    if not key:
+        return None
+    names = set(names)
+    index = _index(names)
+    if key in index:
+        return index[key]
+    if not spelling or sum(c.isalpha() for c in key) < 4:
+        return None
+    limit = 1 if len(key) <= 7 else 2
+    # Include names just outside the limit: they can still make a match uncertain.
+    ranked = []
+    for name in names:
+        candidate = _plain(name)
+        if abs(len(candidate) - len(key)) <= limit + 1:
+            ranked.append((_distance(key, candidate), name))
+    ranked.sort()
+    if not ranked or ranked[0][0] > limit:
+        return None
+    distance, name = ranked[0]
+    if len(ranked) > 1 and ranked[1][0] < distance + 2:
+        return None
+    return name if _plain(name).startswith(key[0]) else None
+
+
+def hint(request, names):
+    """Only the matching name goes into context. Leave literal content alone."""
+    if not names:
+        return None
+    prefix = re.split(
+        r"""["'“”‘’/~:]|\b(?:type|dictate|find|search|google\s+for|ask)\b""", request, maxsplit=1, flags=re.I
+    )[0]
+    index = _index(names)
+    words = prefix.split()
+    i = 0
+    while i < len(words):
+        for size in range(min(3, len(words) - i), 0, -1):
+            heard = " ".join(words[i : i + size]).strip(".,!?")
+            if not re.fullmatch(r"[\w -]{1,60}", heard):
+                continue
+            key = _plain(heard)
+            if key in index and key not in _WORDS:
+                name = index[key]
+                folder = i + size < len(words) and words[i + size].lower().rstrip(".,!?") == "folder"
+                if name and name.casefold() != heard.casefold() and not folder:
+                    return f'"{heard}" probably means the installed app {name}.'
+                i += size
+                break
+        else:
+            i += 1
+    return None

@@ -1,12 +1,13 @@
 """ "Claude on the left and Chrome on the right": two apps, half a screen each.
 
-Read before any model call (instant.py). Only two plainly named apps match;
-"the other window" and anything with more steps is for the model.
+A missing right app needs an answer before either window moves.
 """
 
 from __future__ import annotations
 
 import re
+
+from . import apps
 
 LEFT, RIGHT = "press control+fn+left", "press control+fn+right"
 
@@ -34,17 +35,22 @@ _NOT_A_NAME = re.compile(
 )
 # "... Both should open.": what the request already says.
 _BOTH_OPEN = re.compile(r"\s*[.,;]\s*(?:and\s+)?(?:they\s+)?both\s+should\s+(?:be\s+)?open$", re.I)
-# As people say them; the app's own name is longer. Speech-to-text also
-# writes Claude as "Clawed", "Clawd" or "Claud".
-_CLAUDE = re.compile(r"(?:claude|claud|clawed|clawd)(?:\s+code)?", re.I)
-_SPOKEN = {"chrome": "Google Chrome", "word": "Microsoft Word"}
+_MISSING_RIGHT = re.compile(
+    r"(?:one is )?" + _NAME.format("l") + _LEFT + _AND
+    + r"(?:(?:the )?other window" + _RIGHT + r"|(?:the )?right(?: side)? (?:the )?other window)",
+    re.I,
+)
 
 
-def heard_as_claude(name: str) -> str | None:
-    return "Claude" if _CLAUDE.fullmatch(name.strip(" .!")) else None
+def missing_right(request, names, spoken):
+    s = " ".join(request.split()).rstrip(" .!")
+    m = _MISSING_RIGHT.fullmatch(s[_START.match(s).end() :])
+    if m and not _NOT_A_NAME.search(m["l"]):
+        return apps.resolve(m["l"], names, spoken=spoken)
+    return None
 
 
-def match_side_by_side(request: str) -> tuple[str, str] | None:
+def match_side_by_side(request: str, names=()) -> tuple[str, str] | None:
     """(left app, right app) for a plain request, else None."""
     s = " ".join(request.split()).rstrip(" .!")
     if len(s) > 160:
@@ -54,5 +60,11 @@ def match_side_by_side(request: str) -> tuple[str, str] | None:
     m = next((m for p in _FORMS if (m := p.fullmatch(s))), None)
     if m is None or any(_NOT_A_NAME.search(m[g]) for g in "lr"):
         return None
-    left, right = (heard_as_claude(m[g]) or _SPOKEN.get(m[g].lower(), m[g]) for g in "lr")
+
+    def app(name):
+        if "." in name or name.lower() in apps.FOLDERS or name.lower().endswith(" folder"):
+            return name
+        return apps.resolve(name, names) or name
+
+    left, right = (app(m[g]) for g in "lr")
     return (left, right) if left.lower() != right.lower() else None

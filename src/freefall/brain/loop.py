@@ -516,6 +516,12 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._quit_app: str | None = None
+        self._effects = 0  # successful mutations across all turns
+        self._quitting = False
+        self._quit_only = False
+        self._still_open = False
+        self.quit_report: str | None = None  # what the client saw after the last quit
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -664,6 +670,8 @@ class Brain:
         After a refusal skips the rest of a turn, a release line still runs:
         letting go of what is held always does (as `_stroke_limit`), so a
         `hold shift` before the refused line is not left down."""
+        if self._still_open and not self._releasing and not self._lets_go(cmd):
+            return self._refused_turn or cmd.verb != "say"
         if self._refused_turn and not self.cfg.guide and self._lets_go(cmd):
             return False
         if (
@@ -715,6 +723,11 @@ class Brain:
                 self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             else:
                 self._refused_turn = True
+                if self._still_open:
+                    self.confirmed.append(f"{cmd.as_written} (skipped: waiting for the user)")
+                    self.feedback.append("The app is still open. Use say to ask the user about unsaved work.")
+                    self._finish_timing(timing)
+                    return
                 if (why := self._type_too_long(cmd)) is not None:
                     n = len(cmd.args.get("text", ""))
                     self.confirmed.append(f"type ({n} characters) (refused: too long for one type line)")
@@ -1411,6 +1424,8 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
+            if self._quit_app and cmd.verb == "press" and cmd.args["keys"] == ["cmd", "q"] and not self.gate.held_keys():
+                cmd = replace(cmd, quit_app=self._quit_app)
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
         if verdict.action == "deny" and verdict.reason.endswith("(not confirmed)"):
@@ -1451,9 +1466,14 @@ class Brain:
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
-            res = await self.executor.execute(
-                replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
-            )
+            # The screen may switch apps before the client's quit report arrives.
+            self._quitting = cmd.quit_app is not None
+            try:
+                res = await self.executor.execute(
+                    replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
+                )
+            finally:
+                self._quitting = False
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
             return
@@ -1504,6 +1524,27 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                self._effects += 1
+                self._quit_only = False
+                if cmd.quit_app:
+                    self.quit_report = res.quit
+                if cmd.quit_app and res.quit == "done":
+                    self._opened = None
+                    self._quit_only = self._effects == 2
+                    self.feedback.append(f"{cmd.quit_app} quit. Do not reopen it.")
+                elif cmd.quit_app and res.quit == "still_open":
+                    self._still_open = self._refused_turn = True
+                    self.feedback.append(
+                        f"{cmd.quit_app} is still open and may be asking about unsaved work. "
+                        "Use say to ask the user what to do. Do not press cmd+q again or answer the dialog."
+                    )
+                if self._quit_app and (
+                    cmd.quit_app
+                    or cmd.verb in ("click", "double", "drag", "el_press")
+                    or mouse
+                    or global_shortcut(cmd, self.cfg.platform)
+                ):
+                    self._quit_app = None
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -1522,6 +1563,8 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+            drive = not (self.cfg.background or self.cfg.private_drive or self.cfg.dry_run)
+            self._quit_app = self._opened if drive and res.opened_kind == "app" else None
             if self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
@@ -2089,6 +2132,8 @@ class Brain:
             f = self.ring.newest()
             if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
                 continue
+            if self._quitting or self._quit_only or self._still_open:
+                continue
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
             checked_seq = f.seq
@@ -2439,6 +2484,7 @@ class Brain:
             early = None
             if (
                 self._turn_mutated
+                and not self._quit_only
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
@@ -2565,6 +2611,10 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
+                if self._quit_only:
+                    # The client saw the process exit. A screenshot shows the next app.
+                    result.status, result.summary = "done", summary
+                    break
                 acted = self._last_mutating_cmd is not None
                 if (self.cfg.verify_done or acted) and await self._settle():
                     # The done turn's own action changed nothing on screen

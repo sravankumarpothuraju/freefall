@@ -188,6 +188,8 @@ def element_text(cmd: "Command") -> str:
 def describe_command(cmd: "Command") -> str:
     """The line plus what an element id stands for, for the confirmation pill
     and logs: `press #12 (button "Send")`."""
+    if cmd.quit_app:
+        return f"Quit {cmd.quit_app} (cmd+q)"
     what = element_text(cmd)
     return f"{cmd.raw} ({what})" if what else cmd.raw
 
@@ -201,6 +203,7 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    quit_app: str | None = None  # confirmation text only
 
     def summary(self) -> str:
         return self.raw
