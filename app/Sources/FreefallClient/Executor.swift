@@ -831,6 +831,11 @@ public final class Executor {
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
     }
 
+    /// The installed Claude app, if any. Injected in tests.
+    public var claudeApp: () -> URL? = {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop")
+    }
+
     /// `open "name"`: no input events. Dry-run resolves and reports only.
     /// Background opens without bringing anything forward; drive brings it
     /// forward. A session with a target app opens only that app. Drive
@@ -849,7 +854,11 @@ public final class Executor {
                     }
                     browser = app
                 }
-                target = .link(url: url, browser: browser)
+                if targetApp == nil, let link = OpenTarget.claudeAppURL(url), let app = claudeApp() {
+                    target = .link(url: link, browser: app)
+                } else {
+                    target = .link(url: url, browser: browser)
+                }
             } else {
                 guard let resolved = resolveOpen(name) else {
                     // "open_not_found: IntelliJ IDEA Ultimate, IntelliJ IDEA CE":

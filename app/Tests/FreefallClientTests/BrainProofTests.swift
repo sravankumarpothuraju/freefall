@@ -98,6 +98,8 @@ import Testing
         let (s, sent) = session(owner: false)
         s.opened()
         s.handle(created(proof: nil))
+        s.work.suspend()  // the command must not finish by itself before the checks
+        defer { s.work.resume() }
         s.handle(commands)
         #expect(s.inFlight != nil)
         sent.value = []
