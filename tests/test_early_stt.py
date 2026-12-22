@@ -349,3 +349,31 @@ def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
             assert not s.tasks.list()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_short_pause_is_only_a_hint_for_the_snapshot(monkeypatch, known):
+    from freefall.server.session import Session
+
+    stt = CountingSTT("Open Notes.")
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a: stt)
+
+    async def run():
+        s = Session(Config(stt_early="on"))
+        s.capabilities = {"audio.short_pause"} if known else set()  # an older app hears nothing new
+        events = []
+
+        async def emit(kind, **data):
+            events.append((kind, data))
+
+        s.emit = emit
+        await s.receive(HEADER.pack(2, 0, 10) + voiced(600) + quiet(300))
+        await asyncio.sleep(0.01)
+        for seq in (11, 12):
+            await s.receive(HEADER.pack(2, 0, seq) + quiet(30))
+        assert events == ([("audio.short_pause", {"seq": 10})] if known else [])
+        assert s.transcription is None
+        await s.receive(HEADER.pack(2, 0, 13) + voiced(20))
+        assert await s.early.take() is None
+
+    asyncio.run(run())

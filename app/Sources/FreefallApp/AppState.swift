@@ -440,6 +440,7 @@ final class AppState: ObservableObject {
     var session: ClientSession?
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
+    private var levelCount = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
     var audioClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Runs repeated audio arrival checks while capture is active; returns a
@@ -1015,6 +1016,10 @@ final class AppState: ObservableObject {
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
+        s.events.shortPause = { [weak self, weak s] seq in
+            guard let self, self.session === s else { return }
+            self.talkPause?.shortPauseSeq = seq
+        }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
@@ -1217,21 +1222,29 @@ final class AppState: ObservableObject {
         audioWatch.start(now: audioClock())
         audioWatchLock.unlock()
         mic.onLevel = { [weak self] lv in
-            DispatchQueue.main.async {
+            guard let self else { return }
+            let (seq, reading) = self.audioWatchLock.withLock {
+                self.levelCount &+= 1
+                return (self.audioSeq, self.levelCount)
+            }
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.audioGeneration == gen else { return }
                 self.overlay.model.setMicLevel(lv)
-                if self.listening, self.talkPause?.ends(level: lv, now: self.audioClock()) == true { self.stopListening() }
+                if self.listening, self.talkPause?.ends(level: lv, now: self.audioClock(), seq: seq) == true,
+                   self.audioWatchLock.withLock({ self.levelCount == reading }) { self.stopListening() }
             }
         }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
             self.audioWatchLock.lock()
-            let current = self.audioGeneration
-            self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
+            guard self.audioGeneration == gen, !requiresLive || self.live else {
+                self.audioWatchLock.unlock()
+                return
+            }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            let seq = self.audioSeq
+            self.audioWatchLock.unlock()
+            self.session?.sendAudio(c, seq: seq)
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()

@@ -44,8 +44,45 @@ import Testing
         let w = FakeWindow(CGRect(x: 100, y: 100, width: 1200, height: 400))
         w.minWidth = 1100
         let (e, _) = executor(w)
-        #expect(press(e, "right").ok)
+        let result = press(e, "right")
+        #expect(result.ok)
+        #expect(result.observed["window_width"] == "wider_than_half")
         #expect(w.frame?.maxX == 1920 && w.frame?.width == 1100)
+    }
+
+    @Test func waitsForTheOpenedAppAndNeverMovesThePreviousWindow() {
+        let w = FakeWindow(CGRect(x: 100, y: 100, width: 600, height: 400))
+        let (e, _) = executor(nil)
+        e.resolveOpen = { _ in .app(path: "/Fake.app") }
+        e.performOpen = { _, _ in nil }
+        e.runningPID = { _ in nil }
+        #expect(e.open("Fake").ok)
+        e.runningPID = { _ in 5555 }
+        var probes: [pid_t] = []
+        e.frontWindow = { pid in
+            probes.append(pid)
+            return probes.count == 1 ? nil : w
+        }
+        let result = press(e, "left")
+        #expect(probes == [5555, 5555])
+        #expect(result.ok && result.observed["window_width"] == nil)
+        let stop = DispatchSemaphore(value: 0)
+        stop.signal()
+        let cancelled = e.execute(.press(keys: ["control", "fn", "right"]), mapping: nil, placementStop: stop)
+        #expect(cancelled.error == "window_not_moved")
+        #expect(w.frame?.minX == 0)
+    }
+
+    @Test func aMissingWindowTimesOutWithoutMovingTheFrontApp() {
+        let (e, _) = executor(nil)
+        e.resolveOpen = { _ in .app(path: "/Fake.app") }
+        e.performOpen = { _, _ in nil }
+        e.runningPID = { _ in 4242 }
+        #expect(e.open("Fake").ok)
+        var probes = 0
+        e.frontWindow = { _ in probes += 1; return nil }
+        #expect(press(e, "left").error == "window_not_moved")
+        #expect(probes > 1 && probes < 50)
     }
 
     @Test func aWindowThatDidNotMoveIsNotReportedAsDone() {

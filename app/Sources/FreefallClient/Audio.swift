@@ -235,11 +235,13 @@ public struct TalkPause: Equatable, Sendable {
     private var loudness = 0.0
     private var spoken: TimeInterval = 0
     private var lastSpeech: TimeInterval?
+    private var speechSeq: UInt32 = 0
+    public var shortPauseSeq: UInt32?
 
     public init() {}
 
     /// One level reading. True when the request is over.
-    public mutating func ends(level: Double, now: TimeInterval) -> Bool {
+    public mutating func ends(level: Double, now: TimeInterval, seq: UInt32 = 0) -> Bool {
         let start = startedAt ?? now
         startedAt = start
         let dt = min(max(now - (last ?? now), 0), 0.2)
@@ -251,8 +253,13 @@ public struct TalkPause: Equatable, Sendable {
             spoken += dt
             lastSpeech = now
         }
+        // Even a softer continuation cancels the shortcut. The level arrives
+        // before the chunks for this microphone buffer.
+        if level > max(floor + Self.overNoise, Self.quietest) { speechSeq = seq }
         guard spoken >= Self.minSpeech, let heard = lastSpeech else { return now - start >= Self.giveUp }
-        return now - heard >= Self.pause
+        // A delayed hint must cover the most recent speech in this recording.
+        let short = shortPauseSeq.map { $0 > speechSeq && $0 <= seq } ?? false
+        return now - heard >= (short ? 0.5 : Self.pause)
     }
 }
 

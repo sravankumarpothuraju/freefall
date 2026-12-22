@@ -203,3 +203,30 @@ def test_an_answer_being_written_is_not_thrown_away():
         brain._last_mutating_cmd = Command("click", {"x": 1, "y": 1}, "click 1 1") if acted else None
         _watch(brain, _same(2))
         assert brain.interrupted.is_set() is stops, (answering, acted)
+
+
+def test_writing_an_answer_skips_the_replan_call_only_before_acting():
+    brain, decider = _brain()
+    brain._answering = True
+    _watch(brain, _same(2))
+    assert not _asked(decider)
+
+    brain, decider = _brain()
+    brain._answering = True
+    brain._last_mutating_cmd = object()
+    _watch(brain, _same(2))
+    assert len(_asked(decider)) == 1
+
+
+def test_answer_started_during_replan_is_not_interrupted():
+    brain, decider = _brain(FakeDecider({"needs_replan": 1}))
+    decide = brain._decide
+
+    async def start_answer(*args, **kwargs):
+        brain._answering = True
+        return await decide(*args, **kwargs)
+
+    brain._decide = start_answer
+    _watch(brain, _same(2))
+    assert len(_asked(decider)) == 1
+    assert not brain.interrupted.is_set()

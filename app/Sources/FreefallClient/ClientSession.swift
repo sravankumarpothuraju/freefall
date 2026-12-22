@@ -107,6 +107,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var shortPause: (UInt32) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -155,6 +156,7 @@ public final class ClientSession {
         set { generationLock.withLock { _generation = newValue } }
     }
     private var _generation = UUID()
+    private var placementStop = DispatchSemaphore(value: 0)
     private let generationLock = NSLock()
 
     func backend(for command: WireCommand) -> Executor? {
@@ -908,6 +910,8 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        case EventType.shortPause:
+            if let hint = try? env.payload(ShortPause.self) { events.shortPause(hint.seq) }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation
@@ -1310,10 +1314,11 @@ public final class ClientSession {
         if case .press(let keys) = command, ScreenHalf(keys: keys) != nil {
             MainActor.assumeIsolated { backend.readScreens() }
         }
+        let stop = placementStop
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping)
+            let out = backend.execute(command, mapping: mapping, placementStop: stop)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
@@ -1444,6 +1449,9 @@ public final class ClientSession {
         inFlight = nil
         busy = false
         generation = UUID()
+        // Wake a window poll before waiting for the input queue to drain.
+        placementStop.signal()
+        placementStop = DispatchSemaphore(value: 0)
         let released = work.sync {
             simulation.releaseAll()
             return executor.releaseAll()
