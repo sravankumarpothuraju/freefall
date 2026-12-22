@@ -51,6 +51,7 @@
 > | "Clawed" is understood as Claude, and moving the mouse no longer cancels a request that is still thinking | A misheard name took the 8 s route; a question was cancelled 3.7 s in, before anything ran | [#31](https://github.com/sravankumarpothuraju/freefall/pull/31) |
 > | Short "open" commands go out after 0.5 s of quiet, and two windows are placed as soon as they exist | Every request waited 1.2 s of quiet, and placing two windows waited a fixed 0.8 s more | [#32](https://github.com/sravankumarpothuraju/freefall/pull/32) |
 > | "Ask Claude ..." opens a new chat in the Claude app with the question filled in | It opened in Chrome even with the Claude app open | [#33](https://github.com/sravankumarpothuraju/freefall/pull/33) |
+> | Spoken app names are matched against the installed apps in one place; "close Notes" finishes once Notes has quit; "open Notes and Chrome" needs no model | Each misheard name needed its own patch, and Notes was reopened after it had closed | [#34](https://github.com/sravankumarpothuraju/freefall/pull/34) |
 >
 > Everything else in this README describes the original project.
 

@@ -47,12 +47,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import quote_plus
 
+from . import apps
 from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
-from .side_by_side import LEFT, RIGHT, match_side_by_side
+from .side_by_side import LEFT, RIGHT, match_side_by_side, missing_right
 from .sums import match_sum
 
 REPEAT_WINDOW_S = 15.0
@@ -283,7 +284,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | sum | tile
+    kind: str  # open | pair | quit | ask | scroll | press | click | type | repeat | sum | tile
     text: str = ""  # open: the name; type: the text; sum: the keys
     keys: tuple[str, ...] = ()  # press: the chord; tile: the left and the right app
     dx: int = 0
@@ -292,6 +293,7 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    heard: str = ""  # original app name for the history note
 
 
 def _quoted(s: str) -> str | None:
@@ -303,9 +305,51 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+def _app_command(verb, rest, names, spoken):
+    parts = re.split(r"\s+and\s+", rest, flags=re.I)
+    closing = verb in ("close", "quit")
+    if len(parts) == 2 and verb != "quit":
+        second = re.match(r"open\s+", parts[1], re.I)
+        if second:
+            parts[1] = parts[1][second.end():]
+        elif closing:
+            return None
+    elif len(parts) != 1 or not closing:
+        return None
+    resolved = []
+    for i, part in enumerate(parts):
+        if not _plain_app(part):
+            return None
+        name = apps.resolve(part, names, spoken=spoken, spelling=not (closing and i == 0))
+        if not name or name.lower() in apps.FOLDERS:
+            return None
+        resolved.append(name)
+    if closing and resolved[0].lower() in {"freefall", "finder"}:
+        return None
+    return Intent("quit" if closing else "pair", keys=tuple(resolved))
+
+
+def _plain_app(text):
+    return (
+        _app_name(text) and not _TASKY.search(text)
+        and not re.search(r"\b(?:open|close|quit|it|this|tab|window|type|search|find|ask)\b", text, re.I)
+    )
+
+
+def _app_name(text):
+    return (
+        len(text) <= MAX_OPEN_CHARS and re.fullmatch(r"[\w &+-]+", text)
+        and text.lower() not in apps.FOLDERS and not text.lower().endswith(" folder")
+    )
+
+
 def match(
     text: str,
     *,
+    names: tuple[str, ...] = (),
+    spoken: bool = False,
+    drive: bool = False,
+    pending_left: str | None = None,
     last_scroll: tuple[float, int, int] | None = None,
     now: float | None = None,
     platform: str | None = None,
@@ -333,10 +377,11 @@ def match(
         request = request[: please.start()].rstrip().removesuffix(",")
     if link := ask_claude(request, failed) or web_search(request, browser):
         return Intent("open", text=link)
-    if resolve_platform(platform) == "macos" and (keys := match_sum(request)):
+    mac = resolve_platform(platform) == "macos"
+    if mac and (keys := match_sum(request)):
         return Intent("sum", text=keys)
-    if resolve_platform(platform) == "macos" and (apps := match_side_by_side(request)):
-        return Intent("tile", keys=apps)
+    if mac and (pair := match_side_by_side(request, names if spoken else ())):
+        return Intent("tile", keys=pair)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -374,6 +419,21 @@ def match(
     verb = verb_match.group(1).lower()
     rest = (verb_match.group(2) or "").strip()
 
+    if mac and drive:
+        if low in {"volume up", "turn the volume up", "louder", "volume down", "quieter"}:
+            key = "volumedown" if low in {"volume down", "quieter"} else "volumeup"
+            return Intent("press", keys=(key,), count=2)
+        if names and len(s) <= 160:
+            if pending_left and spoken and _plain_app(s):
+                right = apps.resolve(s, names)
+                if right and right != pending_left and pending_left in names:
+                    return Intent("tile", keys=(pending_left, right))
+            if left := missing_right(s, names, spoken):
+                return Intent("ask", text=left)
+            if verb in {"open", "close", "quit"} and rest:
+                if intent := _app_command(verb, rest, names, spoken):
+                    return intent
+
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     if not any(q in s for q in "\"'“”‘«»"):
         # Dictation and some keyboards send decomposed accents ("atra" plus a
@@ -403,6 +463,7 @@ def match(
 
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        heard = name
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
@@ -415,6 +476,11 @@ def match(
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
+        if mac and spoken and _app_name(rest) and _app_name(name):
+            target = apps.resolve(heard, names, spelling=False) if heard != name else None
+            target = target or apps.resolve(name, names)
+            if target:
+                return Intent("open", text=target, heard=heard if heard.lower() != target.lower() else "")
         return Intent("open", text=name)
 
     m = _SCROLL.match(low)
@@ -537,7 +603,12 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        return ["press " + "+".join(intent.keys)] * intent.count
+    if k in ("pair", "quit"):
+        lines = ["open " + quote(name) for name in intent.keys]
+        if k == "quit":
+            lines.insert(1, "press cmd+q")
+        return lines
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "sum":
