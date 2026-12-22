@@ -1378,6 +1378,7 @@ class Session:
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
+        "window_not_moved": "that window cannot be moved or resized (it may be full screen)",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
@@ -1427,8 +1428,12 @@ class Session:
                 await self.publish_tasks()
                 await b.raw(lines[:1])
                 # Never type a sum anywhere but in the app that was to open.
-                if len(lines) > 1 and not any(m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings):
-                    await b.raw(lines[1:])
+                # Nor place a window when its app did not open: one step at a time.
+                rest = [[line] for line in lines[1:]] if intent.kind == "tile" else [lines[1:]]
+                for part in rest:
+                    if not part or any(m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings):
+                        break
+                    await b.raw(part)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 if spoken and intent.kind == "open" and failed:
                     error = failed[0].extra.get("error")

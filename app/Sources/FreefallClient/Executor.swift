@@ -357,6 +357,9 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            if targetApp == nil, held.keys.isEmpty, case .press(let keys) = cmd, let side = ScreenHalf(keys: keys) {
+                return place(side, planned: planned)
+            }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -926,6 +929,51 @@ public final class Executor {
             observed["opened_app"] = app.localizedName
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+    }
+
+    // MARK: - Half of the screen
+
+    /// The window macOS's own ⌃fn← and ⌃fn→ would move: placed through
+    /// Accessibility, which says whether it worked. The keys do nothing in
+    /// apps without the Window menu's tiling commands, and report nothing.
+    func place(_ side: ScreenHalf, planned: [OSEvent]) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned) }
+        guard let pid = openedApp?.pid ?? frontmostPID(), pid != ownPID else { return fail(Self.windowNotMoved) }
+        guard let window = frontWindow(pid), let old = window.frame,
+              let area = visibleAreas.max(by: { $0.overlap(old) < $1.overlap(old) }) else { return fail(Self.windowNotMoved) }
+        let want = side.frame(in: area)
+        let t = clock.now()
+        window.move(want.origin)
+        window.resize(want.size)
+        // An app may keep a larger smallest size: stay on the screen edge.
+        if side == .right, let now = window.frame, now.width > want.width {
+            window.move(CGPoint(x: max(area.minX, area.maxX - now.width), y: want.minY))
+        } else {
+            window.move(want.origin)
+        }
+        // Not where asked, on its own edge: it is full screen or fixed.
+        guard let now = window.frame, abs((side == .left ? now.minX - want.minX : now.maxX - want.maxX)) <= 20,
+              abs(now.width - want.width) <= 20 || now.width > want.width else { return fail(Self.windowNotMoved) }
+        return ExecOutcome(ok: true, via: "ax-window", postedAt: t, planned: planned)
+    }
+
+    static let windowNotMoved = "window_not_moved"
+
+    /// The front window of an app. Replaceable in tests.
+    var frontWindow: (pid_t) -> PlacedWindow? = { pid in
+        let app = AXNode.application(pid: pid)
+        return app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) ?? app.windows.first
+    }
+    /// The screens without menu bar and Dock, in Quartz global points. Kept
+    /// here because only the main thread may read NSScreen.
+    var visibleAreas: [CGRect] = []
+
+    @MainActor func readScreens() {
+        guard let main = NSScreen.screens.first else { return }
+        visibleAreas = NSScreen.screens.map { s in
+            let v = s.visibleFrame
+            return CGRect(x: v.minX, y: main.frame.maxY - v.maxY, width: v.width, height: v.height)
+        }
     }
 
     // MARK: - copy X Y W H

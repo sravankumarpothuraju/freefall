@@ -1307,6 +1307,9 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        if case .press(let keys) = command, ScreenHalf(keys: keys) != nil {
+            MainActor.assumeIsolated { backend.readScreens() }
+        }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
