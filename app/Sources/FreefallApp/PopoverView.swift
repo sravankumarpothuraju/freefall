@@ -81,6 +81,7 @@ struct PopoverView: View {
     }
 
     var statusText: (String, Color) {
+        if state.waitingForWake && state.current == nil { return ("Say Hey Freefall", P.ink2) }
         switch state.status {
         case .off: return ("Not connected", P.ink3)
         case .connecting: return ("Connecting", P.hold)
@@ -162,18 +163,18 @@ struct PopoverView: View {
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening(sendOnPause: true) } label: {
+            Button { state.micClicked() } label: {
                 ZStack {
                     Circle().fill(state.listening ? P.canopy : Color.clear)
                     Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: state.waitingForWake ? "mic.slash" : "mic.fill").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(state.listening ? .white : P.canopy)
                 }
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Click and speak: it sends when you pause. Or hold \(state.companion.talk.display).")
+            .accessibilityLabel(state.waitingForWake ? "Turn microphone off" : state.listening ? "Stop listening" : "Talk")
+            .help(state.waitingForWake ? "Turn microphone off" : "Click and speak: it sends when you pause. Or hold \(state.companion.talk.display).")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)

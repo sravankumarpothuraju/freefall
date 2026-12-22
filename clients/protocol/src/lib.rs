@@ -56,6 +56,7 @@ pub mod ev {
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
     /// Optional microphone events. Rust clients do not advertise these capabilities.
+    pub const AUDIO_WAKE: &str = "audio.wake";
     pub const AUDIO_HEARD: &str = "audio.heard";
     pub const CONFIRM_HEARD: &str = "confirm.heard";
     pub const SHORT_PAUSE: &str = "audio.short_pause";
@@ -82,7 +83,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 16] = [
+pub const BRAIN_TO_CLIENT: [&str; 19] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -98,6 +99,7 @@ pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::SHORT_PAUSE,
+    ev::AUDIO_WAKE,
     ev::AUDIO_HEARD,
     ev::CONFIRM_HEARD,
     ev::AX_QUERY,
@@ -349,6 +351,8 @@ pub struct SessionCreated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_local: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hands_free: Option<bool>,
     /// The brain's answer to the owner proof: HMAC-SHA256(token,
     /// "freefall owner brain\n" + nonce). Absent when no proof was asked or
@@ -402,6 +406,13 @@ pub struct Commands {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AudioWake {
+    pub recording: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AudioHeard {
     pub text: String,
     pub close: bool,
@@ -416,6 +427,10 @@ pub struct ConfirmHeard {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct AudioEnd {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_pcm: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_request: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointer: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

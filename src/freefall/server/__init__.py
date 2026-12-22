@@ -154,6 +154,7 @@ class Hub:
             async for msg in ws:
                 try:
                     await s.receive(msg)
+                    del msg  # Do not hold the last recording while waiting for another frame.
                 except DryRunOnly as exc:
                     await s.emit("error", code="dry_run_only", message=str(exc))
                 except MissingKey as exc:
