@@ -768,3 +768,18 @@ def test_a_failure_is_kept_for_ask_claude_and_never_opens_it_by_itself(monkeypat
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["Open Notes.", "Open Google Chrome", "Claude on the left and Chrome on the right."])
+def test_plain_app_requests_can_end_early(text):
+    assert instant.short_pause(text, "macos")
+
+
+@pytest.mark.parametrize("text", [
+    "Open Notes?", "Is Claude left and Chrome right", "Could you open Notes.",
+    "Open Chrome ...", "Open Chrome and", "Open Chrome and search for shoes",
+    "Open Notes. Send email.", "Open Notes or", "Type Open Notes.", "Press return", "Click", "Undo", "Scroll up",
+    "Calculate 2 plus 2", "Google shoes", "Ask Claude for ideas", "Open example.com", "Open mailto:me@example.com",
+])
+def test_other_requests_keep_the_full_pause(text):
+    assert not instant.short_pause(text, "macos")

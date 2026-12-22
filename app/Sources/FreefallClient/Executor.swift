@@ -218,6 +218,7 @@ public final class Executor {
     /// land there: live, a click meant for Calculator hit the Claude window
     /// behind it, and the next `type` and Return sent a chat message.
     private(set) var openedApp: (path: String, pid: pid_t)?
+    private var pendingWindowPath: String?
     /// A click since that `open`: it may have picked another window on
     /// purpose, so focus is not pulled back, the keys are refused instead.
     private var clickedSinceOpen = false
@@ -230,7 +231,7 @@ public final class Executor {
     static let keysLeftApp = "target_changed: the opened app lost the keyboard while typing; stopped and released held keys"
 
     /// A new task starts wherever the user is.
-    public func forgetOpenedApp() { openedApp = nil }
+    public func forgetOpenedApp() { openedApp = nil; pendingWindowPath = nil }
 
     /// cmd+tab, cmd+space and the like move the keyboard on purpose.
     static func switchesApp(_ keys: [String]) -> Bool {
@@ -300,7 +301,7 @@ public final class Executor {
     /// the confirmation pill.
     var injected = InjectedInput.shared
 
-    public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
+    public func execute(_ cmd: Command, mapping: Mapping?, placementStop: DispatchSemaphore? = nil) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -358,7 +359,7 @@ public final class Executor {
                                planned: planned, cursor: cursor)
         case .drive:
             if targetApp == nil, held.keys.isEmpty, case .press(let keys) = cmd, let side = ScreenHalf(keys: keys) {
-                return place(side, planned: planned)
+                return place(side, planned: planned, stop: placementStop ?? DispatchSemaphore(value: 0))
             }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
@@ -919,9 +920,12 @@ public final class Executor {
             }
         }
         if mode == .drive {
-            openedApp = nil
+            forgetOpenedApp()
             clickedSinceOpen = false
-            if case .app(let path) = target, let pid = runningPID(path) { openedApp = (path, pid) }
+            if case .app(let path) = target {
+                if let pid = runningPID(path) { openedApp = (path, pid) }
+                else { pendingWindowPath = path }
+            }
         }
         var observed = ["open": kind]
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
@@ -936,11 +940,35 @@ public final class Executor {
     /// The window macOS's own ⌃fn← and ⌃fn→ would move: placed through
     /// Accessibility, which says whether it worked. The keys do nothing in
     /// apps without the Window menu's tiling commands, and report nothing.
-    func place(_ side: ScreenHalf, planned: [OSEvent]) -> ExecOutcome {
+    func place(_ side: ScreenHalf, planned: [OSEvent], stop: DispatchSemaphore) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned) }
-        guard let pid = openedApp?.pid ?? frontmostPID(), pid != ownPID else { return fail(Self.windowNotMoved) }
-        guard let window = frontWindow(pid), let old = window.frame,
-              let area = visibleAreas.max(by: { $0.overlap(old) < $1.overlap(old) }) else { return fail(Self.windowNotMoved) }
+        // A launch can precede both the running app list and its first AX window.
+        // Never fall back to the previous front window while that app starts.
+        var pid = openedApp?.pid ?? (pendingWindowPath == nil ? frontmostPID() : nil)
+        let deadline = DispatchTime.now() + 1.5
+        let window: PlacedWindow
+        let old: CGRect
+        while true {
+            guard DispatchTime.now() < deadline, stop.wait(timeout: .now()) == .timedOut else { return fail(Self.windowNotMoved) }
+            if pid == nil, let path = pendingWindowPath, let launched = runningPID(path) {
+                pid = launched
+                openedApp = (path, launched)
+                pendingWindowPath = nil
+            }
+            if let pid {
+                guard pid != ownPID else { return fail(Self.windowNotMoved) }
+                if let candidate = frontWindow(pid), let frame = candidate.frame, !frame.isEmpty {
+                    window = candidate
+                    old = frame
+                    break
+                }
+            }
+            guard openedApp != nil || pendingWindowPath != nil,
+                  stop.wait(timeout: min(deadline, .now() + .milliseconds(40))) == .timedOut
+            else { return fail(Self.windowNotMoved) }
+        }
+        guard let area = visibleAreas.max(by: { $0.overlap(old) < $1.overlap(old) }),
+              stop.wait(timeout: .now()) == .timedOut else { return fail(Self.windowNotMoved) }
         let want = side.frame(in: area)
         let t = clock.now()
         window.move(want.origin)
@@ -954,7 +982,8 @@ public final class Executor {
         // Not where asked, on its own edge: it is full screen or fixed.
         guard let now = window.frame, abs((side == .left ? now.minX - want.minX : now.maxX - want.maxX)) <= 20,
               abs(now.width - want.width) <= 20 || now.width > want.width else { return fail(Self.windowNotMoved) }
-        return ExecOutcome(ok: true, via: "ax-window", postedAt: t, planned: planned)
+        return ExecOutcome(ok: true, via: "ax-window", postedAt: t,
+                           observed: now.width > want.width ? ["window_width": "wider_than_half"] : [:], planned: planned)
     }
 
     static let windowNotMoved = "window_not_moved"
@@ -962,7 +991,12 @@ public final class Executor {
     /// The front window of an app. Replaceable in tests.
     var frontWindow: (pid_t) -> PlacedWindow? = { pid in
         let app = AXNode.application(pid: pid)
-        return app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) ?? app.windows.first
+        // A launching app may not answer yet. Keep each probe short.
+        AXUIElementSetMessagingTimeout(app.element, 0.05)
+        guard let window = app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) ?? app.windows.first
+        else { return nil }
+        AXUIElementSetMessagingTimeout(window.element, 0.05)
+        return window
     }
     /// The screens without menu bar and Dock, in Quartz global points. Kept
     /// here because only the main thread may read NSScreen.

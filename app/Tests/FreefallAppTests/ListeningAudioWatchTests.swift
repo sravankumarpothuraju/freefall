@@ -409,3 +409,43 @@ private func endOf(_ spans: [(Double, TimeInterval)]) -> TimeInterval? {
         s.stopListening()
     }
 }
+
+@Test func aShortPauseHintMustCoverTheLastSpeech() {
+    var pause = TalkPause()
+    for i in 0...20 {
+        let ended = pause.ends(level: i < 10 ? 0 : 0.6, now: Double(i) / 20, seq: UInt32(i))
+        #expect(!ended)
+    }
+    pause.shortPauseSeq = 18  // previous speech
+    let stale = pause.ends(level: 0, now: 1.55, seq: 31)
+    #expect(!stale)
+    var resumed = pause
+    pause.shortPauseSeq = 27
+    let ready = pause.ends(level: 0, now: 1.56, seq: 32)
+    #expect(ready)
+    _ = resumed.ends(level: 0.6, now: 1.6, seq: 33)
+    resumed.shortPauseSeq = 32  // arrived after speech resumed
+    let early = resumed.ends(level: 0, now: 2.2, seq: 45)
+    let full = resumed.ends(level: 0, now: 2.85, seq: 57)
+    #expect(!early && full)
+}
+
+@MainActor
+@Test func duplicateHintsEndOnlyTheCurrentMicButtonRequestOnce() async throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.wire(session)
+    var now = 0.0
+    state.audioClock = { now }
+    state.startListening(sendOnPause: true)
+    for i in 0...36 {
+        now = Double(i) / 20
+        mic.onLevel?((10...20).contains(i) ? 0.6 : 0)
+        mic.emit()
+        if i == 27 || i == 28 { session.events.shortPause(27) }
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        if i < 30 { #expect(state.listening) }
+    }
+    #expect(!state.listening && mic.stops == 1)
+}

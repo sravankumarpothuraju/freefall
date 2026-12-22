@@ -355,6 +355,7 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        self.preview_seq = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -586,8 +587,7 @@ class Session:
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
-            self.feed_early(payload)
-            return
+            return self.feed_early(payload, seq)
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
         # An exact heartbeat can share the last accepted JPEG and its decoded
@@ -651,7 +651,7 @@ class Session:
             self.early.cancel()
             self.early = None
 
-    def feed_early(self, payload):
+    def feed_early(self, payload, seq):
         if self.early is None:
             try:
                 if not early_enabled(self.cfg):
@@ -659,7 +659,15 @@ class Session:
                 self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
+        started = self.early.stats.started
         self.early.feed(payload, self.audio)
+        if self.early.stats.started != started:
+            self.preview_seq = seq
+        # Check on the next audio chunks. Only audio.end can submit the request.
+        if self.preview_seq is not None and (text := self.early.preview()):
+            snapshot, self.preview_seq = self.preview_seq, None
+            if instant.short_pause(text, self.platform):
+                return snapshot
 
     async def transcribe(self, pcm: bytes) -> str:
         """The configured speech-to-text. When it cannot transcribe (no key,
@@ -780,7 +788,9 @@ class Session:
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
-            self.media(msg)
+            snapshot = self.media(msg)
+            if snapshot is not None and "audio.short_pause" in self.capabilities:
+                await self.emit("audio.short_pause", seq=snapshot)
             return
         event = json.loads(msg)
         d = event["data"]

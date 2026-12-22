@@ -491,6 +491,23 @@ def match(
     return None
 
 
+def short_pause(text: str, platform: str | None = None) -> bool:
+    """Only plain app names. Searches, links and Ask Claude also plan an open."""
+    text = text.strip()
+    if re.search(
+        r"[?…]|\.\.|\.\s|^(?:is|are|do|does|will|why|what|how)\b"
+        r"|\b(?:can|could|would|should|or|but|because|press|type|send|delete|search)\b",
+        text,
+        re.I,
+    ):
+        return False
+    intent = match(text, platform=platform)
+    if intent is None or intent.kind not in {"open", "tile"}:
+        return False
+    names = intent.keys if intent.kind == "tile" else (intent.text,)
+    return all(re.fullmatch(r"\w[\w +&’-]*", name) for name in names)
+
+
 def _scaled(v: int, k: float) -> int:
     """`v` times `k`, at least one 40 px line, same direction."""
     if not v:
@@ -529,7 +546,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ['open "Calculator"', "wait 400", "press escape", "press escape", "type " + quote(intent.text)]
     if k == "tile":
         left, right = intent.keys
-        return ["open " + quote(left), "wait 400", LEFT, "open " + quote(right), "wait 400", RIGHT]
+        return ["open " + quote(left), LEFT, "open " + quote(right), RIGHT]
     if k == "open":
         if error := link_error(intent.text):
             raise InstantError(error)
