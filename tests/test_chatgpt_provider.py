@@ -885,3 +885,12 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+_real_candidate_dirs = chatgpt._candidate_dirs  # taken before the fixture narrows it to the test home
+
+
+def test_the_codex_inside_the_chatgpt_app_is_the_last_usual_folder(tmp_path):
+    dirs = _real_candidate_dirs(tmp_path)
+    assert dirs[0] == str(tmp_path / ".local/bin")
+    assert dirs[-1] == "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"
