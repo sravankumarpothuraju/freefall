@@ -25,6 +25,11 @@ import Testing
         let nvm = ["/h/.nvm/versions/node/v20.0.0/bin", "/h/.nvm/versions/node/v24.1.0/bin"]
         #expect(ChatGPTPlan.find(path: "", home: home, nvmBins: nvm, cwd: "/w", isTrusted: { $0.hasPrefix("/h/.nvm") }) ==
                 "/h/.nvm/versions/node/v24.1.0/bin/codex")
+        // The copy inside the ChatGPT app is used, after any normal install.
+        let inApp = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+        #expect(ChatGPTPlan.find(path: nil, home: home, cwd: "/w", isTrusted: { $0 == inApp }) == inApp)
+        #expect(ChatGPTPlan.find(path: nil, home: home, cwd: "/w",
+                                 isTrusted: { $0 == inApp || $0 == "/h/.local/bin/codex" }) == "/h/.local/bin/codex")
         // An earlier PATH folder does not shadow a usual install.
         #expect(ChatGPTPlan.find(path: "/early", home: home, cwd: "/w",
                                  isTrusted: { $0 == "/early/codex" || $0 == "/h/.local/bin/codex" }) == "/h/.local/bin/codex")

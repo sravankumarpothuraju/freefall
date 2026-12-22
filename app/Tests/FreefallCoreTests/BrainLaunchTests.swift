@@ -25,6 +25,19 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
+    @Test func aConfiguredCheckerKeepsItsKeyOnTheChatGPTPlan() {
+        func accounts(_ decider: String?) -> [String] {
+            BrainLaunch.brainKeyAccounts(provider: ChatGPTPlan.providerName, liveProvider: "none", decider: decider)
+        }
+        #expect(accounts("structured:openrouter:anthropic/claude-sonnet-5.5") == ["OPENROUTER_API_KEY", "OPENAI_API_KEY"])
+        #expect(accounts(" Structured:OpenRouter:x ") == ["OPENROUTER_API_KEY", "OPENAI_API_KEY"])
+        // Only that one form, and only a provider the app knows, adds a key.
+        for spec in [nil, "", "local", "openai:gpt-6-luna", "structured", "structured:", "structured:ollama:x",
+                     "structured:chatgpt:x", "structured:nosuch:x", "openrouter:x"] as [String?] {
+            #expect(accounts(spec) == ["OPENAI_API_KEY"])
+        }
+    }
+
     @Test func childEnvironmentCarriesKeychainKeysAndStripsInheritedOnes() {
         // public #1220 (with #1250): only keys saved in the app reach its brain.
         let base = ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited", "openai_api_key": "lower",

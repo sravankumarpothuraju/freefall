@@ -55,6 +55,7 @@
 > | One click keeps the microphone open for the next requests, and a spoken "yes" can approve an ordinary step | Every request and every approval needed the mouse | [#35](https://github.com/sravankumarpothuraju/freefall/pull/35) |
 > | Volume keys act at once, a quick "yes" is enough, and "Restedisk" is understood as RustDesk | In a live voice test each volume press took about 2 s and was cancelled by a mouse movement | [#36](https://github.com/sravankumarpothuraju/freefall/pull/36) |
 > | Everyday sentences run at once: "can you open YouTube for me", "minimize Chrome and Notes", "search YouTube for Kafka" | "Minimize RustDesk, minimize Chrome" took 32 s and failed | [#37](https://github.com/sravankumarpothuraju/freefall/pull/37) |
+> | Plans on a ChatGPT plan (no per-call cost) while the fast safety checker keeps its own key | Switching planners left the checker without a key | [#38](https://github.com/sravankumarpothuraju/freefall/pull/38) |
 >
 > Everything else in this README describes the original project.
 

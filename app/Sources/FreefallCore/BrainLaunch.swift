@@ -65,18 +65,28 @@ public enum BrainLaunch {
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
-    /// falls back to an offline checker without one). Other saved keys stay
-    /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+    /// falls back to an offline checker without one). A checker the user set in
+    /// the config (`structured:<provider>:<model>`) also gets its provider's
+    /// key, so it keeps working when the planner needs none (the ChatGPT
+    /// plan). Other saved keys stay in the Keychain.
+    public static func brainKeyAccounts(provider name: String, liveProvider: String, decider: String? = nil) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name).keyAccount, liveKey, deciderKeyAccount(decider), "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
+    }
+
+    /// The key a `structured:<provider>:<model>` checker needs; nil for every
+    /// other checker and for providers without a key.
+    static func deciderKeyAccount(_ spec: String?) -> String? {
+        let parts = (spec ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: ":")
+        guard parts.count > 1, parts[0] == "structured" else { return nil }
+        return providers.first { $0.vendor == parts[1] }?.keyAccount
     }
 
     /// A model API key the app's own environment may carry (exported in a

@@ -732,7 +732,11 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        // The checker from this Mac's own config, never what a connected brain
+        // reports: a brain must not be able to pick which key it is handed.
+        BrainLaunch.brainKeyAccounts(
+            provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+            decider: Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText))
     }
 
     /// What to say when the app uses a brain it did not start.
