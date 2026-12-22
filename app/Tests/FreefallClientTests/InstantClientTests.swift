@@ -31,6 +31,34 @@ import Testing
         return e
     }
 
+    /// Live: "ask Claude chat app ..." opened claude.ai in Chrome while the
+    /// Claude app was already open. A new chat goes to the app when there is one.
+    @Test func askClaudeOpensTheAppWhenInstalled() throws {
+        let app = URL(fileURLWithPath: "/Applications/Claude.app")
+        func opened(_ link: String, installed: URL?, target: String? = nil) throws -> OpenTarget {
+            let opens = Opens()
+            let e = executor(.drive, target: target, opens: opens)
+            e.claudeApp = { installed }
+            e.targetBrowser = { URL(fileURLWithPath: "/Applications/Safari.app") }
+            #expect(e.execute(.open(target: link), mapping: nil).ok)
+            return try #require(opens.calls.first?.0)
+        }
+        let ask = "https://claude.ai/new?q=a+b%3F"
+        let web = try #require(URL(string: ask))
+        #expect(try opened(ask, installed: app) == .link(url: URL(string: "claude://claude.ai/new?q=a+b%3F")!, browser: app))
+        #expect(try opened(ask, installed: nil) == .link(url: web, browser: nil))
+        // A session bound to a browser stays in that browser.
+        #expect(try opened(ask, installed: app, target: "Safari")
+            == .link(url: web, browser: URL(fileURLWithPath: "/Applications/Safari.app")))
+        // Every other address stays a web page, and the brain cannot send the app's own links.
+        for other in ["https://claude.ai/new?q=a&folder=/x", "https://claude.ai/login", "https://claude.ai.evil.com/new?q=a",
+                      "http://claude.ai/new?q=a", "https://claude.ai:444/new?q=a", "https://claude.ai/new?q=a#x"] {
+            #expect(try opened(other, installed: app) == .link(url: URL(string: other)!, browser: nil))
+        }
+        let e = executor(.drive, opens: Opens())
+        #expect(e.execute(.open(target: "claude://claude.ai/new?q=a"), mapping: nil).error == "open_scheme_refused")
+    }
+
     /// Live: in Drive, `open "Calculator"` drew Calculator on top while the
     /// keyboard stayed with Claude (macOS cooperative activation), and
     /// `type "12*34="` went into Claude's message box. Open now makes sure
