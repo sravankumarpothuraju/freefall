@@ -1,8 +1,9 @@
 """In-memory microphone sessions and answers. No planner, device or socket."""
 
 import asyncio
+import base64
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -11,7 +12,7 @@ from freefall.config import Config
 from freefall.safety.gate import Verdict
 from freefall.server.dispatch import WireGate
 from freefall.server.session import Session
-from freefall.server.spoken import answer_verdict, voice_allowed
+from freefall.server.spoken import answer_verdict, voice_allowed, wake_request
 from test_early_stt import HEADER, quiet, voiced
 
 
@@ -196,3 +197,135 @@ def test_volume_keys_do_not_wait_for_a_risk_score(monkeypatch):
     for key in ("volumeup", "volumedown", "mute"):
         assert not gate.needs_risk_check(parse_line(f"press {key}"))
     assert gate.needs_risk_check(parse_line("press space"))
+
+
+@pytest.mark.parametrize("phrase", [
+    "hey freefall", "Hey Free Fall", "Hi Freefall", "okay freefall", "OK, Freefall", "HEY FREE FAULT", "hey freefal",
+])
+def test_wake_only_at_start(phrase):
+    assert wake_request(phrase + "!") == ""
+    assert wake_request(phrase + ", open Notes") == "open Notes"
+    assert wake_request("I said " + phrase) is None
+    assert answer_verdict(phrase + " yes") == "unclear"
+
+
+@pytest.mark.parametrize("line", [
+    "free fall", "Freefall open Notes", "hey freefalling", "yes", "stop", "hi free fault", "[noise] Hey Freefall",
+])
+def test_no_short_wake(line):
+    assert wake_request(line) is None
+
+
+def wake_frame(pcm, **extra):
+    return json.dumps({"type": "input.audio.end", "data": {
+        "wake_pcm": base64.b64encode(pcm).decode(), "recording": "r", **extra,
+    }})
+
+
+@pytest.mark.parametrize("case", [
+    "miss", "failure", "quiet", "oversize", "cloud", "live", "old", "pill", "busy", "late pill", "match", "alone",
+])
+def test_private_wake_recording(monkeypatch, case):
+    async def run():
+        s = session()
+        s.capabilities.add("audio.wake")
+        text = {"miss": "a private conversation", "alone": "hey freefall", "pill": "hey freefall yes"}.get(
+            case, "Hey Freefall, open Notes")
+        local = AsyncMock()
+        local.transcribe.return_value = text
+        if case == "failure":
+            local.transcribe.side_effect = RuntimeError(text)
+        factory = Mock(return_value=local)
+        log = Mock()
+        monkeypatch.setattr("freefall.server.session.log", log)
+        monkeypatch.setattr("freefall.server.session.make_stt", factory)
+        s.transcribe = AsyncMock()
+        s.feed_early = Mock()
+        if case == "old":
+            s.capabilities.remove("audio.wake")
+        if case == "cloud":
+            s.cfg.stt = "openai:whisper-1"
+        if case == "live":
+            s.live = Mock()
+        if case == "busy":
+            s.acting = True
+        if case == "pill":
+            s.voice_confirm = "pill"
+            s.pending["pill"] = asyncio.get_running_loop().create_future()
+        pcm = quiet(600) if case == "quiet" else voiced(4001 if case == "oversize" else 600)
+        await s.receive(wake_frame(pcm))
+        if case == "late pill":
+            s.voice_confirm = "pill"
+        if s.transcription:
+            await s.transcription
+        if case in {"match", "miss", "failure", "alone"}:
+            factory.assert_called_once_with("whisper-local", s.cfg)
+            local.transcribe.assert_awaited_once_with(pcm, 24000)
+        else:
+            factory.assert_not_called()
+        s.transcribe.assert_not_awaited()
+        s.feed_early.assert_not_called()
+        if s.live:
+            s.live.feed_audio.assert_not_called()
+        if case == "pill":
+            assert not s.pending["pill"].done()
+        log.assert_not_called()
+        s.start.assert_not_awaited()
+        assert not s.audio and not s.history
+        if case in {"cloud", "old"}:
+            s.emit.assert_not_awaited()
+        elif case in {"match", "alone"}:
+            request = "open Notes" if case == "match" else ""
+            s.emit.assert_awaited_once_with("audio.wake", recording="r", request=request)
+            if request:
+                await s.receive(json.dumps({"type": "input.audio.end", "data": {"wake_request": request}}))
+                await s.transcription
+                s.emit.assert_awaited_with("audio.heard", text=request, close=False)
+                s.start.assert_awaited_once_with(request, user=True)
+        else:
+            s.emit.assert_awaited_once_with("audio.wake", recording="r")
+
+    asyncio.run(run())
+
+
+def test_wake_drops_overlapping_and_excess_bursts(monkeypatch):
+    async def run():
+        s = session()
+        s.capabilities.add("audio.wake")
+        s.clock.now = Mock(return_value=0)
+        local = AsyncMock()
+        local.transcribe.return_value = "TV"
+        monkeypatch.setattr("freefall.server.session.make_stt", lambda *_: local)
+        frame = wake_frame(voiced(600))
+        for _ in range(25):
+            await s.receive(frame)
+            task = s.transcription
+            await s.receive(frame)
+            assert s.transcription is task
+            await task
+        assert local.transcribe.await_count == 20
+        s.clock.now.return_value = 60
+        await s.receive(frame)
+        await s.transcription
+        assert local.transcribe.await_count == 21
+        s.start.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stt,capabilities,enabled", [
+    ("whisper-local", ["audio.session", "audio.wake"], True),
+    ("whisper-local", ["audio.session"], False),
+    ("whisper-local", ["audio.wake"], False),
+    ("openai:whisper-1", ["audio.session", "audio.wake"], False),
+])
+def test_wake_is_negotiated_only_for_local_speech(stt, capabilities, enabled):
+    async def run():
+        s = Session(Config(stt=stt, provider="fake"))
+        s.emit = AsyncMock()
+        await s.create({"capabilities": capabilities})
+        created = s.emit.await_args_list[0]
+        assert created.args == ("session.created",)
+        assert ("wake" in created.kwargs) == enabled
+
+    asyncio.run(run())
