@@ -276,6 +276,7 @@ class WireSink(Executor):
         self.s = session
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
+        self.window_focus = None
         self.clipboard_said = False
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
@@ -331,6 +332,9 @@ class WireSink(Executor):
                 item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
+        if self.window_focus and cmd.verb == "press" and not self.stopping():
+            if error := await self.window_focus.check():
+                return ExecResult(cmd, error=error)
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)

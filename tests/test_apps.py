@@ -196,8 +196,13 @@ def test_the_reply_says_what_the_mac_saw(monkeypatch, text, report, note, stoppe
 
 
 def test_only_the_next_spoken_name_completes_the_windows(monkeypatch):
+    def front_window(pair):
+        return ("Google Chrome" if 'open "Google Chrome"' in events else "Claude"), None, ()
+
+    events = []
+    monkeypatch.setattr("freefall.server.windows.front_window", front_window)
+
     async def run():
-        events = []
         s = session(monkeypatch, events)
         try:
             await s.heard(WINDOWS)

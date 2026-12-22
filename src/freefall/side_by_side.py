@@ -1,4 +1,4 @@
-""" "Claude on the left and Chrome on the right": two apps, half a screen each.
+"""Spoken window placement and two apps side by side.
 
 A missing right app needs an answer before either window moves.
 """
@@ -46,11 +46,11 @@ def missing_right(request, names, spoken):
     s = " ".join(request.split()).rstrip(" .!")
     m = _MISSING_RIGHT.fullmatch(s[_START.match(s).end() :])
     if m and not _NOT_A_NAME.search(m["l"]):
-        return apps.resolve(m["l"], names, spoken=spoken)
+        return window_app(m["l"], names) if spoken else apps.resolve(m["l"], names, spoken=False)
     return None
 
 
-def match_side_by_side(request: str, names=()) -> tuple[str, str] | None:
+def match_side_by_side(request: str, names=(), *, strict=False) -> tuple[str, str] | None:
     """(left app, right app) for a plain request, else None."""
     s = " ".join(request.split()).rstrip(" .!")
     if len(s) > 160:
@@ -61,6 +61,12 @@ def match_side_by_side(request: str, names=()) -> tuple[str, str] | None:
     if m is None or any(_NOT_A_NAME.search(m[g]) for g in "lr"):
         return None
 
+    if strict:
+        if all(_ROLE.fullmatch(m[g]) for g in "lr"):
+            return None
+        left, right = (window_app(m[g], names) for g in "lr")
+        return (left, right) if left and right and left != right else None
+
     def app(name):
         if "." in name or name.lower() in apps.FOLDERS or name.lower().endswith(" folder"):
             return name
@@ -68,3 +74,84 @@ def match_side_by_side(request: str, names=()) -> tuple[str, str] | None:
 
     left, right = (app(m[g]) for g in "lr")
     return (left, right) if left.lower() != right.lower() else None
+
+
+NEXT = "press cmd+grave"  # A trailing backtick is stripped as Markdown.
+HIDE_OTHERS = "press cmd+option+h"
+POSITIONS = {
+    "left": LEFT, "right": RIGHT, "fill": "press control+fn+f",
+    "center": "press control+fn+c", "restore": "press control+fn+r",
+}
+
+
+def is_freefall(name):
+    return name.casefold().replace(" ", "") == "freefall"
+
+
+def window_app(name, names):
+    if not re.fullmatch(r"[\w &+-]+", name) or _NOT_A_NAME.search(name) or name.lower() in apps.FOLDERS:
+        return None
+    if name.lower() in ("cloud", "clawed"):
+        exact = apps.resolve(name, names, spoken=False)
+        if exact or apps.resolve("Cloud", names, spoken=False):
+            return exact
+        name = "Claude"
+    target = apps.resolve(name, names, spelling=False)
+    return target if target and not is_freefall(target) else None
+
+
+_MOVE = re.compile(
+    r"(?:move|put|snap|tile|place) (.+?) (?:to |on |in )?(?:the )?"
+    r"(left|right)(?:[ -](?:half|side))?(?: of the screen)?"
+)
+_PAIR = re.compile(r"(?:(?:put|tile|arrange|show) )?(?:my )?(?:two|2|both)(?: my)? (.+?) windows side by side")
+_ROLE = re.compile(r"(?:(claude|cloud|clawed) )?(chat|code)")
+
+
+def window_request(request, names, front):
+    """Return the operation and any explicitly named apps. No name means the front app."""
+    s = " ".join(request.lower().split()).rstrip(" .!")
+    s = re.sub(r"^a (?=(?:move|put|snap) )", "", s)  # a breath before the sentence, heard as a word
+    if len(s) > 160 or re.search(r"\bclose\b", s):
+        return None
+    if s in ("swap them", "swap the windows"):
+        return "swap", ()
+    if m := _PAIR.fullmatch(s):
+        if target := window_app(m[1], names):
+            return "both", (target,)
+    if m := re.fullmatch(r"only show (.+?)(?: and (.+))?", s):
+        targets = tuple(window_app(n, names) for n in m.groups() if n)
+        if all(targets) and len(set(targets)) == len(targets):
+            return "hide", targets
+    body = s[_START.match(s).end():]
+    for form in _FORMS:
+        if m := form.fullmatch(body):
+            left, right = (_ROLE.fullmatch(m[g]) for g in "lr")
+            if left and right and left[2] != right[2]:
+                named = [window_app(role[1], names) for role in (left, right) if role[1]]
+                if (named and all(n == "Claude" for n in named)) or (not named and front == "Claude"):
+                    return left[2], ("Claude",) if named else ()
+            break
+
+    subject = "this"
+    if m := _MOVE.fullmatch(s):
+        subject, action = m.groups()
+    elif m := re.fullmatch(r"(left|right) half", s):
+        action = m[1]
+    elif m := re.fullmatch(r"(maximi[sz]e|cent(?:er|re)) (.+)", s):
+        subject = m[2]
+        action = "fill" if m[1].startswith("max") else "center"
+    elif re.fullmatch(r"make (?:it|this(?: window)?) (?:bigger|fill the screen)|fill the screen", s):
+        action = "fill"
+    elif s == "put it back":
+        action = "restore"
+    elif s in ("clean up my screen", "tidy my screen", "hide everything else"):
+        action = "hide"
+    else:
+        return None
+    if subject in ("this", "it", "this window", "the window"):
+        if not front or not is_freefall(front):
+            return action, ()
+    elif target := window_app(subject.removesuffix(" window"), names):
+        return action, (target,)
+    return None
