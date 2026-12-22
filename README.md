@@ -48,6 +48,7 @@
 > | "Ask Claude" opens a chat with the question filled in | When Freefall got stuck there was nothing to do next | [#28](https://github.com/sravankumarpothuraju/freefall/pull/28) |
 > | Sends sooner after you stop talking, and an answered question ends at once | "Open Notes" was sent 6.5 s after the click; a written answer waited 3 s more for a screenshot check | [#29](https://github.com/sravankumarpothuraju/freefall/pull/29) |
 > | "Claude on the left and Chrome on the right" places both windows | Asked for two windows, Freefall opened one, moved nothing and reported it done | [#30](https://github.com/sravankumarpothuraju/freefall/pull/30) |
+> | "Clawed" is understood as Claude, and moving the mouse no longer cancels a request that is still thinking | A misheard name took the 8 s route; a question was cancelled 3.7 s in, before anything ran | [#31](https://github.com/sravankumarpothuraju/freefall/pull/31) |
 >
 > Everything else in this README describes the original project.
 

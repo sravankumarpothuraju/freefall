@@ -6,7 +6,7 @@ import pytest
 
 from freefall import instant
 from freefall.side_by_side import match_side_by_side
-from test_instant import NoNetwork, ack, as_brain_host, client, send, until
+from test_instant import HEADER, NoNetwork, ack, as_brain_host, client, send, until
 
 
 @pytest.mark.parametrize(
@@ -19,6 +19,8 @@ from test_instant import NoNetwork, ack, as_brain_host, client, send, until
         "Show me Claude and Chrome side by side",
         "Claude left, Chrome right",
         "move Claude to the left half and Google Chrome to the right half",
+        "Open, clawed on the left and chrome on the right. Both should open.",  # as heard live
+        "Clawd code on the left and Chrome on the right, both should be open",
     ],
 )
 def test_two_named_apps_match(text):
@@ -32,6 +34,8 @@ def test_two_named_apps_match(text):
         "Claude on the left and the other window on the right",
         "put it on the left and Chrome on the right",
         "Chrome on the left and Chrome on the right",
+        "Claude on the left and clawed on the right",
+        "Claude on the left and Chrome on the right. Both should open Gmail.",
         "Claude on the left",
         "turn left and turn right",
         "Claude on the left and Chrome on the right and search for shoes",
@@ -74,3 +78,27 @@ def test_an_app_that_did_not_open_never_moves_another_window(monkeypatch, fails_
     want = ['open "Claude"', "wait 400", "press control+fn+left", 'open "Notes"', "wait 400", "press control+fn+right"]
     assert lines == want[: len(lines)] and sent == len(lines)
     assert len(lines) == (6 if fails_at is None else 4)
+
+
+@pytest.mark.parametrize("error, retried", [("open_not_found", True), ("open_not_frontmost", False)])
+def test_open_claude_heard_as_clawed_opens_claude(monkeypatch, error, retried):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run", stt="fake:open clawed") as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 12000)
+            await send(ws, "input.audio.end")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "clawed"'
+            await ack(ws, c, ok=False, error=error)
+            if retried:
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == 'open "Claude"'
+                await ack(ws, c)
+                await until(ws, "task.updated", state="done")
+            else:
+                await until(ws, "error", code="instant")
+            await asyncio.wait_for(s.job, 1)
+
+    asyncio.run(run())
