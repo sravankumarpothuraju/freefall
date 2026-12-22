@@ -215,7 +215,7 @@ _ASK_CLAUDE = re.compile(
     re.I,
 )
 _ASK_CLAUDE_TOPIC = re.compile(
-    r"ask\s+(?:claude|claud|clawed)\s*[,:]?\s+"
+    r"ask\s+(?:claude|claud|clawed|clod)(?:\s+chat\s+app\b|\s+(?:chat|app)(?=\s*[,:?.]))?\s*[,:?.]?\s+"
     r"(?:(?:using|in|on)\s+(?:the\s+)?(?:claude|claud)\s+(?:chat|app)\s*,?\s+)?(?P<q>.+)",
     re.I,
 )

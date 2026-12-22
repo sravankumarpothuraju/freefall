@@ -42,6 +42,18 @@ public enum OpenTarget: Equatable, Sendable {
         return url
     }
 
+    /// `https://claude.ai/new?q=...` as the link the Claude app takes, so "ask
+    /// Claude" lands in the app rather than a browser. Only a new chat with a
+    /// filled-in question: `claude:` is never accepted from the brain.
+    public static func claudeAppURL(_ url: URL) -> URL? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "https", parts.host?.lowercased() == "claude.ai",
+              parts.port == nil, parts.path == "/new", parts.fragment == nil,
+              (parts.queryItems ?? []).allSatisfy({ $0.name == "q" }) else { return nil }
+        parts.scheme = "claude"
+        return parts.url
+    }
+
     /// Spoken folder names -> path under the home folder ("" = home itself),
     /// or an absolute path.
     public static let folders: [String: String] = [
