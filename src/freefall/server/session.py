@@ -24,7 +24,7 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, describe_recording, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.loop import REFUSED_STUCK
+from ..brain.loop import REFUSED_STUCK, UNCONFIRMED
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -248,6 +248,8 @@ def failure_message(result) -> str:
     one line). "without verification" is kept for a model that said done
     without the screen showing it."""
     reason = " ".join(redact(result.error or "").split())
+    if result.status == "unverified" and reason == UNCONFIRMED:
+        return reason
     if result.status == "error":
         model = getattr(result, "failed_model", "")
         if model:
@@ -1582,6 +1584,8 @@ class Session:
                         elif not apps.running(focus.app):
                             message = f"{focus.app} is not open."
                     b.executor.window_focus = focus
+                if intent.kind == "resize" and ("window.resize" not in self.capabilities or self.local):
+                    message = "Please update the Freefall Mac app to resize windows by voice."
                 if intent.kind == "ask":
                     message = "Which app should go on the right?"
                 elif intent.kind == "quit" and not apps.running(intent.keys[0]):

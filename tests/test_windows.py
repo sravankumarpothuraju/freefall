@@ -20,7 +20,7 @@ def match(text, **options):
     ("snap this to the right half of the screen", "right"), ("tile this window left", "left"),
     ("snap it right", "right"), ("tile this on the left side of the screen", "left"),
     ("left half", "left"), ("right half", "right"), ("maximize this", "fill"),
-    ("maximise this window", "fill"), ("make it bigger", "fill"), ("fill the screen", "fill"),
+    ("maximise this window", "fill"), ("fill the screen", "fill"),
     ("make it fill the screen", "fill"), ("center this window", "center"),
     ("centre it", "center"), ("put it back", "restore"), ("maximize Notes", "fill"),
     ("center Chrome", "center"), ("move Claude to the right half", "right"),
@@ -224,3 +224,102 @@ def test_window_chords_skip_only_the_risk_question(monkeypatch):
         assert mac.needs_risk_check(line, held=["shift"])
     for chord in ("cmd+w", "cmd+q", "cmd+option+w", "control+fn+q", "cmd+option+escape", "control+fn+left+cmd"):
         assert mac.needs_risk_check(parse_line("press " + chord))
+
+
+@pytest.mark.parametrize("text,size", [
+    ("I want left screen to be little bigger compared to the right screen", "left grow"),
+    ("I want this window to be little bigger compared to the right one", "left grow"),
+    ("make it bigger", "front auto"), ("same size", "left 50"), ("make them equal", "left 50"),
+    ("half and half", "left 50"), ("make them the same size", "left 50"),
+    ("left sixty percent", "left 60"), ("right 40%", "right 40"), ("60 40", "left 60"),
+    ("40/60", "left 40"), ("two thirds left", "left 67"), ("two thirds right", "right 67"),
+    ("make the right screen a little bigger than the left one", "right grow"),
+    ("make the left side bigger compared to the right side", "left grow"),
+    ("I want the right window to be a bit narrower", "right shrink"),
+    ("make the left window bigger", "left grow"), ("make the right side smaller", "right shrink"),
+    ("make this window wider than the left window", "right grow"),
+] + [(f"make this window {amount}{word}", "front " + change)
+     for amount in ("", "a little ", "a bit ")
+     for word, change in [("bigger", "grow"), ("wider", "grow"), ("smaller", "shrink"), ("narrower", "shrink")]])
+def test_size(text, size):
+    intent = match(text)
+    assert intent and instant.plan(intent, 800, 600, None) == ["resize " + size]
+    for opts in (dict(spoken=False), dict(drive=False), dict(platform="linux"), dict(app="Freefall")):
+        alt = match(text, **opts)
+        assert not alt or alt.kind != "resize"
+
+
+@pytest.mark.parametrize("text", [
+    "make the text bigger", "make this font a little bigger", "is the left one bigger",
+    "make this photo wider", "make the left column bigger", "is the left window bigger",
+    "make the right button bigger", "make this window bigger and send", "do not make this window bigger",
+    "make the left window bigger than the left one", "left sixty", "sixty percent", "left 10%",
+    "60 50", "1 2", "left screen", "equal", "both", "right", "wider", "make it a little bigger",
+    "make this smaller", "make these equal", "type same size", "what is half and half",
+    "make the sidebar narrower", "make this window taller", "make them equal and close",
+    "is this window wider", "make this window bigger than the photo", "make this tab bigger",
+])
+def test_not_size(text):
+    intent = match(text)
+    assert not intent or intent.kind not in ("resize", "window")
+
+
+@pytest.mark.parametrize("capable,held", [(False, False), (True, False), (True, True)])
+def test_resize_session(monkeypatch, capable, held):
+    async def run():
+        events = []
+        s = session(monkeypatch, events)
+        s.state["frontmost_app"] = "Claude"
+        if capable:
+            s.capabilities.add("window.resize")
+        if held:
+            s.state["held"] = ["cmd"]
+        try:
+            await s.heard("make the left screen bigger")
+            await s.job
+            if not capable:
+                assert len(events) == 1 and events[0].startswith('say "Please update')
+            elif held:
+                assert "resize left grow" not in events
+            else:
+                assert events == ["resize left grow"]
+        finally:
+            await s.close()
+    asyncio.run(run())
+
+
+def test_resize_line_is_strict_and_rechecked_after_a_hold(monkeypatch):
+    from brain_host import as_brain_host
+    from freefall.commands import Rejected, parse_line
+    from freefall.safety.gate import SafetyGate, Verdict
+
+    as_brain_host(monkeypatch, "macos")
+    gate = SafetyGate(None, platform="macos")
+    line = parse_line("resize left 60")
+    assert not gate.needs_risk_check(line)
+    gate.held.add("shift")
+    assert gate.ordered_verdict(line, Verdict("allow")).action == "deny"
+    for invalid in ("resize left 71", "resize front 29", "resize right auto", "resize left grow and send"):
+        assert isinstance(parse_line(invalid), Rejected)
+
+
+@pytest.mark.parametrize("words, size", [
+    ("Make the left a little bigger.", "left grow"),
+    ("Make the right one a bit smaller", "right shrink"),
+    ("I want the left to be a little bigger than the right", "left grow"),
+    ("Sixty forty", "left 60"),
+    ("forty-sixty", "left 40"),
+    ("Left sixty percent", "left 60"),
+])
+def test_short_ways_to_ask_for_a_size(words, size):
+    from freefall.side_by_side import window_size
+
+    assert window_size(words) == size
+
+
+@pytest.mark.parametrize("words", ["make the left", "sixty fifty", "make the left margin bigger", "make the text bigger",
+                                   "make the left bigger than the left", "twenty eighty"])
+def test_other_requests_are_not_window_sizes(words):
+    from freefall.side_by_side import window_size
+
+    assert window_size(words) is None

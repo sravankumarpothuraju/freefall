@@ -1342,8 +1342,12 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
-        if case .press(let keys) = command, ScreenHalf(keys: keys) != nil {
+        switch command {
+        case .resize:
             MainActor.assumeIsolated { backend.readScreens() }
+        case .press(let keys) where ScreenHalf(keys: keys) != nil:
+            MainActor.assumeIsolated { backend.readScreens() }
+        default: break
         }
         let stop = placementStop
         work.async { [weak self] in

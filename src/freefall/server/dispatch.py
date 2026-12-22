@@ -294,6 +294,10 @@ class WireSink(Executor):
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
             await s.publish_tasks()
+        if cmd.verb == "resize" and (
+            s.local or "window.resize" not in s.capabilities or s.mode not in ("drive", "dry-run")
+        ):
+            return ExecResult(cmd, error="Window sizing needs an updated Freefall Mac app in Drive mode.")
         if s.local:
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)

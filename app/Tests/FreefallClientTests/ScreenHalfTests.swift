@@ -8,11 +8,16 @@ import Testing
 @Suite struct ScreenHalfTests {
     final class FakeWindow: PlacedWindow {
         var frame: CGRect?
+        var canResize = true
         var fixed = false
         var minWidth = 0.0
         init(_ f: CGRect) { frame = f }
         func move(_ to: CGPoint) { if !fixed { frame?.origin = to } }
-        func resize(_ to: CGSize) { if !fixed { frame?.size = CGSize(width: max(to.width, minWidth), height: to.height) } }
+        var afterResize: (() -> Void)?
+        func resize(_ to: CGSize) {
+            if !fixed { frame?.size = CGSize(width: max(to.width, minWidth), height: to.height) }
+            afterResize?()
+        }
     }
 
     func executor(_ w: FakeWindow?, front: pid_t = 4242, mode: InputMode = .drive) -> (Executor, RecordingPoster) {
@@ -92,6 +97,73 @@ import Testing
         #expect(press(executor(nil).0, "left").error == "window_not_moved")
         let own = executor(w, front: ProcessInfo.processInfo.processIdentifier).0
         #expect(press(own, "left").error == "window_not_moved")
+    }
+
+    @Test func pairSharesOneDividerAndRespectsMinimumWidths() {
+        let l = FakeWindow(CGRect(x: 0, y: 30, width: 956, height: 1050))
+        let r = FakeWindow(CGRect(x: 964, y: 30, width: 956, height: 1050))
+        let (e, poster) = executor(l)
+        e.adjacentWindows = { _, _ in [r] }
+        #expect(e.execute(.resize(side: "left", size: "60"), mapping: nil).ok)
+        #expect(l.frame?.width == 1152 && r.frame?.minX == 1152)
+        for _ in 0..<2 {
+            #expect(e.execute(.resize(side: "front", size: "auto"), mapping: nil).ok)
+        }
+        #expect(l.frame?.width == 1344 && r.frame?.width == 576)
+        l.minWidth = 1100
+        #expect(e.execute(.resize(side: "right", size: "50"), mapping: nil).ok)
+        #expect(l.frame?.width == 1100 && r.frame?.minX == 1100 && r.frame?.maxX == 1920)
+        #expect(poster.log.isEmpty)
+    }
+
+    @Test func singleKeepsTheOutsideEdgeOfItsScreen() {
+        let w = FakeWindow(CGRect(x: 2420, y: 0, width: 500, height: 800))
+        let (e, _) = executor(w)
+        e.adjacentWindows = { _, _ in [] }
+        #expect(e.execute(.resize(side: "front", size: "grow"), mapping: nil).ok)
+        #expect(w.frame?.width == 600 && w.frame?.maxX == 2920)
+        #expect(e.execute(.resize(side: "front", size: "auto"), mapping: nil).ok)
+        #expect(w.frame == e.visibleAreas[1])
+        #expect(!Executor.tiled(e.visibleAreas[0], e.visibleAreas[1], e.visibleAreas[0]))
+    }
+
+    @Test func resizingNeedsUnrestrictedDriveWithNoHeldKeys() {
+        let w = FakeWindow(CGRect(x: 0, y: 30, width: 960, height: 1050))
+        let cmd = FreefallCore.Command.resize(side: "front", size: "grow")
+        for mode in [InputMode.background, .guide, .dryRun] {
+            let (e, _) = executor(w, mode: mode)
+            #expect(e.execute(cmd, mapping: nil).ok == (mode == .dryRun))
+        }
+        let (e, _) = executor(w)
+        e.frontmostPID = { [own = e.ownPID] in own }
+        #expect(!e.execute(cmd, mapping: nil).ok)
+        e.frontmostPID = { 4242 }
+        e.adjacentWindows = { _, _ in [] }
+        #expect(e.execute(.hold(key: "shift"), mapping: nil).ok)
+        #expect(!e.execute(cmd, mapping: nil).ok)
+        #expect(w.frame?.width == 960)
+    }
+
+    @Test func refusesFullScreenAmbiguousPairsAndStopsBetweenWrites() {
+        let l = FakeWindow(CGRect(x: 0, y: 30, width: 960, height: 1050))
+        let r = FakeWindow(CGRect(x: 960, y: 30, width: 960, height: 1050))
+        let (e, _) = executor(l)
+        let cmd = FreefallCore.Command.resize(side: "left", size: "grow")
+        #expect(Executor.tiled(l.frame!, r.frame!, e.visibleAreas[0]))
+        let overlap = CGRect(x: 800, y: 30, width: 1120, height: 1050)
+        #expect(!Executor.tiled(l.frame!, overlap, e.visibleAreas[0]))
+        #expect(Executor.tiled(l.frame!, overlap, e.visibleAreas[0], paired: true))
+        e.adjacentWindows = { _, _ in [r, r] }
+        #expect(!e.execute(cmd, mapping: nil).ok)
+        e.adjacentWindows = { _, _ in [r] }
+        r.canResize = false
+        #expect(!e.execute(cmd, mapping: nil).ok)
+        #expect(r.frame?.width == 960)
+        r.canResize = true
+        let stop = DispatchSemaphore(value: 0)
+        r.afterResize = { stop.signal() }
+        #expect(!e.execute(cmd, mapping: nil, placementStop: stop).ok)
+        #expect(l.frame?.width == 960 && r.frame?.minX == 960)
     }
 
     @Test func otherKeysAndModesAreUnchanged() {

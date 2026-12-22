@@ -68,7 +68,9 @@ fn same_events_media_header_and_modes() {
         .collect();
     assert_eq!(s["x-modes"], json!(modes));
     assert_eq!(s["x-endpoint"]["default_url"], json!(DEFAULT_BRAIN_URL));
-    for cap in CAPABILITIES {
+    // The Mac app alone handles window.resize. Rust clients must not advertise it.
+    assert!(!CAPABILITIES.contains(&"window.resize"));
+    for cap in CAPABILITIES.into_iter().chain(["window.resize"]) {
         assert!(s["x-capabilities"].as_array().unwrap().contains(&json!(cap)));
     }
 }

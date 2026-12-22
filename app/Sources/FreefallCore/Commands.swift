@@ -50,6 +50,7 @@ public enum Command: Equatable, Sendable {
     /// Open (or bring forward) an app, or open a folder, by name. No OS events,
     /// but it acts: refused in Guide.
     case open(target: String)
+    case resize(side: String, size: String)
     /// Copy that part of the screenshot to the clipboard as a picture. The
     /// brain cuts it from the frame and sends it with the command; the client
     /// only writes the clipboard. No OS events, but it acts: refused in Guide.
@@ -112,6 +113,7 @@ public enum Command: Equatable, Sendable {
         case .typeElement: return "type"
         case .focusElement: return "focus"
         case .open: return "open"
+        case .resize: return "resize"
         case .copyRegion: return "copy"
         case .pointAt, .pointElement: return "point"
         case .draw(let d): return d.shape.rawValue
@@ -120,7 +122,7 @@ public enum Command: Equatable, Sendable {
     }
 
     /// Commands that change the outside world.
-    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open", "copy"].contains(verb) }
+    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open", "copy", "resize"].contains(verb) }
 
     /// The screenshot point a pointer command acts on (first point for drag).
     public var point: (x: Int, y: Int)? {
@@ -152,7 +154,7 @@ public enum CommandParser {
     static let inkVerbs: Set<String> = DrawParser.verbs
     static let verbs: Set<String> = Set([
         "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink", "copy",
+        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink", "copy", "resize",
     ]).union(inkVerbs)
     public static let maxElementID = 100_000
     public static let maxOpenChars = 200
@@ -343,6 +345,11 @@ public enum CommandParser {
             guard let v = nums(tokens, 4) else { return bad("inspect needs X Y W H") }
             if v[2] <= 0 || v[3] <= 0 { return bad("inspect needs positive W H") }
             return ok(.inspect(x: v[0], y: v[1], w: v[2], h: v[3]))
+        case "resize":
+            guard tokens.count == 2, ["front", "left", "right"].contains(tokens[0]),
+                  ["grow", "shrink"].contains(tokens[1]) || rest == "front auto"
+                    || (30...70).contains(Int(tokens[1]) ?? 0) else { return bad("invalid window size") }
+            return ok(.resize(side: tokens[0], size: tokens[1]))
         case "copy":
             guard let v = nums(tokens, 4) else { return bad("copy needs X Y W H") }
             if v[2] < 8 || v[3] < 8 { return bad("copy needs W and H of at least 8") }

@@ -337,6 +337,13 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
         if case .open(let name) = cmd { return open(name) }
+        if case .resize(let side, let size) = cmd {
+            guard held.isEmpty, mode == .dryRun || (mode == .drive && targetApp == nil && pendingWindowPath == nil) else {
+                return ExecOutcome(ok: false, error: Self.windowNotMoved, via: "none")
+            }
+            if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now()) }
+            return resizeWindow(side, size, stop: placementStop ?? DispatchSemaphore(value: 0))
+        }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -1024,6 +1031,7 @@ public final class Executor {
         // Not where asked, on its own edge: it is full screen or fixed.
         guard let now = window.frame, abs((side == .left ? now.minX - want.minX : now.maxX - want.maxX)) <= 20,
               abs(now.width - want.width) <= 20 || now.width > want.width else { return fail(Self.windowNotMoved) }
+        if let node = window as? AXNode { placed[side] = node }
         return ExecOutcome(ok: true, via: "ax-window", postedAt: t,
                            observed: now.width > want.width ? ["window_width": "wider_than_half"] : [:], planned: planned)
     }
@@ -1043,6 +1051,10 @@ public final class Executor {
     /// The screens without menu bar and Dock, in Quartz global points. Kept
     /// here because only the main thread may read NSScreen.
     var visibleAreas: [CGRect] = []
+    var placed: [ScreenHalf: AXNode] = [:]
+    lazy var adjacentWindows: (PlacedWindow, CGRect) -> [PlacedWindow]? = { [unowned self] window, area in
+        self.neighbors(window, area)
+    }
 
     @MainActor func readScreens() {
         guard let main = NSScreen.screens.first else { return }
