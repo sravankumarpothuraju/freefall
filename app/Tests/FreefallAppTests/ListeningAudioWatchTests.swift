@@ -364,6 +364,20 @@ private func endOf(_ spans: [(Double, TimeInterval)]) -> TimeInterval? {
     return nil
 }
 
+@Test func aQuickYesCountsAndIsNotKeptWaiting() {
+    func ended(answer: Bool) -> TimeInterval? {
+        var p = TalkPause()
+        p.answer = answer
+        for i in 0..<120 {
+            let now = Double(i) * 0.05
+            if p.ends(level: (20..<24).contains(i) ? 0.6 : 0, now: now) { return p.hasSpeech ? now : nil }
+        }
+        return nil
+    }
+    #expect(ended(answer: true).map { $0 < 1.8 } == true)
+    #expect(ended(answer: false) == nil, "a request that short is still a knock")
+}
+
 @Test func aPauseAfterSpeechEndsTheRequest() throws {
     // A breath between words does not; a real pause does.
     let end = try #require(endOf([(0, 0.5), (0.5, 1), (0, 1), (0.5, 1), (0, 5)]))

@@ -132,6 +132,7 @@ extension AppState {
         }
         if let id = answerID, pill?.id != id || pill?.recording != nil { return }
         let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        utterance.pause.answer = answerID != nil
         let end = utterance.append(data, level: AudioLevel.level(samples), seq: seq, time: time, working: current != nil)
         guard utterance.pause.hasSpeech else {
             if end { utterance.pause = TalkPause() }

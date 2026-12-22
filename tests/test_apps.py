@@ -42,6 +42,21 @@ def test_exact_before_alias_and_spelling_margin():
     assert apps.resolve("Saforo", ("Safari",)) is None
 
 
+def test_vowels_misheard_in_a_longer_name():
+    names = ("RustDesk", "Notes", "Calculator", "Google Chrome")
+    for heard in ("Restedisk", "rested disk", "Roosted Esk"):
+        assert apps.resolve(heard, names) == "RustDesk"
+        assert apps.resolve(heard, names, spelling=False) is None
+        assert apps.resolve(heard, names, spoken=False) is None
+        assert apps.resolve(heard, (*names, "Rested Isk")) != "RustDesk"  # two alike: neither
+    assert apps.resolve("Netas", names) is None  # too short to tell
+
+
+def test_grow_is_chrome_only_where_an_app_is_named():
+    assert match("Open nodes and grow.").keys == ("Notes", "Google Chrome")
+    assert apps.hint("help my business grow", NAMES) is None
+
+
 def test_hint_is_only_one_confident_name():
     # Ordinary words: an app name only right after "open".
     for request in ("change the last word to blue", "add a note about lunch"):

@@ -53,6 +53,7 @@
 > | "Ask Claude ..." opens a new chat in the Claude app with the question filled in | It opened in Chrome even with the Claude app open | [#33](https://github.com/sravankumarpothuraju/freefall/pull/33) |
 > | Spoken app names are matched against the installed apps in one place; "close Notes" finishes once Notes has quit; "open Notes and Chrome" needs no model | Each misheard name needed its own patch, and Notes was reopened after it had closed | [#34](https://github.com/sravankumarpothuraju/freefall/pull/34) |
 > | One click keeps the microphone open for the next requests, and a spoken "yes" can approve an ordinary step | Every request and every approval needed the mouse | [#35](https://github.com/sravankumarpothuraju/freefall/pull/35) |
+> | Volume keys act at once, a quick "yes" is enough, and "Restedisk" is understood as RustDesk | In a live voice test each volume press took about 2 s and was cancelled by a mouse movement | [#36](https://github.com/sravankumarpothuraju/freefall/pull/36) |
 >
 > Everything else in this README describes the original project.
 
