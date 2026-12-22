@@ -1366,7 +1366,9 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
-        micGraceUntil = -.infinity  // Freefall is acting: any deliberate move takes over
+        // Freefall is acting: any deliberate move takes over. Writing a
+        // reply is not acting.
+        if !Self.onlyReplies(cmd.line) { micGraceUntil = -.infinity }
         // The 0.5 s report skips while a command runs, so the next turn was
         // still told the app from before an `open`. The result starts that
         // turn: what is in front now goes out ahead of it.
@@ -1388,17 +1390,20 @@ public final class ClientSession {
     // MARK: - Stop paths
 
     /// After the mic button sends a request, the hand that clicked it leaves
-    /// the button. That move is not a takeover while nothing has run yet, or
-    /// while only an app is being opened, which does not use the pointer.
+    /// the button, and may move again while the model thinks. That is not a
+    /// takeover while nothing has run yet, or while only an app is being
+    /// opened or a reply written, which do not use the pointer.
     /// Clicks, keys, scrolling and Escape still stop at once.
-    static let micGrace = 2.0
+    static let micGrace = 15.0
     private var micGraceUntil = -Double.infinity
+
+    static func onlyReplies(_ line: String) -> Bool { line.hasPrefix("say ") || line.hasPrefix("answer ") }
 
     public func sentFromMicButton() { micGraceUntil = clock.now() + Self.micGrace }
 
     func userInput(_ d: InputArbiter.Decision, from input: ObservedInput) {
         if d == .interrupt, input.kind == .mouseMove, input.time < micGraceUntil,
-           executor.held.isEmpty, ([inFlight].compactMap { $0 } + queue).allSatisfy({ $0.line.hasPrefix("open ") }) { return }
+           executor.held.isEmpty, ([inFlight].compactMap { $0 } + queue).allSatisfy({ $0.line.hasPrefix("open ") || Self.onlyReplies($0.line) }) { return }
         // Which kind of input stopped it, never which key or where.
         if acceptsTakeover { Self.inputLog.notice("stopped by user input: \(String(describing: input.kind), privacy: .public)") }
         userInput(d)

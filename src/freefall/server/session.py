@@ -37,6 +37,7 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
+from ..side_by_side import heard_as_claude
 from ..sums import answer
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
@@ -1437,7 +1438,10 @@ class Session:
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 if spoken and intent.kind == "open" and failed:
                     error = failed[0].extra.get("error")
-                    if name := misheard_app(intent.text, open_suggestions(error)):
+                    name = misheard_app(intent.text, open_suggestions(error))
+                    if not name and str(error).startswith("open_not_found"):
+                        name = heard_as_claude(intent.text)  # "Open clawed."
+                    if name:
                         # Speech-to-text wrote "nodes" for Notes. Same gate and
                         # checks again; a second miss is reported as before.
                         self.tasks.note(f"heard {intent.text!r}, opening {name}", t.id)
