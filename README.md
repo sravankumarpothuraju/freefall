@@ -58,6 +58,7 @@
 > | Plans on a ChatGPT plan (no per-call cost) while the fast safety checker keeps its own key | Switching planners left the checker without a key | [#38](https://github.com/sravankumarpothuraju/freefall/pull/38) |
 > | Say "Hey Freefall" instead of clicking the mic (opt-in, checked only on this Mac) | Every session needed a click first | [#39](https://github.com/sravankumarpothuraju/freefall/pull/39) |
 > | Window control by voice: halves, maximize, "chat on the left and code on the right", "clean up my screen" | Moving one window took 12 s; two windows of one app could not be arranged | [#40](https://github.com/sravankumarpothuraju/freefall/pull/40) |
+> | Window sizes by voice ("make the left a little bigger", "60/40"), and finished steps are not repeated | Dragging a window edge failed, and a finished move ran again until told to stop | [#41](https://github.com/sravankumarpothuraju/freefall/pull/41) |
 >
 > Everything else in this README describes the original project.
 

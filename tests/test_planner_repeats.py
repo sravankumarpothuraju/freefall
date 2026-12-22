@@ -4,32 +4,35 @@ import asyncio
 
 import pytest
 
+from freefall.act.executor import ExecResult
+from freefall.brain.loop import NOT_SENT
 from freefall.config import Config
 from freefall.providers.fake import FakeProvider
-from freefall.server.session import Session
+from freefall.server.dispatch import RECOVERY_HINTS
+from freefall.server.session import Session, failure_message
 from freefall.types import Frame
+from brain_host import as_brain_host
 from test_brain import _clicks, _live, _screen_moves_after_each_action
 
 
 @pytest.mark.parametrize("limit", [3, 6])
-def test_a_failed_done_check_does_not_reset_repeated_clicks(limit):
+def test_no_change_refuses_done_without_clicking_again(limit):
     brain, provider, backend, _ = _live('click 746 519\ndone "opened"\n', max_turns=limit)
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3
-    assert _clicks(backend) == 2 and len(provider.calls) == 3
-    assert "click 746 519" in result.error
-    feedback = provider.calls[2]["messages"][1].content
+    assert result.status == "unverified" and result.turns == 2
+    assert _clicks(backend) == 1 and len(provider.calls) == 2
+    feedback = provider.calls[1]["messages"][1].content
     # The click changed nothing, so done was refused before the verifier (public #624).
-    assert "changed nothing on screen" in feedback and "exactly the same actions" in feedback
+    assert "changed nothing on screen" in feedback
 
 
 def test_a_failed_verifier_check_does_not_reset_repeated_actions():
     """Typing is outside the no-change check: the verifier refuses the done."""
     brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=6)
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3 and len(provider.calls) == 3
-    feedback = provider.calls[2]["messages"][1].content
-    assert "Verifier thinks" in feedback and "exactly the same actions" in feedback
+    assert result.status == "unverified" and result.turns == 2 and len(provider.calls) == 2
+    assert [e.text for e in backend.posted if e.kind == "unicode"] == ["video"]
+    assert "Verifier thinks" in provider.calls[1]["messages"][1].content
 
 
 def test_shorter_third_attempt_reports_only_the_skipped_prefix():
@@ -40,11 +43,11 @@ def test_shorter_third_attempt_reports_only_the_skipped_prefix():
     assert "third attempt" in result.error and "click 1 1" in result.error and "click 20 20" not in result.error
 
 
-def test_retries_with_a_changed_screen_can_make_progress():
+def test_screen_changes_do_not_authorize_replaying_a_finished_step():
     brain, _, backend, _ = _live('click 746 519\ndone "finished"\n', max_turns=4)
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("finish the setup wizard"))
-    assert result.status == "unverified" and _clicks(backend) == 4
+    assert result.status == "unverified" and _clicks(backend) == 1
 
 
 def test_a_failed_done_check_does_not_settle_twice():
@@ -56,7 +59,7 @@ def test_a_failed_done_check_does_not_settle_twice():
 
     brain._settle = settle
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "unverified" and len(calls) == 2
+    assert result.status == "unverified" and len(calls) == 1
 
 
 @pytest.mark.parametrize("verb", ["type", "write"])
@@ -68,10 +71,10 @@ def test_stuck_error_omits_typed_text(verb):
     assert "type [redacted]" in result.error and "sample message" not in result.error
 
 
-def test_different_text_after_two_attempts_is_still_a_new_action():
-    brain, _, backend, _ = _live(['type "one"\n', 'type "one"\n', 'type "two"\n'], max_turns=3)
+def test_skipping_duplicate_typing_still_allows_different_text():
+    brain, _, backend, _ = _live(['type "one"\n', 'type "one"\ntype "two"\n'], max_turns=2)
     asyncio.run(brain.run("fill the box"))
-    assert [e.text for e in backend.posted if e.kind == "unicode"] == ["one", "one", "two"]
+    assert [e.text for e in backend.posted if e.kind == "unicode"] == ["one", "two"]
 
 
 @pytest.mark.parametrize("rest", ["", 'click 30 10\ndone "selected"\n'])
@@ -106,3 +109,104 @@ def test_app_skips_just_the_repeated_line_and_finishes_the_check(rest):
             await s.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["press control+fn+left", 'say "The meeting is at noon."', "press cmd+return"])
+def test_rejected_done_gets_one_replan_without_replaying_the_effect(line, monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    brain, provider, _, _ = _live(f'{line}\ndone "finished"\n', platform="macos")
+    sent = []
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(cmd)
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("move this window to the left of the screen"))
+    assert len(provider.calls) == 2 and sent.count(line) == 1
+    assert result.status == "unverified" and failure_message(result) == "Done, but I could not confirm it"
+    if line.startswith("say"):
+        assert brain.said == ["The meeting is at noon."]
+
+
+def test_failed_drag_stops_after_two_attempts_even_if_the_screen_changes():
+    brain, _, _, _ = _live("drag 640 400 720 400\n", max_turns=10)
+    brain.stops_on_refused_line = False  # app sessions can recover from a refused action
+    sent = []
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(cmd, error="window refused the drag")
+
+    brain.executor.execute = execute
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("make the left window bigger"))
+    assert sent == ["drag 640 400 720 400"] * 2
+    assert result.status == "error" and "drag failed" in failure_message(result)
+
+
+def test_a_different_action_after_rejection_still_needs_verification():
+    brain, provider, backend, _ = _live(['type "one"\ndone "saved"\n', 'type "two"\ndone "saved"\n'])
+    result = asyncio.run(brain.run("fill out the form"))
+    assert [e.text for e in backend.posted if e.kind == "unicode"] == ["one", "two"]
+    assert result.status == "unverified" and result.verified_p == 0.1 and len(provider.calls) == 2
+
+
+@pytest.mark.parametrize("line", ['type "message"', "press return"])
+def test_no_retry_when_input_may_have_landed(line):
+    brain, _, _, _ = _live(line + "\n")
+    brain.stops_on_refused_line = False
+    sent = []
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(cmd, error="missing acknowledgement")
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("send the message"))
+    assert result.status == "stuck" and sent == [line]
+
+
+def test_a_second_search_in_one_task_types_and_submits_again():
+    turns = ['type "cats"\npress return\n', 'click 30 10\ntype "cats"\npress return\n']
+    brain, _, _, _ = _live(turns, max_turns=2)
+    sent = []
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(cmd)
+
+    brain.executor.execute = execute
+    asyncio.run(brain.run("search both sites for cats"))
+    assert sent == ['type "cats"', "press return", "click 30 10", 'type "cats"', "press return"]
+
+
+def test_two_returns_written_in_one_turn_both_run():
+    brain, _, _, _ = _live("press return\npress return\n", max_turns=1)
+    sent = []
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(cmd)
+
+    brain.executor.execute = execute
+    asyncio.run(brain.run("add two blank lines"))
+    assert sent == ["press return"] * 2
+
+
+def test_typing_refused_before_it_was_sent_can_be_tried_again():
+    brain, _, _, _ = _live(['type "hello"\n', 'open "Notes"\ntype "hello"\n'], max_turns=2)
+    brain.stops_on_refused_line = False
+    sent = []
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(cmd, error="keys_wrong_app" if len(sent) == 1 else None)
+
+    brain.executor.execute = execute
+    asyncio.run(brain.run("write hello in Notes"))
+    assert sent == ['type "hello"', 'open "Notes"', 'type "hello"']
+
+
+def test_every_refusal_the_dispatcher_recovers_from_counts_as_not_sent():
+    assert NOT_SENT == {"stale_target", *RECOVERY_HINTS}

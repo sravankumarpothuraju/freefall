@@ -53,6 +53,7 @@ from ..safety.gate import (
     SafetyGate,
     Verdict,
     leaves_field_at,
+    presses_return,
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -103,6 +104,13 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
+UNCONFIRMED = "Done, but I could not confirm it"
+# The client refused these before posting any input, so nothing can have landed.
+# The dispatcher already bounds how often a planner may recover from them.
+NOT_SENT = frozenset({
+    "stale_target", "no_target_app", "open_not_found", "off_target_app", "self_target", "keys_wrong_app",
+    "element_disabled", "off_target_element", "background_focus",
+})
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -530,6 +538,11 @@ class Brain:
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
         self._turn_actions: list[str] = []
+        self._ran_lines: set[str] = set()
+        self._once: set[str] = set()
+        self._done_retry: set[str] | None = None
+        self._failed_lines: dict[str, int] = {}
+        self._failure_limit = None
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
@@ -1360,7 +1373,11 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        if cmd.verb in MUTATING and self._repeats(cmd):
+        # Lines stream before we see done. Suppress the replay here, before
+        # speech, input or another approval, even if the screen has changed.
+        # Scrolling further is how a planner finishes looking, not a replay.
+        replay = self._done_retry is not None and cmd.verb != "scroll" and cmd.as_written in self._done_retry
+        if replay or (cmd.verb in MUTATING and self._repeats(cmd)):
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
@@ -1369,8 +1386,11 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
-            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            if replay:
+                self._replayed = True
+            else:
+                self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
+            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
@@ -1571,6 +1591,24 @@ class Brain:
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
                 self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
+        if cmd.verb in MUTATING or cmd.verb == "say":
+            # A failed acknowledgement can still mean the input landed.
+            once = cmd.verb in ("type", "el_type") or presses_return(cmd)
+            if res.error and res.error.split(":")[0].strip() in NOT_SENT:
+                pass  # recovered, or stopped, by the dispatcher
+            elif res.error:
+                failures = self._failed_lines.get(cmd.as_written, 0) + 1
+                self._failed_lines[cmd.as_written] = failures
+                if once and not self.cfg.dry_run:
+                    self._once.add(cmd.as_written)
+                if failures >= 2:
+                    self._failure_limit = f"{cmd.verb} failed: {res.error}"
+                    self._refused_turn = True
+            else:
+                if (once or verdict.action == "confirm") and not self.cfg.dry_run:
+                    self._once.add(cmd.as_written)
+                self._ran_lines.add(cmd.as_written)
+                self._new_effect = True
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -2076,11 +2114,16 @@ class Brain:
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
     def _repeats(self, cmd: Command) -> bool:
-        """Record an action line; True when it should not run: the last two
-        turns ran these same actions and this turn is starting a third copy."""
+        """Skip a second copy of typing, Return or an approved step when this
+        turn only replays the last one, or a third copy of any stalled step.
+        After a different action the same line is a new step: a second search
+        in one task also ends with Return."""
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
-        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        replaying = all(line in self._prev_actions for line in self._turn_actions)
+        return (replaying and cmd.as_written in self._once) or (
+            self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        )
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
@@ -2112,7 +2155,8 @@ class Brain:
         self._prev_actions = list(acts)
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
-            result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
+            reason = "skipped a third attempt at the same actions" if not self._once.intersection(acts) else "already ran"
+            result.error = (reason + ": " + "; ".join(self._repeat_blocked))[:300]
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
@@ -2501,6 +2545,7 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
+            self._replayed = self._new_effect = False
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
@@ -2582,6 +2627,9 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._failure_limit:
+                result.status, result.error = "error", self._failure_limit
+                break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2611,6 +2659,10 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
+                if self._replayed and not self._new_effect:
+                    result.status = "unverified"
+                    result.summary = result.error = UNCONFIRMED
+                    break
                 if self._quit_only:
                     # The client saw the process exit. A screenshot shows the next app.
                     result.status, result.summary = "done", summary
@@ -2628,11 +2680,13 @@ class Brain:
                     )
                     if self._after_repeat(changes0, result):
                         break
-                    if turn < self.cfg.max_turns:
+                    if self._done_retry is None and turn < self.cfg.max_turns:
+                        self._done_retry = self._ran_lines.copy()
+                        self.feedback.append("Do not repeat actions that already ran.")
                         self._done_summary = None
                         continue
                     result.status, result.summary = "unverified", summary
-                    result.error = "model said done but its last action changed nothing on screen (no turns left)"
+                    result.error = "model said done but its last action changed nothing on screen (no turns left to verify)"
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
@@ -2651,14 +2705,16 @@ class Brain:
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    if not self.cfg.dry_run and self._done_retry is None and turn < self.cfg.max_turns:
+                        self._done_retry = self._ran_lines.copy()
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
-                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
+                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen. "
+                            "Do not repeat actions that already ran."
                         )
                         self._done_summary = None
                         continue
-                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left to verify"
                     result.status = "unverified"
                     result.summary = summary
                     result.error = (

@@ -65,6 +65,7 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "resize",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -85,7 +86,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy", "resize"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Mouse drawing in one turn, enforced by the brain where lines run (not only
 # said in the prompt): at most this many strokes (a `drag` line, or a `hold
@@ -492,6 +493,11 @@ def parse_line(
         if v[2] <= 0 or v[3] <= 0:
             return bad("inspect needs positive W H")
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
+
+    if verb == "resize":
+        if not re.fullmatch(r"front auto|(?:left|right|front) (?:grow|shrink|[3-6][0-9]|70)", rest):
+            return bad("resize needs a side and grow, shrink or 30..70")
+        return Command(verb, {"size": rest}, raw, index)
 
     if verb == "copy":
         v = _nums(tokens, 4)
