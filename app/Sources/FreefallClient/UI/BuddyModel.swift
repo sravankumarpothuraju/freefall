@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import FreefallCore
+import os
 import QuartzCore
 import SwiftUI
 
@@ -163,6 +164,7 @@ public final class BuddyModel: ObservableObject {
         if s != .waiting, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.
+            Self.confirmLog.notice("approval withdrawn: the app went to \(String(describing: s), privacy: .public)")
             confirm = nil
             cancelPreview()  // the previewed line will not run
             onConfirm?(c.id, false)
@@ -186,6 +188,7 @@ public final class BuddyModel: ObservableObject {
     /// input already on its way (a Return from the agent's typed line, a
     /// click near where the pill appears) cannot press it.
     public static let approveSettle = 0.5
+    private static let confirmLog = Logger(subsystem: "ai.freefall.app", category: "approval")
     var clock: () -> Double = { BuddyModel.now }
     /// Why the input being handled now cannot be the user's (it was posted
     /// by Freefall, or the executor is acting), or nil.
@@ -245,6 +248,7 @@ public final class BuddyModel: ObservableObject {
         confirm = c
         guard !replyMuted() else { return }
         if h.verdict == "yes" || h.verdict == "no" { answerConfirm(h.verdict == "yes", source: .voice) }
+        else { say("Didn't catch that. Say yes or no.") }
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
@@ -259,6 +263,8 @@ public final class BuddyModel: ObservableObject {
             }
             onLog?("confirmation \(c.id) approved (\(source.rawValue))")
         }
+        // How it was answered and after how long, never what was asked or said.
+        Self.confirmLog.notice("approval \(approved ? "yes" : "no", privacy: .public) by \(source.rawValue, privacy: .public) after \(self.clock() - c.start, format: .fixed(precision: 1), privacy: .public) s, voice \(c.voice, privacy: .public)")
         confirm = nil
         if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
         onConfirm?(c.id, approved)

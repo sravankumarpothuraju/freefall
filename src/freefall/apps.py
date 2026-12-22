@@ -14,13 +14,13 @@ _ALIASES = {
         "Notes": ("nodes", "note"),
         "RustDesk": ("rush desk", "rust disk", "rusted disk", "rusty desk"),
         "Claude": ("claud", "clawed", "clawd", "clod", "claude code", "claude app"),
-        "Google Chrome": ("chrome", "crome"),
+        "Google Chrome": ("chrome", "crome", "grow"),
         "Microsoft Word": ("word",),
     }.items()
     for alias in aliases
 }
 # Ordinary words too: an app name only where one is expected ("open word").
-_WORDS = {"note", "word"}
+_WORDS = {"note", "word", "grow"}
 # OpenTarget checks these folders before looking for an app.
 FOLDERS = {"home", "desktop", "documents", "downloads", "pictures", "music", "movies", "public", "applications"}
 
@@ -73,6 +73,12 @@ def _distance(a, b):
     return row[-1]
 
 
+def _consonants(key):
+    """Speech-to-text guesses at vowels first: "Restedisk" for RustDesk."""
+    sound = key[:1] + "".join(c for c in key[1:] if c not in "aeiouy")
+    return re.sub(r"(.)\1+", r"\1", sound)
+
+
 def _index(names):
     """A collision blocks both the alias and the spelling fallback."""
     index = {}
@@ -108,7 +114,9 @@ def resolve(heard, names, *, spelling=True, spoken=True) -> str | None:
             ranked.append((_distance(key, candidate), name))
     ranked.sort()
     if not ranked or ranked[0][0] > limit:
-        return None
+        sound = _consonants(key)
+        alike = [n for n in names if _consonants(_plain(n)) == sound] if len(sound) >= 5 else []
+        return alike[0] if len(alike) == 1 else None
     distance, name = ranked[0]
     if len(ranked) > 1 and ranked[1][0] < distance + 2:
         return None
