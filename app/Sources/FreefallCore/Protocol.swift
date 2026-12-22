@@ -26,6 +26,8 @@ public enum EventType {
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
     // brain -> client
+    public static let confirmHeard = "confirm.heard"
+    public static let audioHeard = "audio.heard"
     public static let shortPause = "audio.short_pause"
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -493,6 +495,7 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// The brain's speech-to-text spec. Absent from older brains.
     public var stt: String? = nil
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
+    public var hands_free: Bool?
     public var voice_local: Bool?
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
@@ -592,10 +595,33 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
     public var withdrawn: Bool?
 }
 
+public struct AudioHeard: Codable, Equatable, Sendable {
+    public var text: String
+    public var close: Bool
+}
+
+public struct ConfirmHeard: Codable, Equatable, Sendable {
+    public var confirm_id: String
+    public var recording: String?
+    public var verdict: String
+}
+
+public struct AudioEnd: Codable, Equatable, Sendable {
+    public var pointer: ClientState.Point?
+    public var hands_free: Bool?
+    public var busy: Bool?
+    public var discard: Bool?
+    public var confirm_id: String?
+    public var recording: String?
+
+    public init() {}
+}
+
 public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var cmd_id: String?
     public var summary: String
+    public var voice: Bool?
     public var countdown_s: Double
     public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
         self.confirm_id = confirmID

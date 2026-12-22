@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FreefallClient
 import FreefallCore
@@ -448,4 +449,132 @@ private func endOf(_ spans: [(Double, TimeInterval)]) -> TimeInterval? {
         if i < 30 { #expect(state.listening) }
     }
     #expect(!state.listening && mic.stops == 1)
+}
+
+@Test func handsFreeKeepsTheQuarterSecondBeforeSpeech() {
+    var u = MicUtterance()
+    for i in 1...12 {
+        let ended = u.append(Data(repeating: UInt8(i), count: 1920), level: 0, seq: UInt32(i),
+                             time: Double(i) * 0.04, working: false)
+        #expect(!ended)
+    }
+    #expect(u.pcm.count == 12000)
+    let before = u.pcm
+    _ = u.append(Data([1, 2]), level: 0.8, seq: 13, time: 0.52, working: true)
+    #expect(u.pcm == before + Data([1, 2]))
+    #expect(u.busy)
+}
+
+@MainActor @Test func handsFreeReleaseAndSingleRecording() async {
+    for reason in ["click", "stop", "escape", "disconnect", "mode", "sleep", "lock", "switch", "loss", "idle", "off", "old"] {
+        let mic = FakeMic()
+        let s = watchState(mic)
+        let client = s.session!
+        s.wire(client)
+        var time = 0.0
+        s.audioClock = { time }
+        s.micSound = { _ in }
+        s.micAllowed = { true }
+        s.supportsHandsFree = reason != "old"
+        s.keepListening = reason != "off"
+        #expect(mic.starts == 0)
+        s.startListening(sendOnPause: true)
+        #expect(mic.starts == 1)
+        if reason == "off" || reason == "old" {
+            #expect(!s.handsFree)
+            s.stopListening()
+            #expect(s.overlay.model.state == .thinking)
+        } else {
+            s.releaseTalkKey()
+            #expect(s.handsFree && mic.stops == 0)
+            switch reason {
+            case "click": s.stopListening()
+            case "stop": s.stop()
+            case "escape": client.events.escape()
+            case "disconnect": s.session = nil
+            case "mode": s.mode = .guide
+            case "loss": time = AppState.micStopAfter + 1; s.checkMicrophoneAudio()
+            case "idle":
+                time = 29.9
+                mic.emit()
+                s.checkMicrophoneAudio()
+                #expect(mic.stops == 0)
+                time = 30
+                s.checkMicrophoneAudio()
+            default:
+                let center = NotificationCenter()
+                s.observeMic(center: center, distributed: center)
+                let name: Notification.Name = reason == "sleep" ? NSWorkspace.willSleepNotification :
+                    reason == "switch" ? NSWorkspace.sessionDidResignActiveNotification : .init("com.apple.screenIsLocked")
+                center.post(name: name, object: nil)
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+            }
+        }
+        #expect(!s.listening && mic.stops == 1)
+    }
+}
+
+@MainActor @Test func spokenApprovalReleasesOnlyItsOwnMic() {
+    for reason in ["click", "no", "withdraw", "timeout", "escape", "disconnect", "stop", "permission", "off", "shared", "clickOnly"] {
+        let mic = FakeMic()
+        let s = watchState(mic)
+        let client = s.session!
+        s.wire(client)
+        s.micSound = { _ in }
+        s.supportsHandsFree = true
+        s.micAllowed = { reason != "permission" }
+        s.sayYes = reason != "off"
+        if reason == "shared" { s.startListening(sendOnPause: true) }
+        let m = s.overlay.model
+        m.requestConfirm(id: "pill", summary: "Open Notes", countdown: 5, voice: reason != "clickOnly")
+        let start = m.confirm!.start
+        m.advance(pointer: .zero, now: start + 0.4)
+        #expect(mic.starts == (reason == "shared" ? 1 : 0))
+        m.advance(pointer: .zero, now: start + 0.6)
+        if ["permission", "off", "clickOnly"].contains(reason) {
+            #expect(mic.starts == 0)
+            continue
+        }
+        #expect(mic.starts == 1 && m.state == .waiting)
+        switch reason {
+        case "withdraw": m.set(state: .working)
+        case "timeout": m.advance(pointer: .zero, now: start + 6)
+        case "escape": client.events.escape()
+        case "disconnect": s.session = nil
+        case "stop": s.stop()
+        case "click": m.answerConfirm(false, source: .click)
+        default: m.answerConfirm(false)
+        }
+        if reason == "shared" {
+            #expect(mic.stops == 0 && s.listening)
+            s.stopListening()
+        }
+        #expect(m.confirm == nil && mic.stops == 1)
+    }
+}
+
+/// Speech, then the pause that sends it, through the hands-free path.
+@MainActor @Test func aHandsFreeRequestIgnoresAPointerDriftButATaskInProgressDoesNot() {
+    for busy in [false, true] {
+        let mic = FakeMic()
+        let s = watchState(mic)
+        s.wire(s.session!)
+        s.micSound = { _ in }
+        s.micAllowed = { true }
+        s.supportsHandsFree = true
+        s.startListening(sendOnPause: true)
+        let loud = [Int16](repeating: 12000, count: 960).withUnsafeBytes { Data($0) }
+        let quiet = Data(count: 1920)
+        for i in 0..<100 {
+            let speaking = (10..<40).contains(i)
+            s.captureChunk(speaking ? loud : quiet, seq: UInt32(i + 1), time: 1000 + Double(i) * 0.04)
+            if i == 10 { s.utterance.busy = busy }
+        }
+        #expect(s.handsFree && !s.utterance.streaming, "the request was sent and the mic stays open")
+        #expect((s.session!.micGraceUntil > 0) == !busy)
+        s.stopListening()
+        #expect(mic.stops == 1)
+    }
 }

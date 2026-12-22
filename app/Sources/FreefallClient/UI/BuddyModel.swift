@@ -56,10 +56,20 @@ public final class BuddyModel: ObservableObject {
         public var summary: String
         public var total: Double
         public var start: Double
+        public var voice = false
+        public var listening = false
+        public var recording: String?
+        var holdStart: Double?
+        var held = false
+
+        func acceptsVoice(at time: Double) -> Bool {
+            voice && time - start >= BuddyModel.approveSettle && time - start < 15 && remaining(at: time) > 0
+        }
+
         public var pausedFor: Double = 0
         public var hoverStart: Double?
         public func remaining(at time: Double) -> Double {
-            let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
+            let paused = pausedFor + (holdStart.map { min(3, time - $0) } ?? 0) + (hoverStart.map { time - $0 } ?? 0)
             return max(0, total - (time - start - paused))
         }
     }
@@ -94,7 +104,14 @@ public final class BuddyModel: ObservableObject {
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
-    @Published public var confirm: Confirm?
+    public var voiceWindow: ((String?) -> Bool)?
+    public var replyMuted: () -> Bool = { false }
+    public var canHearAnswer: () -> Bool = { false }
+    @Published public var confirm: Confirm? {
+        didSet {
+            if confirm == nil && oldValue?.voice == true { _ = voiceWindow?(nil) }
+        }
+    }
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
     @Published public var visible = true
@@ -160,7 +177,7 @@ public final class BuddyModel: ObservableObject {
 
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {
-        case click, key
+        case click, key, voice
         case accessibility = "accessibility action"
         case program  // Freefall itself: a time-out, a state change, a demo
     }
@@ -189,16 +206,52 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+    public func requestConfirm(id: String, summary: String, countdown: Double, voice: Bool = false) {
+        if confirm != nil { answerConfirm(false) }
+        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), voice: voice && canHearAnswer())
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+    }
+
+    public func disableVoice() {
+        guard var c = confirm, c.voice else { return }
+        if let start = c.holdStart { c.pausedFor += min(3, clock() - start) }
+        c.holdStart = nil
+        c.recording = nil
+        c.voice = false
+        c.listening = false
+        confirm = c
+        _ = voiceWindow?(nil)
+    }
+
+    public func transcribing(_ id: String) -> String? {
+        guard var c = confirm, c.id == id, c.listening, c.recording == nil, c.acceptsVoice(at: clock()) else { return nil }
+        c.recording = UUID().uuidString
+        if !c.held {
+            c.held = true
+            c.holdStart = clock()
+        }
+        confirm = c
+        return c.recording
+    }
+
+    func heard(_ h: ConfirmHeard) {
+        let now = clock()
+        guard var c = confirm, c.id == h.confirm_id, c.recording != nil, c.recording == h.recording,
+              c.acceptsVoice(at: now), canHearAnswer() else { return }
+        if let start = c.holdStart { c.pausedFor += min(3, now - start) }
+        c.holdStart = nil
+        c.recording = nil
+        confirm = c
+        guard !replyMuted() else { return }
+        if h.verdict == "yes" || h.verdict == "no" { answerConfirm(h.verdict == "yes", source: .voice) }
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
     /// first `approveSettle` seconds, never from input Freefall posted.
     public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
         guard let c = confirm else { return }
+        if source == .voice && !c.acceptsVoice(at: clock()) { return }
         if approved {
             if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
@@ -213,7 +266,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func hoverConfirm(_ inside: Bool) {
-        guard var c = confirm else { return }
+        guard var c = confirm, !c.voice else { return }
         let t = Self.now
         if inside, c.hoverStart == nil { c.hoverStart = t }
         if !inside, let h = c.hoverStart { c.pausedFor += t - h; c.hoverStart = nil }
@@ -386,6 +439,18 @@ public final class BuddyModel: ObservableObject {
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
+        if var c = confirm, c.voice, t - c.start >= Self.approveSettle {
+            if !c.acceptsVoice(at: t) {
+                _ = voiceWindow?(nil)
+                c.voice = false
+                c.listening = false
+                confirm = c
+            } else if !c.listening && canHearAnswer() && !replyMuted() {
+                c.listening = voiceWindow?(c.id) == true
+                c.voice = c.listening
+                confirm = c
+            }
+        }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }

@@ -236,6 +236,8 @@ public struct TalkPause: Equatable, Sendable {
     private var spoken: TimeInterval = 0
     private var lastSpeech: TimeInterval?
     private var speechSeq: UInt32 = 0
+    public var hasSpeech: Bool { spoken >= Self.minSpeech }
+    public var speechStarted: Bool { lastSpeech != nil }
     public var shortPauseSeq: UInt32?
 
     public init() {}

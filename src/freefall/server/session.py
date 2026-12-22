@@ -44,6 +44,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
+from .spoken import answer_verdict, normalized
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -421,6 +422,10 @@ class Session:
         # the app with memory.set. Held in this session only, never written
         # here; it reaches only the planner prompt.
         self.memory = ""
+        self.audio_busy = False
+        self.voice_task = None
+        self.voice_confirm = None
+        self.audio_confirm = None
         self.spoken = False  # the request being started came from push to talk
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
@@ -472,6 +477,8 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            if self.voice_confirm == key:
+                self.voice_confirm = None
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -544,6 +551,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"hands_free": True} if "audio.session" in self.capabilities and voice_stays_local(self.cfg) else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -586,8 +594,11 @@ class Session:
                 self.drop_audio()
                 self.audio_overflow = True
                 return
+            if not self.audio:
+                self.audio_busy = self.turn_busy()
+                self.audio_confirm = self.voice_confirm
             self.audio.extend(payload)
-            return self.feed_early(payload, seq)
+            return None if self.audio_confirm else self.feed_early(payload, seq)
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
         # An exact heartbeat can share the last accepted JPEG and its decoded
@@ -697,7 +708,7 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, *, continuous=False, busy=False):
         try:
             failure = None
             text = transcript
@@ -713,6 +724,22 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if continuous:
+                if not text:
+                    return
+                words = normalized(text)
+                running = busy or self.turn_busy()
+                if words == "stop listening" or (not running and words in {"stop listening now", "mic off"}):
+                    await self.emit("audio.heard", text=text, close=True)
+                    return
+                if words in {"stop", "cancel"}:
+                    await self.stop()
+                    return
+                # A task can finish while its answer is being transcribed.
+                # Never queue a second task behind one still acting.
+                if running and (self.turn_busy() or not (self.pending_left or answer_hint(text, self.history))):
+                    return
+                await self.emit("audio.heard", text=text, close=False)
             if not text:
                 if transcript is None:
                     # Length and level only, never words: a silent microphone
@@ -723,7 +750,7 @@ class Session:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
-            if is_stop(text):
+            if not continuous and is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
@@ -776,6 +803,21 @@ class Session:
                 fallback=failure is None,  # only when transcription itself failed
             )
 
+    def can_answer(self, key):
+        pending = self.pending.get(key)
+        return (key == self.voice_confirm and pending is not None and not pending.done()
+                and "confirm.voice" in self.capabilities and self.live is None and voice_stays_local(self.cfg))
+
+    async def answer_audio(self, key, recording, pcm):
+        verdict = "unclear"
+        if heard_speech(pcm, 24000):
+            try:
+                verdict = answer_verdict(await self.transcribe(pcm))
+            except Exception:
+                pass  # Unavailable local speech leaves the pill clickable.
+        if self.can_answer(key):
+            await self.emit("confirm.heard", confirm_id=key, verdict=verdict, recording=recording)
+
     async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
         shows (at most OVERLAY_CHARS), `detail` the reason, kept for brain.log.
@@ -827,6 +869,26 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                transcribing = self.transcription and not self.transcription.done()
+                if "confirm_id" in d or d.get("discard"):
+                    pcm = bytes(self.audio)
+                    self.drop_audio()
+                    self.audio_overflow = False
+                    key = d.get("confirm_id")
+                    if (
+                        not d.get("discard") and isinstance(key, str) and key == self.audio_confirm
+                        and self.can_answer(key) and not transcribing
+                    ):
+                        self.transcription = asyncio.create_task(self.answer_audio(key, d.get("recording"), pcm))
+                    return
+                continuous = d.get("hands_free") is True
+                if continuous and (
+                    "audio.session" not in self.capabilities or not voice_stays_local(self.cfg)
+                    or self.live is not None or not self.audio or self.audio_overflow or transcribing
+                ):
+                    self.drop_audio()
+                    self.audio_overflow = False
+                    return
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
@@ -839,7 +901,7 @@ class Session:
                 # Both are ordinary at the talk keys, not protocol errors: a
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
-                if self.transcription and not self.transcription.done():
+                if transcribing:
                     self.drop_audio()  # never prepend it to the next utterance
                     log("push to talk: Still transcribing the last recording; this one was dropped")
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
@@ -852,7 +914,9 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(
+                    self.listen(bytes(self.audio), early, continuous=continuous, busy=self.audio_busy or d.get("busy") is True)
+                )
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -1169,6 +1233,7 @@ class Session:
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
+        self.voice_task = None
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1191,7 +1256,10 @@ class Session:
                 failed=self.failed,
             )
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user)
+                result = self.start_instant(text, intent, mode, decider, user=user)
+                if user and self.spoken:
+                    self.voice_task = self.job
+                return result
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1220,6 +1288,8 @@ class Session:
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
+        if user and self.spoken and not routine:
+            self.voice_task = self.job
         return self.describe(t)
 
     def note_frames_held(self, reason):

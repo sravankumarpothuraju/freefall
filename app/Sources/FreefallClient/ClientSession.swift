@@ -107,6 +107,8 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var audioHeard: (AudioHeard) -> Void = { _ in }
+    public var escape: () -> Void = {}
     public var shortPause: (UInt32) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
@@ -135,6 +137,7 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var busy = false
     public private(set) var stopped = false
+    private var voiceRequest = false
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
@@ -259,6 +262,7 @@ public final class ClientSession {
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
     func escapePressed() {
+        events.escape()
         stopSpeaking()
         overlay?.model.clearInk()
         overlay?.drawing.store.clear(byUser: true)
@@ -269,6 +273,7 @@ public final class ClientSession {
         var c = Freefall.capabilities
         if overlay != nil {
             c.append("draw")
+            if Disclosure.isLoopback(host: config.brainURL.host ?? "") { c += ["audio.session", "confirm.voice"] }
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
         return c
@@ -324,6 +329,7 @@ public final class ClientSession {
     }
 
     public func close() {
+        overlay?.model.answerConfirm(false)
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -514,6 +520,7 @@ public final class ClientSession {
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
+        voiceRequest = false
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
@@ -584,20 +591,28 @@ public final class ClientSession {
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
-    public func beginTalk() {
-        talk.begin(keeping: config.onDeviceSpeech != nil)
+    public func beginTalk(keepForFallback: Bool = true) {
+        talk.begin(keeping: keepForFallback && config.onDeviceSpeech != nil)
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
-    public func endAudio() {
+    public func endAudio(_ recording: AudioEnd = AudioEnd()) {
         talk.end()
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        if recording.confirm_id == nil && recording.discard != true && recording.busy != true {
+            voiceRequest = true
+        }
+        var end = recording
+        end.pointer = ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())
+        send(EventType.inputAudioEnd, end)
     }
 
-    public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
+    public func taskAction(_ type: String, id: String) {
+        voiceRequest = false
+        send(type, ["task_id": id])
+    }
 
     /// Planner context from the local memory ("" clears it on the brain).
     public func setMemory(_ text: String) {
@@ -910,6 +925,13 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        case EventType.audioHeard:
+            if let h = try? env.payload(AudioHeard.self) {
+                if !h.close { voiceRequest = true }
+                events.audioHeard(h)
+            }
+        case EventType.confirmHeard:
+            if let h = try? env.payload(ConfirmHeard.self) { overlay?.model.heard(h) }
         case EventType.shortPause:
             if let hint = try? env.payload(ShortPause.self) { events.shortPause(hint.seq) }
         case EventType.labelUpdated:
@@ -962,6 +984,7 @@ public final class ClientSession {
                     // What was understood, on screen while the work starts.
                     if t.startedByUser, live == nil { overlay?.model.transcript(t.title) }
                 } else if t.task_id == openedForTask, t.state != "active", t.state != "queued" {
+                    voiceRequest = false
                     openedForTask = nil
                     if live == nil { reply(t) }
                 }
@@ -1043,7 +1066,8 @@ public final class ClientSession {
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
+                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
+                                   voice: r.voice == true && voiceRequest && live == nil && !stopped)
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
@@ -1400,7 +1424,7 @@ public final class ClientSession {
     /// opened or a reply written, which do not use the pointer.
     /// Clicks, keys, scrolling and Escape still stop at once.
     static let micGrace = 15.0
-    private var micGraceUntil = -Double.infinity
+    public private(set) var micGraceUntil = -Double.infinity
 
     static func onlyReplies(_ line: String) -> Bool { line.hasPrefix("say ") || line.hasPrefix("answer ") }
 
@@ -1443,6 +1467,8 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            stopped = true
+            voiceRequest = false
             voice.flush()
             escapePressed()
         }

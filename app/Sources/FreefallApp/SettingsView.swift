@@ -129,10 +129,11 @@ struct SettingsView: View {
                     Text("Off: Freefall asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            Toggle("Say yes to approve", isOn: $state.sayYes)
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-                    Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("How long a confirmation waits. If you don't choose Approve, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Toggle(isOn: $state.driveConsent) {
@@ -355,6 +356,13 @@ struct SettingsView: View {
     var voice: some View {
         Form {
             Section(header: FormHeader("Voice")) {
+                Toggle(isOn: $state.keepListening) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep listening after a click")
+                        Text("Requires speech recognition on this Mac. Say “mic off” or click again to stop.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
                 Picker("Microphone", selection: Binding(get: { state.companion.microphoneUID ?? "" },
                                                         set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 })) {
                     Text("System default").tag("")

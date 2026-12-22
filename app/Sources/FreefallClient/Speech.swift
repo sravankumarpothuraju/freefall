@@ -9,12 +9,15 @@ import Foundation
 /// It is off by default and falls back to the on-device voice without a key.
 /// `stop()` silences either engine at once (talk shortcut, Esc).
 public protocol SpeechEngine: AnyObject {
+    var isSpeaking: Bool { get }
     var name: String { get }
     /// Queue one line; lines play in order.
     func speak(_ text: String)
     /// Stop now and drop everything queued.
     func stop()
 }
+
+public extension SpeechEngine { var isSpeaking: Bool { false } }
 
 /// What the user picked in Settings > Voice.
 public struct SpeechSettings: Equatable, Sendable {
@@ -60,6 +63,7 @@ public enum Speech {
 
 public final class SystemSpeech: SpeechEngine {
     public let name = "system"
+    public var isSpeaking: Bool { synth.isSpeaking }
     let synth = AVSpeechSynthesizer()
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
@@ -127,6 +131,18 @@ public final class OpenAISpeech: SpeechEngine {
 
     private let lock = NSLock()
     private var queue: [String] = []
+    private var playingUntil = Date.distantPast
+    public var isSpeaking: Bool {
+        lock.withLock { worker != nil || Date() < playingUntil } || fallback?.isSpeaking == true
+    }
+
+    private func play(_ pcm: Data) {
+        lock.withLock {
+            playingUntil = max(Date(), playingUntil).addingTimeInterval(Double(pcm.count) / 48000)
+        }
+        sink.play(pcm)
+    }
+
     private var worker: Task<Void, Never>?
     private var generation = 0
 
@@ -166,6 +182,7 @@ public final class OpenAISpeech: SpeechEngine {
 
     public func stop() {
         lock.lock()
+        playingUntil = .distantPast
         generation += 1
         queue.removeAll()
         worker?.cancel()
@@ -202,14 +219,14 @@ public final class OpenAISpeech: SpeechEngine {
                     guard current(gen) else { return }
                     pending.append(bytes)
                     while pending.count >= Self.chunkBytes {
-                        sink.play(pending.prefix(Self.chunkBytes))
+                        play(pending.prefix(Self.chunkBytes))
                         pending.removeFirst(Self.chunkBytes)
                         played = true
                     }
                 }
                 guard current(gen) else { return }
                 let even = pending.count - pending.count % 2
-                if even > 0 { sink.play(pending.prefix(even)); played = true }
+                if even > 0 { play(pending.prefix(even)); played = true }
             } catch {
                 guard current(gen) else { return }
                 onError?("cloud voice failed: \(Self.describe(error)); using the on-device voice")

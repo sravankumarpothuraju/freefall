@@ -10,6 +10,8 @@ from io import BytesIO
 
 from PIL import Image
 from .. import draw
+from ..audio.stt import voice_stays_local
+from .spoken import voice_allowed
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
@@ -178,6 +180,14 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        capable = "confirm.voice" in getattr(s, "capabilities", ())
+        voice = (
+            capable and s.voice_task is s.job and s.job is not None and not s.job.done()
+            and s.live is None and voice_stays_local(s.cfg) and not self.held and not self.reported_held()
+            and voice_allowed(cmd, verdict, s.target_app or s.state.get("frontmost_app"))
+        )
+        if voice:
+            s.voice_confirm = key
         approved = await s.request(
             key,
             "confirm.request",
@@ -186,6 +196,7 @@ class WireGate(SafetyGate):
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
+            **({"voice": voice} if capable else {}),
         )
         await s.label("Working")
         return approved is True

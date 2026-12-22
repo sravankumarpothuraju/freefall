@@ -220,6 +220,7 @@ mod tests {
             decider: Some(decider.into()),
             stt: Some(stt.into()),
             voice_local: Some(voice_local),
+            hands_free: None,
             owner_proof: None,
         }
     }

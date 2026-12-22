@@ -44,7 +44,7 @@ def run_quit(script, observed, *, kind="app", front="Claude", delayed=False, app
     session = Mock(clock=brain.clock, ring=brain.ring, mode="drive", local=False, request=request, label=AsyncMock())
     session.cfg = Config(provider="fake:demo", decider="fake")
     session.platform, session.held, session.typed_line, session.state = "macos", set(), brain.gate.line, {}
-    session.confirmations = True
+    session.confirmations, session.capabilities = True, set()
     session.frame_hold.return_value = None
     session.emit = AsyncMock()
     brain.executor = WireSink(session)
