@@ -18,6 +18,15 @@ import Testing
         throw CocoaError(.fileNoSuchFile)
     }
 
+    @Test func windowSizingIsOptional() throws {
+        let spec = try JSONSerialization.jsonObject(with: Data(contentsOf: Self.specURL())) as? [String: Any]
+        #expect((spec?["x-capabilities"] as? [String])?.contains("window.resize") == true)
+        #expect(Freefall.capabilities.contains("window.resize"))
+        #expect(CommandParser.parse("resize left 60")?.command == .resize(side: "left", size: "60"))
+        #expect(CommandParser.parse("resize right 90")?.command == nil)
+        #expect(CommandParser.parse("resize left grow and click")?.command == nil)
+    }
+
     static func defs() throws -> [String: [String: Any]] {
         let spec = try JSONSerialization.jsonObject(with: Data(contentsOf: specURL())) as? [String: Any]
         return spec?["$defs"] as? [String: [String: Any]] ?? [:]

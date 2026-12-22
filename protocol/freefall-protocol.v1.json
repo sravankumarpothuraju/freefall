@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -451,7 +451,7 @@
       "type": "object", "required": ["cmd_id", "line"], "additionalProperties": false,
       "properties": {
         "cmd_id": {"type": "string"},
-        "line": {"type": "string"},
+        "line": {"type": "string", "description": "Only with window.resize: resize (left|right|front) (grow|shrink|30..70) or resize front auto (grow in a pair, otherwise fill)."},
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},

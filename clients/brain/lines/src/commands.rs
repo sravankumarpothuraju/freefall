@@ -20,7 +20,7 @@ use crate::links::link_error;
 
 pub const VERBS: &[&str] = &[
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "inspect", "say", "done",
-    "task", "note", "point", "focus", "open", "ink", "copy",
+    "task", "note", "point", "focus", "open", "ink", "copy", "resize",
 ];
 pub const VERB_ALIASES: &[(&str, &str)] = &[
     ("doubleclick", "double"),
@@ -642,6 +642,15 @@ pub fn parse_line(
                 return bad("inspect needs positive W H".into());
             }
             cmd("inspect", args! {"x" => v[0], "y" => v[1], "w" => v[2], "h" => v[3]})
+        }
+        "resize" => {
+            let valid = tokens.len() == 2
+                && matches!(tokens[0], "front" | "left" | "right")
+                && (matches!(tokens[1], "grow" | "shrink") || matches!(tokens[1].parse::<u8>(), Ok(30..=70)));
+            if rest != "front auto" && !valid {
+                return bad("resize needs a side and grow, shrink or 30..70".into());
+            }
+            cmd("resize", args! {"size" => rest})
         }
         "copy" => {
             let Some(v) = nums(&tokens, 4) else {

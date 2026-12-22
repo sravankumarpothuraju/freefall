@@ -56,7 +56,8 @@ from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
 from .side_by_side import (
-    HIDE_OTHERS, LEFT, NEXT, POSITIONS, RIGHT, match_side_by_side, missing_right, window_app, window_request,
+    HIDE_OTHERS, LEFT, NEXT, POSITIONS, RIGHT, is_freefall, match_side_by_side, missing_right,
+    window_app, window_request, window_size,
 )
 from .sums import match_sum
 
@@ -389,7 +390,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | pair | quit | hide | sequence | ask | scroll | press | click | type | repeat | sum | tile | window
+    kind: str  # open | pair | quit | hide | sequence | ask | scroll | press | click | type | repeat | sum | tile | window | resize
     text: str = ""  # open: the name; type: the text; sum: the keys
     keys: tuple[str, ...] = ()  # press: the chord; tile: the left and the right app
     dx: int = 0
@@ -552,6 +553,8 @@ def match(
     if mac and (keys := match_sum(request)):
         return Intent("sum", text=keys)
     if everyday and len(request) <= 160:
+        if (not app or not is_freefall(app)) and (size := window_size(request)):
+            return Intent("resize", text=size)
         if window := window_request(request, names, app):
             return Intent("window", text=window[0], keys=window[1])
     if mac and (pair := match_side_by_side(request, names if spoken else (), strict=everyday)):
@@ -817,6 +820,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         # Its window needs a moment before it takes keys. Escape clears what
         # is left of the last sum, and a half-typed one needs it twice.
         return ['open "Calculator"', "wait 400", "press escape", "press escape", "type " + quote(intent.text)]
+    if k == "resize":
+        return ["resize " + intent.text]
     if k == "window":
         lines = ["open " + quote(intent.keys[0])] if intent.keys else []
         if intent.text == "hide":

@@ -108,6 +108,32 @@ _PAIR = re.compile(r"(?:(?:put|tile|arrange|show) )?(?:my )?(?:two|2|both)(?: my
 _ROLE = re.compile(r"(?:(claude|cloud|clawed) )?(chat|code)")
 
 
+def window_size(request):
+    s = " ".join(request.lower().split()).rstrip(" .!")
+    words = {"thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70"}
+    if s == "make it bigger":
+        return "front auto"
+    if re.fullmatch(r"make (?:them|both windows) (?:equal|(?:the )?same size|half and half)|same size|half and half", s):
+        return "left 50"
+    if m := re.fullmatch(r"(left|right) (thirty|forty|fifty|sixty|seventy|[3-6][0-9]|70)(?: percent|%)", s):
+        return f"{m[1]} {words.get(m[2], m[2])}"
+    pair = " ".join(words.get(w, w) for w in s.replace("-", " ").split())
+    if m := re.fullmatch(r"([0-9]{2})%?[ /]([0-9]{2})%?", pair):
+        if int(m[1]) + int(m[2]) == 100 and 30 <= int(m[1]) <= 70:
+            return f"left {m[1]}"
+    if m := re.fullmatch(r"two thirds (left|right)", s):
+        return f"{m[1]} 67"
+    m = re.fullmatch(
+        r"(make|i want) (this window|(?:the )?(left|right)(?: (?:one|window|side|screen))?) "
+        r"(to be )?(?:(?:a )?(?:little|bit) )?(bigger|smaller|wider|narrower)"
+        r"(?: (?:than|compared to) (?:the )?(left|right)(?: (?:one|window|side|screen))?)?", s,
+    )
+    if not m or (m[1] == "i want") != bool(m[4]) or (m[6] and m[6] == m[3]):
+        return None
+    side = m[3] or ("left" if m[6] == "right" else "right" if m[6] else "front")
+    return side + (" grow" if m[5] in ("bigger", "wider") else " shrink")
+
+
 def window_request(request, names, front):
     """Return the operation and any explicitly named apps. No name means the front app."""
     s = " ".join(request.lower().split()).rstrip(" .!")

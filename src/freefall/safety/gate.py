@@ -2002,6 +2002,10 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if cmd.verb == "resize":
+            if self.platform != "macos" or self.held_keys(held) or self.mouse_held(held):
+                return Verdict("deny", "window sizing needs macOS and no held keys or buttons")
+            return None
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
