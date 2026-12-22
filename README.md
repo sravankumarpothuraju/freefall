@@ -57,6 +57,7 @@
 > | Everyday sentences run at once: "can you open YouTube for me", "minimize Chrome and Notes", "search YouTube for Kafka" | "Minimize RustDesk, minimize Chrome" took 32 s and failed | [#37](https://github.com/sravankumarpothuraju/freefall/pull/37) |
 > | Plans on a ChatGPT plan (no per-call cost) while the fast safety checker keeps its own key | Switching planners left the checker without a key | [#38](https://github.com/sravankumarpothuraju/freefall/pull/38) |
 > | Say "Hey Freefall" instead of clicking the mic (opt-in, checked only on this Mac) | Every session needed a click first | [#39](https://github.com/sravankumarpothuraju/freefall/pull/39) |
+> | Window control by voice: halves, maximize, "chat on the left and code on the right", "clean up my screen" | Moving one window took 12 s; two windows of one app could not be arranged | [#40](https://github.com/sravankumarpothuraju/freefall/pull/40) |
 >
 > Everything else in this README describes the original project.
 

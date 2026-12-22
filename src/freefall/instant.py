@@ -55,7 +55,9 @@ from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
-from .side_by_side import LEFT, RIGHT, match_side_by_side, missing_right
+from .side_by_side import (
+    HIDE_OTHERS, LEFT, NEXT, POSITIONS, RIGHT, match_side_by_side, missing_right, window_app, window_request,
+)
 from .sums import match_sum
 
 REPEAT_WINDOW_S = 15.0
@@ -77,7 +79,7 @@ _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
 _SPOKEN_PREFIX = re.compile(
-    r"^(?:(?:hey|um|uh|ok(?:ay)?(?:,?\s+so)?|please|freefall|(?:can|could)\s+you)[,\s]+)+", re.I
+    r"^(?:(?:hey|um|uh|ok(?:ay)?(?:,?\s+so)?|yeah|sorry|my bad|actually|please|freefall|(?:can|could)\s+you)[,\s]+)+", re.I
 )
 _SPOKEN_SUFFIX = re.compile(r"\s(?:please|for me|now)[.!?]*$", re.I)
 _LITERAL = re.compile(r"^(?:type|dictate|ask|google|look up|search|(?:open|go to|use) .+? and search)\b", re.I)
@@ -387,7 +389,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | pair | quit | hide | sequence | ask | scroll | press | click | type | repeat | sum | tile
+    kind: str  # open | pair | quit | hide | sequence | ask | scroll | press | click | type | repeat | sum | tile | window
     text: str = ""  # open: the name; type: the text; sum: the keys
     keys: tuple[str, ...] = ()  # press: the chord; tile: the left and the right app
     dx: int = 0
@@ -549,7 +551,10 @@ def match(
         return Intent("open", text=link)
     if mac and (keys := match_sum(request)):
         return Intent("sum", text=keys)
-    if mac and (pair := match_side_by_side(request, names if spoken else ())):
+    if everyday and len(request) <= 160:
+        if window := window_request(request, names, app):
+            return Intent("window", text=window[0], keys=window[1])
+    if mac and (pair := match_side_by_side(request, names if spoken else (), strict=everyday)):
         return Intent("tile", keys=pair)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
@@ -602,7 +607,7 @@ def match(
             return Intent("press", keys=(key,), count=2)
         if names and len(s) <= 160:
             if pending_left and spoken and _plain_app(s):
-                right = apps.resolve(s, names)
+                right = window_app(s, names)
                 if right and right != pending_left and pending_left in names:
                     return Intent("tile", keys=(pending_left, right))
             if left := missing_right(s, names, spoken):
@@ -812,6 +817,13 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         # Its window needs a moment before it takes keys. Escape clears what
         # is left of the last sum, and a half-typed one needs it twice.
         return ['open "Calculator"', "wait 400", "press escape", "press escape", "type " + quote(intent.text)]
+    if k == "window":
+        lines = ["open " + quote(intent.keys[0])] if intent.keys else []
+        if intent.text == "hide":
+            return lines + [HIDE_OTHERS] + ["open " + quote(n) for n in intent.keys[1:]]
+        if intent.text in POSITIONS:
+            return lines + [POSITIONS[intent.text]]
+        return lines + [LEFT, NEXT, RIGHT]
     if k == "tile":
         left, right = intent.keys
         return ["open " + quote(left), LEFT, "open " + quote(right), RIGHT]
