@@ -53,6 +53,7 @@ import Testing
         "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
         "ShortPause": { _ = try JSONDecoder().decode(ShortPause.self, from: $0) },
         "AudioEnd": { _ = try JSONDecoder().decode(AudioEnd.self, from: $0) },
+        "AudioWake": { _ = try JSONDecoder().decode(AudioWake.self, from: $0) },
         "AudioHeard": { _ = try JSONDecoder().decode(AudioHeard.self, from: $0) },
         "ConfirmHeard": { _ = try JSONDecoder().decode(ConfirmHeard.self, from: $0) },
         "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },

@@ -27,6 +27,7 @@ public enum EventType {
     public static let drawEvent = "draw.event"
     // brain -> client
     public static let confirmHeard = "confirm.heard"
+    public static let audioWake = "audio.wake"
     public static let audioHeard = "audio.heard"
     public static let shortPause = "audio.short_pause"
     public static let liveState = "live.state"
@@ -494,8 +495,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text spec. Absent from older brains.
     public var stt: String? = nil
-    /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
+    public var wake: Bool?
     public var hands_free: Bool?
+    /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
@@ -595,6 +597,11 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
     public var withdrawn: Bool?
 }
 
+public struct AudioWake: Codable, Equatable, Sendable {
+    public var recording: String
+    public var request: String?
+}
+
 public struct AudioHeard: Codable, Equatable, Sendable {
     public var text: String
     public var close: Bool
@@ -607,6 +614,8 @@ public struct ConfirmHeard: Codable, Equatable, Sendable {
 }
 
 public struct AudioEnd: Codable, Equatable, Sendable {
+    public var wake_pcm: String?
+    public var wake_request: String?
     public var pointer: ClientState.Point?
     public var hands_free: Bool?
     public var busy: Bool?

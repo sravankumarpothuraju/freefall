@@ -363,6 +363,23 @@ final class AppState: ObservableObject {
             if !sayYes { overlay.model.disableVoice() }
         }
     }
+    @Published var wakeEnabled = false {
+        didSet {
+            defaults.set(wakeEnabled, forKey: "wakeEnabled")
+            wakePaused = false
+            if wakeEnabled { startWaiting() }
+            else if handsFree { endVoiceCapture() }
+            else { stopWaiting() }
+        }
+    }
+    @Published var waitingForWake = false
+    @Published var supportsWake = false
+    var wakePaused = false
+    var wakeBlocks = Set<String>()
+    var wakeRecording: String?
+    var wakeCut = false  // the burst hit its limit while the user was still talking
+    var tailSince: Double?  // hands-free ignores the rest of that sentence
+    var wakeAttempts = [Double]()
     var supportsHandsFree = false
     var handsFree = false
     var idleSince: Double?
@@ -463,6 +480,7 @@ final class AppState: ObservableObject {
             if session !== newValue {
                 endVoiceCapture()
                 supportsHandsFree = false
+                supportsWake = false
             }
         }
     }
@@ -496,6 +514,7 @@ final class AppState: ObservableObject {
         self.loginItem = loginItem
         self.microphones = microphones
         self.mic = mic
+        wakeEnabled = store.bool(forKey: "wakeEnabled")
         keepListening = store.object(forKey: "keepListening") as? Bool ?? true
         sayYes = store.object(forKey: "sayYes") as? Bool ?? true
         let d = store
@@ -582,6 +601,7 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        if wakeEnabled { observeMic() }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -1001,6 +1021,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.supportsHandsFree = created.hands_free == true && created.voice_local == true
                 && Disclosure.isLoopback(host: s.config.brainURL.host ?? "")
+            self.supportsWake = created.wake == true && self.supportsHandsFree
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
@@ -1040,6 +1061,7 @@ final class AppState: ObservableObject {
             } else if self.live {
                 self.endLive(notify: false)
             }
+            self.startWaiting()
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -1252,6 +1274,7 @@ final class AppState: ObservableObject {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
+        startWaiting()
     }
 
     /// Ends a first look that did not finish (Stop, a mode change).
@@ -1272,9 +1295,12 @@ final class AppState: ObservableObject {
         let gen = audioGeneration
         audioWatch.start(now: audioClock())
         audioWatchLock.unlock()
-        let segmented = handsFree || answerID != nil
+        let segmented = handsFree || answerID != nil || waitingForWake
+        let waiting = waitingForWake
+        // Never queue more than a quarter second of ambient sound behind a busy UI.
+        let slots = waiting ? DispatchSemaphore(value: 6) : nil
         mic.onLevel = { [weak self] lv in
-            guard let self else { return }
+            guard !waiting, let self else { return }
             let (seq, reading) = self.audioWatchLock.withLock {
                 self.levelCount &+= 1
                 return (self.audioSeq, self.levelCount)
@@ -1298,8 +1324,11 @@ final class AppState: ObservableObject {
             self.audioWatchLock.unlock()
             if segmented {
                 let time = self.audioClock()
+                if let slots, slots.wait(timeout: .now()) != .success { return }
                 DispatchQueue.main.async { [weak self] in
+                    defer { slots?.signal() }
                     guard let self, self.audioGeneration == gen else { return }
+                    if waiting && self.audioClock() - time > 0.25 { return }
                     self.captureChunk(c, seq: seq, time: time)
                 }
             } else {
@@ -1362,8 +1391,8 @@ final class AppState: ObservableObject {
     /// without PCM stops: Live ends, push to talk stops listening. Quiet
     /// audio still delivers PCM, so it stays healthy.
     func checkMicrophoneAudio() {
-        guard listening || live || answerID != nil else { return }
-        if (handsFree || answerID != nil) && !micAllowed() {
+        guard listening || live || answerID != nil || waitingForWake else { return }
+        if (handsFree || answerID != nil || waitingForWake) && !micAllowed() {
             endVoiceCapture()
             return
         }
@@ -1380,7 +1409,7 @@ final class AppState: ObservableObject {
         let stalledFor = audioWatch.stalledFor(now: now)
         audioWatchLock.unlock()
         if let stalledFor, stalledFor >= Self.micStopAfter {
-            if handsFree || answerID != nil {
+            if handsFree || answerID != nil || waitingForWake {
                 endVoiceCapture()
             } else if live {
                 endLive(notify: true)
@@ -1422,7 +1451,8 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        if listening { stopListening() }
+        stopWaiting()
+        if listening { stopListening(resumeWake: false) }
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
@@ -1440,6 +1470,7 @@ final class AppState: ObservableObject {
         guard live else { return }
         live = false
         liveDetail = nil
+        defer { startWaiting() }
         mic.stop()
         endAudioCapture()
         if notify { session?.stopLive() }
@@ -1450,7 +1481,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     /// `sendOnPause`: the mic button, where nothing is held: it sends by
     /// itself after a pause. A second click closes a hands-free session.
-    func startListening(sendOnPause: Bool = false) {
+    func startListening(sendOnPause: Bool = false, woke: Bool = false) {
         if overlay.model.confirm?.voice == true { return }
         if session?.speaker?.isSpeaking == true { lastPlayback = audioClock() }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
@@ -1462,9 +1493,10 @@ final class AppState: ObservableObject {
             return
         }
         if session == nil || status != .connected { connect() }
+        stopWaiting()
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
-        handsFree = sendOnPause && keepListening && supportsHandsFree && overlay.model.confirm == nil
+        handsFree = sendOnPause && (keepListening || woke) && supportsHandsFree && overlay.model.confirm == nil
         session?.beginTalk(keepForFallback: !handsFree)
         talkPause = sendOnPause && !handsFree ? TalkPause() : nil
         beginAudioCapture(requiresLive: false)
@@ -1484,8 +1516,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    func stopListening() {
+    func stopListening(resumeWake: Bool = true) {
         guard listening, !live else { return }
+        defer { if resumeWake { startWaiting() } }
         if handsFree {
             endVoiceCapture()
             return
@@ -1618,6 +1651,7 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        if waitingForWake && current != nil { wakeRecording = nil }
         if handsFree {
             if current != nil { idleSince = nil }
             else if idleSince == nil { idleSince = audioClock() }

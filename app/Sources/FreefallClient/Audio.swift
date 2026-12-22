@@ -145,7 +145,7 @@ public protocol MicrophoneStreaming: AnyObject {
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
-/// prompt for permission); nothing starts it until the user holds the talk key.
+/// prompt for permission). Automatic capture checks permission first.
 public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
     var converter: PCMConverter?
@@ -197,6 +197,7 @@ public final class MicStreamer: MicrophoneStreaming {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
+        converter = nil
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 

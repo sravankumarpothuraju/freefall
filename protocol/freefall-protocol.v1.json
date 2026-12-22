@@ -76,7 +76,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "audio.short_pause", "audio.heard", "confirm.heard"
+          "live.state", "live.transcript", "live.activity", "ax.query", "audio.short_pause", "audio.heard", "audio.wake", "confirm.heard"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -105,6 +105,7 @@
         {"if": {"properties": {"type": {"const": "computer.label.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LabelUpdated"}}}},
         {"if": {"properties": {"type": {"const": "audio.short_pause"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ShortPause"}}}},
         {"if": {"properties": {"type": {"const": "confirm.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmHeard"}}}},
+        {"if": {"properties": {"type": {"const": "audio.wake"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioWake"}}}},
         {"if": {"properties": {"type": {"const": "audio.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioHeard"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
         {"if": {"properties": {"type": {"enum": ["computer.safety.started", "computer.safety.finished"]}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SafetyEvent"}}}},
@@ -129,6 +130,8 @@
       "description": "Ends one recording. discard drops partial audio. confirm_id always means an answer only. recording identifies the attempt echoed in confirm.heard. busy marks speech begun during a task.",
       "type": "object", "additionalProperties": false,
       "properties": {
+        "wake_pcm": {"type": "string", "maxLength": 256000, "description": "audio.wake only. Base64 24 kHz mono PCM16, at most four seconds. Send with recording, never as media."},
+        "wake_request": {"type": "string", "description": "audio.wake only. Matched suffix returned by the app after opening hands-free."},
         "pointer": {"type": "object"}, "hands_free": {"type": "boolean"}, "busy": {"type": "boolean"},
         "discard": {"type": "boolean"}, "confirm_id": {"type": "string"}, "recording": {"type": "string"}
       }, "examples": [{}]
@@ -393,6 +396,7 @@
         "decider": {"type": ["string", "null"]},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
+        "wake": {"type": "boolean", "description": "Accepts audio.wake bursts for local speech."},
         "hands_free": {"type": "boolean", "description": "Accepts local hands-free recordings for audio.session clients."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
@@ -407,6 +411,13 @@
         "detail": {"type": "string"}
       },
       "examples": [{"label": "Listening"}]
+    },
+    "AudioWake": {
+      "x-events": ["audio.wake"], "x-direction": "brain-to-client", "x-swift": "AudioWake",
+      "description": "Acknowledge a burst. Only a match includes request, empty for the phrase alone.",
+      "type": "object", "additionalProperties": false, "required": ["recording"],
+      "properties": {"recording": {"type": "string"}, "request": {"type": "string"}},
+      "examples": [{"recording": "1"}, {"recording": "2", "request": ""}]
     },
     "AudioHeard": {
       "x-events": ["audio.heard"], "x-direction": "brain-to-client", "x-swift": "AudioHeard",

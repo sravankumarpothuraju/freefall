@@ -592,3 +592,175 @@ private func endOf(_ spans: [(Double, TimeInterval)]) -> TimeInterval? {
         #expect(mic.stops == 1)
     }
 }
+
+@MainActor private func wakeState(_ mic: FakeMic) -> AppState {
+    let s = watchState(mic)
+    s.wire(s.session!)
+    s.audioClock = { 0 }
+    s.micAllowed = { true }
+    s.micSound = { _ in }
+    s.supportsHandsFree = true
+    s.supportsWake = true
+    return s
+}
+
+@MainActor @Test func wakeRequiresExplicitConsentAndLocalSupport() throws {
+    for reason in ["default", "permission", "live", "old", "remote", "disconnected"] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        s.keepListening = true
+        s.sayYes = true
+        #expect(!s.wakeEnabled)
+        switch reason {
+        case "permission": s.micAllowed = { false }
+        case "live": s.live = true
+        case "old": s.supportsWake = false
+        case "remote":
+            var config = SessionConfig()
+            config.brainURL = URL(string: "wss://remote.invalid/v1/session")!
+            let client = ClientSession(config: config)
+            s.session = client
+            s.wire(client)
+            let json = #"{"session":"s","hands_free":true,"voice_local":true,"wake":true}"#
+            client.events.connected(try JSONDecoder().decode(SessionCreated.self, from: Data(json.utf8)))
+            #expect(!s.supportsWake)
+        case "disconnected": s.session = nil
+        default: break
+        }
+        if reason != "default" {
+            #expect(s.wakeUnavailable != nil)
+            s.wakeEnabled = true
+        }
+        s.startWaiting()
+        #expect(!s.waitingForWake && mic.starts == 0)
+    }
+}
+
+@MainActor @Test func wakeOnlySendsBoundedSpeechOutsidePlaybackAndPills() {
+    for reason in ["silence", "knock", "speech", "muted", "pill", "backoff"] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        s.wakeEnabled = true
+        let client = s.session!
+        #expect(s.waitingForWake && !s.listening)
+        if reason == "muted" { s.lastPlayback = 0 }
+        if reason == "pill" { s.overlay.model.requestConfirm(id: "pill", summary: "Open", countdown: 5, voice: true) }
+        if reason == "backoff" { s.wakeAttempts = Array(repeating: 0, count: 20) }
+        let loud = [Int16](repeating: 12000, count: 960).withUnsafeBytes { Data($0) }
+        let before = client.connection.sentEvents
+        for i in 1...250 {
+            let quiet = reason == "silence" || (reason == "knock" && i != 10)
+            s.captureChunk(quiet ? Data(count: 1920) : loud, seq: UInt32(i), time: Double(i) * 0.04)
+            #expect(s.utterance.pcm.count <= 192000)
+        }
+        #expect(client.connection.sentFrames == 0)
+        #expect(client.connection.sentEvents == before + (reason == "speech" ? 1 : 0))
+        #expect((s.wakeRecording != nil) == (reason == "speech"))
+        #expect(!s.utterance.streaming && !s.handsFree)
+        s.wakeEnabled = false
+        #expect(mic.stops == 1 && s.utterance.pcm.isEmpty)
+    }
+}
+
+@MainActor @Test func wakeMatchNeedsTheSameWaitingMicAndReturnsAfterIdle() throws {
+    for reason in ["idle", "request", "off", "escape", "click", "stop", "permission", "disconnect", "pill", "miss", "mic off", "stop listening"] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        let client = s.session!
+        var sounds = [Bool]()
+        s.micSound = { sounds.append($0) }
+        s.keepListening = false
+        s.wakeEnabled = true
+        s.wakeRecording = "r"
+        switch reason {
+        case "off": s.wakeEnabled = false
+        case "click": s.micClicked()
+        case "permission": s.micAllowed = { false }; s.checkMicrophoneAudio()
+        case "disconnect": s.session = nil
+        case "pill": s.overlay.model.requestConfirm(id: "p", summary: "Open", countdown: 5, voice: true)
+        default: break
+        }
+        let request = reason == "request" ? "open Notes" : reason == "pill" ? "yes" : ""
+        let data = reason == "miss" ? ["recording": "r"] : ["recording": "r", "request": request]
+        client.events.audioWake(try JSONDecoder().decode(AudioWake.self, from: JSONEncoder().encode(data)))
+        if ["off", "click", "permission", "disconnect", "pill", "miss"].contains(reason) {
+            #expect(!s.listening && sounds.isEmpty)
+            if reason == "pill" { #expect(s.overlay.model.confirm?.id == "p") }
+            if reason != "pill" && reason != "miss" { #expect(!s.waitingForWake && mic.stops == 1) }
+        } else {
+            #expect(s.handsFree && s.listening && !s.waitingForWake && sounds == [true])
+            #expect(client.connection.sentEvents == (reason == "request" ? 1 : 0))
+            switch reason {
+            case "escape": client.events.escape()
+            case "stop": s.stop()
+            case "mic off", "stop listening":
+                let json = Data("{\"close\":true,\"text\":\"\(reason)\"}".utf8)
+                client.events.audioHeard(try JSONDecoder().decode(AudioHeard.self, from: json))
+            default: s.audioClock = { 30 }; s.checkMicrophoneAudio()
+            }
+            #expect(!s.listening && s.waitingForWake == (reason != "mic off"))
+        }
+        s.wakeEnabled = false
+    }
+}
+
+@MainActor @Test func wakeReleasesAndChecksConsentAgainAfterUnlock() async {
+    let events: [(Notification.Name, Notification.Name, Bool)] = [
+        (.init("com.apple.screenIsLocked"), .init("com.apple.screenIsUnlocked"), true),
+        (.init("com.apple.screenIsLocked"), .init("com.apple.screenIsUnlocked"), false),
+        (NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification, false),
+        (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification, false)
+    ]
+    for (stop, resume, disable) in events {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        s.wakeEnabled = true
+        let center = NotificationCenter()
+        s.observeMic(center: center, distributed: center)
+        center.post(name: stop, object: nil)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        #expect(!s.waitingForWake && mic.stops == 1)
+        if disable { s.wakeEnabled = false }
+        center.post(name: resume, object: nil)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        #expect(s.waitingForWake == !disable)
+        // Escape in any app drops what was heard and keeps waiting.
+        let was = s.waitingForWake
+        s.wakeRecording = "r"
+        s.session?.events.escape()
+        #expect(s.waitingForWake == was)
+        #expect(!was || s.wakeRecording == nil)
+    }
+}
+
+/// "Hey Freefall, close Notes and ..." past the limit: the first half must not
+/// run, and neither may the rest. The next sentence does.
+@MainActor @Test func aSentenceCutAtTheLimitRunsNoHalfOfIt() throws {
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    s.wakeEnabled = true
+    let client = s.session!
+    let loud = [Int16](repeating: 12000, count: 960).withUnsafeBytes { Data($0) }
+    var now = 0.0, seq: UInt32 = 0
+    func feed(_ seconds: Double, _ data: Data) {
+        for _ in 0..<Int((seconds / 0.04).rounded()) {
+            now += 0.04; seq += 1
+            s.audioClock = { now }
+            s.captureChunk(data, seq: seq, time: now)
+        }
+    }
+    feed(4.6, loud)
+    let id = try #require(s.wakeRecording)
+    #expect(s.wakeCut)
+    let hit = try JSONDecoder().decode(AudioWake.self, from: JSONEncoder().encode(["recording": id, "request": "close Notes and"]))
+    let sent = client.connection.sentEvents
+    client.events.audioWake(hit)
+    #expect(s.handsFree && client.connection.sentEvents == sent)
+    feed(2, loud)
+    feed(1.6, Data(count: 1920))
+    #expect(client.connection.sentEvents == sent && client.connection.sentFrames == 0)
+    feed(1, loud)
+    feed(1.6, Data(count: 1920))
+    #expect(client.connection.sentFrames > 0 && client.connection.sentEvents == sent + 1)
+    s.wakeEnabled = false
+}

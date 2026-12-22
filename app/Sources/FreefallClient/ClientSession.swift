@@ -107,6 +107,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var audioWake: (AudioWake) -> Void = { _ in }
     public var audioHeard: (AudioHeard) -> Void = { _ in }
     public var escape: () -> Void = {}
     public var shortPause: (UInt32) -> Void = { _ in }
@@ -273,7 +274,7 @@ public final class ClientSession {
         var c = Freefall.capabilities
         if overlay != nil {
             c.append("draw")
-            if Disclosure.isLoopback(host: config.brainURL.host ?? "") { c += ["audio.session", "confirm.voice"] }
+            if Disclosure.isLoopback(host: config.brainURL.host ?? "") { c += ["audio.session", "confirm.voice", "audio.wake"] }
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
         return c
@@ -599,6 +600,10 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio(_ recording: AudioEnd = AudioEnd()) {
+        if recording.wake_pcm != nil {
+            send(EventType.inputAudioEnd, recording)
+            return
+        }
         talk.end()
         let p = Displays.pointer
         if recording.confirm_id == nil && recording.discard != true && recording.busy != true {
@@ -925,6 +930,8 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        case EventType.audioWake:
+            if let wake = try? env.payload(AudioWake.self) { events.audioWake(wake) }
         case EventType.audioHeard:
             if let h = try? env.payload(AudioHeard.self) {
                 if !h.close { voiceRequest = true }

@@ -356,6 +356,18 @@ struct SettingsView: View {
     var voice: some View {
         Form {
             Section(header: FormHeader("Voice")) {
+                Toggle(isOn: $state.wakeEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Listen for “Hey Freefall”")
+                        Text("The microphone stays on while Freefall is open. Speech is checked on this Mac and thrown away unless it starts with the phrase. macOS shows its microphone dot all the time.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                        if let reason = state.wakeUnavailable { Text(reason).font(T.callout) }
+                    }
+                }
+                .disabled(state.wakeUnavailable != nil)
+                if state.wakeEnabled && state.wakeUnavailable != nil {
+                    Button("Turn off wake phrase") { state.wakeEnabled = false }
+                }
                 Toggle(isOn: $state.keepListening) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Keep listening after a click")

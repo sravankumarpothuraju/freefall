@@ -48,3 +48,15 @@ def voice_allowed(cmd, verdict, app=""):
         return cmd.raw in {"press cmd+a", "press cmd+c", "press cmd+f", "press cmd+z", "press cmd+l",
                            "press cmd+t", "press cmd+n", "press tab", "press escape"}
     return cmd.verb in {"click", "el_press"}
+
+
+_WAKE = re.compile(
+    r"^\s*(?:(?:hey|hi|ok(?:ay)?)[,\s]+free\s*fall|hey[,\s]+free(?:\s+fault|fal))"
+    r"(?=$|[\s,.!?…:;—-])[\s,.!?…:;—-]*", re.I,
+)
+
+
+def wake_request(text):
+    """None means no wake. An empty request opens the mic without starting a task."""
+    match = _WAKE.match(text)
+    return text[match.end():].strip() if match else None

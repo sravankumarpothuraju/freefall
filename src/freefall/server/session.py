@@ -1,6 +1,7 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+import base64
 import json
 import math
 import struct
@@ -44,7 +45,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
-from .spoken import answer_verdict, normalized
+from .spoken import answer_verdict, normalized, wake_request
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -319,6 +320,7 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        self.wake_attempts = deque()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -550,6 +552,7 @@ class Session:
             stt=self.cfg.stt,
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
+            **({"wake": True} if self.supports_wake() else {}),
             voice_local=voice_stays_local(self.cfg),
             **({"hands_free": True} if "audio.session" in self.capabilities and voice_stays_local(self.cfg) else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
@@ -707,6 +710,26 @@ class Session:
         transcribe the recording: the same path as this brain's own (noise
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
+
+    def supports_wake(self):
+        return {"audio.session", "audio.wake"} <= self.capabilities and voice_stays_local(self.cfg)
+
+    def wake_idle(self):
+        return self.live is None and not self.turn_busy() and not self.pending and not self.voice_confirm
+
+    async def check_wake(self, recording, pcm):
+        # Never use early transcription, push-to-talk retries or error reporting here.
+        request = None
+        try:
+            if self.supports_wake() and self.wake_idle() and heard_speech(pcm, 24000):
+                stt = make_stt(self.cfg.stt, self.cfg)
+                request = wake_request(await stt.transcribe(pcm, 24000))
+        except Exception:
+            pass
+        if request is not None and self.wake_idle() and self.supports_wake():
+            await self.emit("audio.wake", recording=recording, request=request)
+        else:
+            await self.emit("audio.wake", recording=recording)
 
     async def listen(self, pcm, early=None, transcript: str | None = None, *, continuous=False, busy=False):
         try:
@@ -872,6 +895,28 @@ class Session:
                 self.ring.notify()
             case "input.audio.end":
                 transcribing = self.transcription and not self.transcription.done()
+                if "wake_pcm" in d or "wake_request" in d:
+                    if not self.supports_wake():
+                        return
+                    ready = self.wake_idle() and not transcribing and not self.audio and not self.audio_overflow
+                    if "wake_pcm" in d:
+                        recording = d["recording"]
+                        now = self.clock.now()
+                        while self.wake_attempts and now - self.wake_attempts[0] >= 60:
+                            self.wake_attempts.popleft()
+                        encoded = d["wake_pcm"]
+                        if ready and len(encoded) <= 256000 and len(self.wake_attempts) < 20:
+                            pcm = base64.b64decode(encoded, validate=True)
+                            self.wake_attempts.append(now)
+                            self.transcription = asyncio.create_task(self.check_wake(recording, pcm))
+                        else:
+                            await self.emit("audio.wake", recording=recording)
+                    elif ready and d["wake_request"]:
+                        self.request_pointer = _point(d.get("pointer"))
+                        self.transcription = asyncio.create_task(
+                            self.listen(b"", transcript=d["wake_request"], continuous=True)
+                        )
+                    return
                 if "confirm_id" in d or d.get("discard"):
                     pcm = bytes(self.audio)
                     self.drop_audio()
