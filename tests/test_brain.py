@@ -301,6 +301,16 @@ def test_an_answer_after_an_action_is_still_checked():
     assert any("step_done" in c["questions"] for c in decider.calls)
 
 
+def test_half_of_a_job_does_not_end_it_early():
+    # Live: one of two windows was in place, the check said 0.8, and the task ended.
+    decider = FakeDecider({"risk": 0, "step_done": 0.8})
+    scripts = ["click 10 10\n", 'click 20 20\ndone "both"\n']
+    brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.05)
+    brain.cfg.dry_run = False
+    asyncio.run(brain.run("two windows"))
+    assert len(clicks(backend)) >= 2  # the second step ran
+
+
 def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
     class TimeoutDecider(FakeDecider):
         async def decide(self, questions, **kwargs):

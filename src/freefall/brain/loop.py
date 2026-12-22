@@ -188,7 +188,9 @@ class BrainConfig:
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
     # ends verified and that turn's commands never run. None disables it.
-    early_done_threshold: float | None = 0.8
+    # Live, 9 correct early finishes scored 0.95 or more. Half of a job (one of
+    # two windows placed) scored 0.8 and was reported as done.
+    early_done_threshold: float | None = 0.9
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
     show_events: bool = True
@@ -504,6 +506,7 @@ class Brain:
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
+        self._answering = False  # the reply being streamed is a written answer
         self._answer_shown = False  # this turn wrote an answer card that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
@@ -1857,6 +1860,7 @@ class Brain:
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
+        self._answering = False
 
         done_queued = False
         cut = ""
@@ -1931,6 +1935,8 @@ class Brain:
                 if not chunk:
                     continue
                 text_parts.append(chunk)
+                if not self._answering and len(text_parts) < 40:
+                    self._answering = "".join(text_parts).lstrip().startswith("answer ")
                 if line_start is None and chunk.strip():
                     line_start = now
                 if "\n" in chunk:
@@ -2102,6 +2108,12 @@ class Brain:
             answers = await self._decide(
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
             )
+            if self._answering and self._last_mutating_cmd is None:
+                # A question being answered in words has no steps that the
+                # screen could make stale. Live, Freefall's own window
+                # closing threw half an answer away and it was written again.
+                self._log("replan_skipped", frame_seq=f.seq, why="writing an answer")
+                return
             if answers and (answers[0].probability or 0) >= 0.6:
                 self.print(f"needs_replan p={answers[0].probability:.2f}: stopping this turn")
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")

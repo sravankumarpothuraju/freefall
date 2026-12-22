@@ -189,3 +189,17 @@ def test_a_dialog_that_opens_is_still_asked_about_with_its_frame():
     asked = [c for c in decider.calls if "needs_replan" in c["questions"]]
     assert asked and all(c["images"] == 1 for c in asked)
     assert brain.replans_skipped == 0
+
+
+def test_an_answer_being_written_is_not_thrown_away():
+    """Live: Freefall's own window closed while the model was answering a
+    question, and the half-written answer was started again. A plan that
+    acts is still stopped, also when a run that acted ends in an answer."""
+    from freefall.commands import Command
+
+    for answering, acted, stops in ((True, False, False), (True, True, True), (False, False, True)):
+        brain, _ = _brain(FakeDecider({"risk": 0, "needs_replan": 0.9}))
+        brain._answering = answering
+        brain._last_mutating_cmd = Command("click", {"x": 1, "y": 1}, "click 1 1") if acted else None
+        _watch(brain, _same(2))
+        assert brain.interrupted.is_set() is stops, (answering, acted)
