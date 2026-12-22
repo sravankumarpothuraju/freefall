@@ -181,6 +181,7 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".cargo/bin"),
     ]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    dirs.append("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin")  # the copy inside the ChatGPT app
     return dirs
 
 

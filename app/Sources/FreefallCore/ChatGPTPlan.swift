@@ -84,6 +84,7 @@ public enum ChatGPTPlan {
     public static func candidateDirectories(home: String, nvmBins: [String] = []) -> [String] {
         ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.npm-global/bin",
          "\(home)/.bun/bin", "\(home)/.volta/bin", "\(home)/.cargo/bin"] + nvmBins.sorted(by: >)
+            + ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"]  // the copy inside the ChatGPT app
     }
 
     /// PATH folders that may be searched: absolute only. Empty, relative and
