@@ -137,7 +137,6 @@ def window_size(request):
 def window_request(request, names, front):
     """Return the operation and any explicitly named apps. No name means the front app."""
     s = " ".join(request.lower().split()).rstrip(" .!")
-    s = re.sub(r"^a (?=(?:move|put|snap) )", "", s)  # a breath before the sentence, heard as a word
     if len(s) > 160 or re.search(r"\bclose\b", s):
         return None
     if s in ("swap them", "swap the windows"):

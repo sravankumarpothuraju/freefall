@@ -50,6 +50,12 @@ from .. import __version__
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
+# After the plan arrives, how long to wait for another call made beside it.
+MORE_CALLS_S = 0.15
+# Models whose Fast lane Codex lists as "1.5x speed" with no increased usage
+# of the plan (model/list, 2026-12-22). The others say "increased usage", so
+# they stay on the normal lane.
+FAST_LANE = frozenset({"gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"})
 MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
@@ -756,12 +762,14 @@ class ChatGPTProvider:
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
+        service_tier: str = "",
     ):
         self.model = "" if model in ("", "default") else model
         self.name = f"chatgpt:{self.model or 'default'}"
         self.codex_bin = codex_bin
         self.workdir = workdir
         self.effort = effort
+        self.service_tier = service_tier
         self._argv = argv
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
@@ -803,6 +811,8 @@ class ChatGPTProvider:
             p["cwd"] = self.workdir
         if self.model:
             p["model"] = self.model
+        if self.service_tier:
+            p["serviceTier"] = self.service_tier
         return p
 
     async def stream(
@@ -849,8 +859,19 @@ class ChatGPTProvider:
             while True:
                 if deadline - asyncio.get_running_loop().time() <= 0:
                     raise TimeoutError
-                async with asyncio.timeout_at(deadline):
-                    msg = await queue.get()
+                if sent_lines:
+                    # The plan is here. Codex would now ask the model again
+                    # only to hear "finished" (about 1 to 1.5 s, measured), so
+                    # wait just long enough for a call made alongside this one.
+                    # The finally below interrupts the turn.
+                    try:
+                        async with asyncio.timeout(MORE_CALLS_S):
+                            msg = await queue.get()
+                    except TimeoutError:
+                        break
+                else:
+                    async with asyncio.timeout_at(deadline):
+                        msg = await queue.get()
                 if msg is None:
                     raise ProviderError(
                         "the Codex CLI stopped mid-turn"
@@ -960,4 +981,5 @@ def create(model: str, config: Any) -> ChatGPTProvider:
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),
+        service_tier="priority" if model in FAST_LANE else "",
     )

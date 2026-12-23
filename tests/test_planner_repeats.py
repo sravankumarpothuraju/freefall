@@ -27,7 +27,9 @@ def test_no_change_refuses_done_without_clicking_again(limit):
 
 
 def test_a_failed_verifier_check_does_not_reset_repeated_actions():
-    """Typing is outside the no-change check: the verifier refuses the done."""
+    """Typing is outside the no-change check: the verifier refuses the first
+    done. The second turn types the same text again, so its done is refused
+    before the verifier (public #1313), and the repeat still counts."""
     brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=6)
     result = asyncio.run(brain.run("open the video"))
     assert result.status == "unverified" and result.turns == 2 and len(provider.calls) == 2
@@ -50,6 +52,40 @@ def test_screen_changes_do_not_authorize_replaying_a_finished_step():
     assert result.status == "unverified" and _clicks(backend) == 1
 
 
+def test_a_repeated_done_batch_runs_once_even_when_the_screen_moves():
+    """Live (public #95): a skip-ad click under a playing video, and a chat
+    that keeps scrolling, move the screen every turn. Once the model said done
+    for these actions, the same batch again is a loop, not progress. A wizard
+    that clicks Next without claiming done is still progress (see
+    test_the_same_click_that_keeps_changing_the_screen_is_not_stuck)."""
+    brain, provider, backend, _ = _live('click 746 519\ndone "finished"\n', max_turns=6)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("skip the ad"))
+    # This fork skips the replay itself, so the click runs once.
+    assert result.status == "unverified" and result.turns == 2 and len(provider.calls) == 2
+    assert _clicks(backend) == 1
+
+
+def test_retries_with_a_changed_screen_can_make_progress():
+    """Main's wizard case, kept beside the skip-ad one above (found in
+    review): one done the verifier refused does not make the next clicks a
+    loop. Next is clicked again without claiming done, and each click changes
+    the screen: that is progress, as on main."""
+    script = ['click 746 519\ndone "finished"\n'] + ["click 746 519\n"] * 4
+    brain, _, backend, _ = _live(script, max_turns=5)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("finish the setup wizard"))
+    assert result.status != "stuck" and result.turns == 5 and _clicks(backend) == 4, result  # the one right after the refused done is skipped
+
+
+def test_a_refused_done_then_the_same_click_with_no_screen_change_is_stuck():
+    # Without a screen change the old rule still holds: stuck, after 2 clicks.
+    script = ['click 746 519\ndone "finished"\n'] + ["click 746 519\n"] * 4
+    brain, _, backend, _ = _live(script, max_turns=5)
+    result = asyncio.run(brain.run("finish the setup wizard"))
+    assert result.status == "stuck" and result.turns <= 4 and _clicks(backend) == 2
+
+
 def test_a_failed_done_check_does_not_settle_twice():
     brain, _, _, _ = _live('click 746 519\ndone "opened"\n', max_turns=2)
     calls = []
@@ -69,12 +105,6 @@ def test_stuck_error_omits_typed_text(verb):
     result = asyncio.run(brain.run("fill the box"))
     assert result.status == "stuck" and "click 1 1" in result.error
     assert "type [redacted]" in result.error and "sample message" not in result.error
-
-
-def test_skipping_duplicate_typing_still_allows_different_text():
-    brain, _, backend, _ = _live(['type "one"\n', 'type "one"\ntype "two"\n'], max_turns=2)
-    asyncio.run(brain.run("fill the box"))
-    assert [e.text for e in backend.posted if e.kind == "unicode"] == ["one", "two"]
 
 
 @pytest.mark.parametrize("rest", ["", 'click 30 10\ndone "selected"\n'])

@@ -329,3 +329,8 @@ def test_wake_is_negotiated_only_for_local_speech(stt, capabilities, enabled):
         assert ("wake" in created.kwargs) == enabled
 
     asyncio.run(run())
+
+
+def test_hey_heard_as_here_still_wakes():
+    assert wake_request("Here Free Fall") == ""
+    assert wake_request("here is freefall") is None
