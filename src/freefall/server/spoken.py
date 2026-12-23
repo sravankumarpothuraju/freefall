@@ -51,7 +51,7 @@ def voice_allowed(cmd, verdict, app=""):
 
 
 _WAKE = re.compile(
-    r"^\s*(?:(?:hey|hi|ok(?:ay)?)[,\s]+free\s*fall|hey[,\s]+free(?:\s+fault|fal))"
+    r"^\s*(?:(?:hey|hi|here|ok(?:ay)?)[,\s]+free\s*fall|hey[,\s]+free(?:\s+fault|fal))"
     r"(?=$|[\s,.!?…:;—-])[\s,.!?…:;—-]*", re.I,
 )
 

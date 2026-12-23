@@ -251,12 +251,17 @@ HIDE_NOTES = NOTES + ["press cmd+h"]
 HIDE_RUST = ['open "RustDesk"', "press cmd+h"]
 
 
+MIN_RUST = ['open "RustDesk"', "press cmd+m"]
+MIN_CHROME = CHROME + ["press cmd+m"]
+MIN_NOTES = NOTES + ["press cmd+m"]
+
+
 SEQUENCES = [
-    ("Minimize Ratch Desk.", HIDE_RUST),
-    ("Minimise Chrome.", HIDE_CHROME),
+    ("Minimize Ratch Desk.", MIN_RUST),
+    ("Minimise Chrome.", MIN_CHROME),
     ("Hide Notes.", HIDE_NOTES),
-    ("Minimize RustDesk, minimize Chrome.", HIDE_RUST + HIDE_CHROME),
-    ("Minimize Chrome and Notes.", HIDE_CHROME + HIDE_NOTES),
+    ("Minimize RustDesk, minimize Chrome.", MIN_RUST + MIN_CHROME),
+    ("Minimize Chrome and Notes.", MIN_CHROME + MIN_NOTES),
     ("Hide Ratch Desk, Chrome, and Notes.", HIDE_RUST + HIDE_CHROME + HIDE_NOTES),
     ("Minimise this.", ["press cmd+m"]),
     ("Minimize it.", ["press cmd+m"]),
@@ -318,11 +323,11 @@ def test_spoken_sequence(text, expected):
 @pytest.mark.parametrize("missing, fail, expected", [
     ("Google Chrome", None, ['say "Google Chrome is not open"']),
     (None, 'open "RustDesk"', ['open "RustDesk"']),
-    (None, "press cmd+h", HIDE_RUST),
-    (None, 'open "Google Chrome"', HIDE_RUST + CHROME),
-    (None, None, HIDE_RUST + HIDE_CHROME),
+    (None, "press cmd+m", MIN_RUST),
+    (None, 'open "Google Chrome"', MIN_RUST + CHROME),
+    (None, None, MIN_RUST + MIN_CHROME),
 ])
-def test_hide_sequence(monkeypatch, missing, fail, expected):
+def test_minimize_sequence(monkeypatch, missing, fail, expected):
     from test_apps import session
     from freefall import apps
 

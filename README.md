@@ -59,6 +59,7 @@
 > | Say "Hey Freefall" instead of clicking the mic (opt-in, checked only on this Mac) | Every session needed a click first | [#39](https://github.com/sravankumarpothuraju/freefall/pull/39) |
 > | Window control by voice: halves, maximize, "chat on the left and code on the right", "clean up my screen" | Moving one window took 12 s; two windows of one app could not be arranged | [#40](https://github.com/sravankumarpothuraju/freefall/pull/40) |
 > | Window sizes by voice ("make the left a little bigger", "60/40"), and finished steps are not repeated | Dragging a window edge failed, and a finished move ran again until told to stop | [#41](https://github.com/sravankumarpothuraju/freefall/pull/41) |
+> | ChatGPT-plan steps are faster, 146 phrasings are a fixed test list, the microphone reopens after audio changes, and pasting into a password field asks | A step took 3.7 s; 24 of the phrasings were not understood; hands-free could show "listening" and hear nothing | [#42](https://github.com/sravankumarpothuraju/freefall/pull/42) |
 >
 > Everything else in this README describes the original project.
 
@@ -71,6 +72,8 @@
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
 ## Install
+
+> **Security:** the only official downloads are the release assets at [https://github.com/walidboulanouar/freefall/releases](https://github.com/walidboulanouar/freefall/releases) and the one-line installer from [https://walidboulanouar.github.io/freefall](https://walidboulanouar.github.io/freefall/) (the `install.sh` command below) or [freefall.run](https://freefall.run). Check each download against the release's `SHA256SUMS` before you install it. Copies of this README elsewhere may point to other files: report a look-alike repo or site in [an issue](https://github.com/walidboulanouar/freefall/issues).
 
 Version 0.3.0 (17 Dec 2026) ships for Mac, Windows and Linux. Mac: macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest).
 
@@ -573,7 +576,8 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first, and so do quitting an app and closing a window or tab. Settings > Safety turns these confirmations off; quitting an app and closing a window or tab still ask.
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
-- **Passwords stay out.** Password and secure field values are never read or sent.
+- **Passwords stay out.** Password and secure field values are never read or sent. The Mac app and the Windows and Linux X11 clients black out the visible part of password manager desktop apps (1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access and the system password windows) in the frames they send, unless you turn that off. Browser extension popups and Linux Wayland are not covered.
+- **Typed text is not logged.** What Freefall types (a password, a card number, a reply) stays in memory for the running task; every log and history file keeps only its length and a kind, such as `[typed 12 chars: password]`.
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
@@ -613,7 +617,7 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 - Signed and notarized app downloads, so you do not need to build the app yourself.
 - MCP server: more tools and remote brains.
 - More providers and decision backends.
-- Published latency benchmarks across models.
+- More models in the benchmarks. [BENCHMARKS.md](BENCHMARKS.md) has task success and median task time for three planners and the offline speed tests, with the raw runs; the Anthropic, Gemini, ChatGPT and Ollama routes are not measured yet.
 
 ## Contributing
 

@@ -136,6 +136,21 @@ import Testing
         #expect(forced.count == 2)
     }
 
+    /// Bringing the opened app back can put the keys in another field than
+    /// the one looked at first.
+    @Test func theFieldIsCheckedAgainAfterTheOpenedAppIsBroughtBack() {
+        let poster = RecordingPoster()
+        let e = executor(.drive, opens: Opens(), poster: poster)
+        e.runningPID = { _ in 4242 }
+        e.frontmostPID = { 4242 }
+        e.keyboardPID = { 4242 }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        var looks = 0
+        e.typesIntoSecureField = { looks += 1; return looks > 1 }
+        let out = e.execute(.type(text: "hello"), mapping: nil)
+        #expect(out.error == "secure_field" && looks == 2 && e.postedCount == 0)
+    }
+
     /// Live: a click meant for Calculator hit the Claude window behind it,
     /// and `type` plus Return then sent a chat message.
     @Test func driveKeysStayInTheOpenedApp() {
@@ -148,6 +163,7 @@ import Testing
             e.runningPID = { $0 == "/Applications/Safari.app" ? 4242 : nil }
             e.frontmostPID = { 4242 }  // "in front" proves nothing
             e.keyboardPID = { keyboard }
+            e.typesIntoSecureField = { false }  // these pids are made up
             e.forceActivate = { _ in forced += 1 }
             #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
             return (e, poster)
@@ -345,6 +361,7 @@ import Testing
         let poster = RecordingPoster()
         let e = Executor(mode: .background, poster: poster)
         e.preferAX = false
+        e.typesIntoSecureField = { false }  // not a password field (the stub pid cannot be read)
         e.resolveOpen = { _ in .app(path: "/System/Applications/Calculator.app") }
         e.performOpen = { t, activate in opens.calls.append((t, activate)); return nil }
         var looks = 0

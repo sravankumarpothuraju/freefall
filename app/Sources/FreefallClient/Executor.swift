@@ -306,7 +306,9 @@ public final class Executor {
     /// the confirmation pill.
     var injected = InjectedInput.shared
 
-    public func execute(_ cmd: Command, mapping: Mapping?, placementStop: DispatchSemaphore? = nil) -> ExecOutcome {
+    /// `confirmed`: the user said yes to this line (`WireCommand.confirmed`).
+    /// Without it, typing into a password field is refused (`secure_field`).
+    public func execute(_ cmd: Command, mapping: Mapping?, placementStop: DispatchSemaphore? = nil, confirmed: Bool = false) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -335,6 +337,9 @@ public final class Executor {
         }
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
+        }
+        if !confirmed, mode == .background || mode == .drive, Self.goesToFocusedField(cmd, held: held.keys), typesIntoSecureField() {
+            return Self.secureFieldRefusal
         }
         if case .open(let name) = cmd { return open(name) }
         if case .resize(let side, let size) = cmd {
@@ -436,6 +441,11 @@ public final class Executor {
                 if planned.contains(where: { $0.kind == .mouseDown }) { clickedSinceOpen = true }
                 if case .press(let keys) = cmd, Self.switchesApp(planHeld.keys + keys) { openedApp = nil }
             }
+            // Getting the keyboard back above may have changed which app is
+            // in front since the first check, so look at its field again.
+            if !confirmed, keyGuard != nil, Self.goesToFocusedField(cmd, held: held.keys), typesIntoSecureField() {
+                return Self.secureFieldRefusal
+            }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
@@ -473,7 +483,7 @@ public final class Executor {
             }
             return out
         case .background:
-            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
+            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection, confirmed: confirmed)
         }
     }
 
@@ -519,7 +529,7 @@ public final class Executor {
         }
     }
 
-    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?) -> ExecOutcome {
+    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?, confirmed: Bool) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
 
         switch cmd {
@@ -555,7 +565,7 @@ public final class Executor {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
-            if let out = axType(text, app: app, planned: planned) { return out }
+            if let out = axType(text, app: app, planned: planned, confirmed: confirmed) { return out }
         case .press(let keys) where Self.isSelectAll(keys, held: planHeld):
             if let node = app.focused, node.pid == pid, node.isText, !node.isSecure {
                 guard let process = ProcessIdentity.of(pid) else { return fail("stale_target") }
@@ -744,9 +754,11 @@ public final class Executor {
     }
 
     /// Insert text into the focused text element of the app.
-    func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+    func axType(_ text: String, app: AXNode, planned: [OSEvent], confirmed: Bool = false) -> ExecOutcome? {
         let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
         guard let node = candidates.first else { return nil }
+        // The focus can be another field than the one asked for.
+        if !confirmed, Self.mayBeSecure(node) { return Self.secureFieldRefusal }
         return axType(text, field: AXTextField(node), planned: planned)
     }
 
@@ -1139,7 +1151,7 @@ public final class Executor {
     /// refuse with `ax_focus_failed` instead, so the brain checks the line
     /// the normal way before it is sent again.
     public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
-                               axOnly: Bool = false) -> ExecOutcome {
+                               axOnly: Bool = false, confirmed: Bool = false) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -1201,19 +1213,105 @@ public final class Executor {
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
+            if !confirmed, Self.mayBeSecure(node) { return Self.secureFieldRefusal }
             if let selection {
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
                 return out
             }
-            var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly,
-                                      axInsert: { self.axType(text, app: app, planned: []) },
+            var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly, confirmed: confirmed,
+                                      axInsert: { self.axType(text, app: app, planned: [], confirmed: confirmed) },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
             return out
         default:
             return fail("bad_command: not an element command")
         }
+    }
+
+    /// Typing, or Return or Space, into a password field without the user's
+    /// yes on that line. Nothing is posted; the brain asks and sends the line
+    /// again with `confirmed`.
+    public static let secureFieldRefusal = ExecOutcome(ok: false, error: "secure_field", via: "none",
+                                                       observed: ["detail": "the focused field is a password field or could not be read; nothing was posted"])
+
+    /// Lines that put keys into the focused field: typing, paste, Return with any
+    /// modifiers (Cmd+Return can submit a form too), and Space with Shift at
+    /// most, pressed or held (Space presses what has focus; Cmd+Space and
+    /// Control+Space are system shortcuts, checked by the brain's gate).
+    static func goesToFocusedField(_ cmd: Command, held: [String] = []) -> Bool {
+        func name(_ key: String) -> String { Keys.normalize(key) ?? key }
+        func pastes(_ keys: [String]) -> Bool {
+            let all = Set((held + keys).map(name))
+            return all.contains("v") && !all.isDisjoint(with: ["cmd", "rightcmd"])
+        }
+        switch cmd {
+        case .type: return true
+        case .press(let keys) where pastes(keys): return true
+        case .hold(let key) where pastes([key]): return true
+        case .press(let keys):
+            let names = keys.map(name)
+            return names.contains("return") || (names.contains("space") && names.allSatisfy { $0 == "space" || $0 == "shift" })
+        case .hold(let key): return ["return", "space"].contains(name(key))
+        default: return false
+        }
+    }
+
+    /// Whether those keys may land in a password field: the focused element
+    /// of the app keys go to (the target app in Background, the frontmost
+    /// app in Drive) is one or cannot be read, or the last background click
+    /// focused one. Only the role is read, never a value.
+    /// Replaceable in tests.
+    public lazy var typesIntoSecureField: () -> Bool = { [unowned self] in self.focusIsSecure() }
+
+    func focusIsSecure() -> Bool {
+        let pid: pid_t? = mode == .drive ? (targetApp.flatMap { Apps.find($0)?.processIdentifier } ?? frontmostPID())
+                                         : targetPID(at: nil)
+        let lastSecure = pid.map { p in lastFocused.map { $0.pid == p && $0.isSecure } ?? false } ?? false
+        return Self.secureOrUnread(pid: pid, lastSecure: lastSecure, read: { p in
+            SecureFieldMask.enableManualAccessibility(pid: p)  // Electron apps list their fields only then
+            return SecureFieldMask.focusedField(.app(p), Self.focusAX)
+        }, pageClean: { SecureFieldMask.checkRememberedPage($0) == .clean })
+    }
+
+    /// The capture's AX reads with the executor's longer timeout (0.2 s):
+    /// a read that times out refuses, so a slow app should get the time.
+    static let focusAX: SecureFieldMask.AXOps<AXUIElement> = {
+        var ax = SecureFieldMask.liveAX
+        ax.setTimeout = { AXUIElementSetMessagingTimeout($0, 0.2) }
+        return ax
+    }()
+
+    /// Fails closed (found in review): only a read that
+    /// finds the focus on a field that is not a password field, or nothing
+    /// focused, lets keys go without a yes. No app to read, an AX error or
+    /// timeout, a page that does not say where its focus is, or a password
+    /// field without bounds all count as a password field.
+    ///
+    /// A web page that does not say where its focus is counts as clean only
+    /// when a check of that whole page finds no password field in it (the
+    /// frame mask's own check, `SecureFieldMask.checkPage`). A review
+    /// of this rule found Space and Return on a page body asking twice per
+    /// message. A page whose content is hidden still refuses.
+    static func secureOrUnread(pid: pid_t?, lastSecure: Bool,
+                               read: (pid_t) -> SecureFieldMask.FocusedField,
+                               pageClean: (Int) -> Bool = { _ in false }) -> Bool {
+        guard let pid else { return true }
+        if lastSecure { return true }
+        switch read(pid) {
+        case .none: return false
+        case .webArea(let page): return !pageClean(page)
+        default: return true
+        }
+    }
+
+    /// The same for an element of the table (`type #N`): a password field,
+    /// or one whose role cannot be read.
+    static func mayBeSecure(_ node: AXNode) -> Bool {
+        let ax = focusAX
+        ax.setTimeout(node.element)
+        return SecureFieldMask.classify(focus: .value(node.element), role: ax.role, subrole: ax.subrole,
+                                        frame: ax.frame) != .none
     }
 
     /// `type #N`: focus the field (or click it), insert the text through AX,
@@ -1229,7 +1327,7 @@ public final class Executor {
     static let axFocusFailed = ExecOutcome(ok: false, error: "ax_focus_failed", via: "none",
                                            observed: ["detail": "the field refused AX focus; nothing was clicked or typed"])
 
-    func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false,
+    func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false, confirmed: Bool = false,
                          axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
         var clicked = false
         if !focus() {
@@ -1253,7 +1351,7 @@ public final class Executor {
         let prevPreferAX = preferAX
         preferAX = false
         defer { preferAX = prevPreferAX }
-        return execute(.type(text: text), mapping: mapping)  // keys to the focused field
+        return execute(.type(text: text), mapping: mapping, confirmed: confirmed)  // keys to the focused field
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool { waitFor(pid, frontmostPID) }
