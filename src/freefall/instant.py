@@ -1,8 +1,8 @@
 """Instant commands: a small English grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
-    hide | minimise <app>      -> open "<name>", press cmd+h (running apps only)
-    spoken macOS Drive commands can chain up to three steps (_sequence)
+    hide | minimise <app>      -> open "<name>", press cmd+h | cmd+m (running apps only)
+    spoken macOS Drive commands can chain up to three steps (_spoken_match)
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
@@ -47,6 +47,7 @@ import sys
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from urllib.parse import quote_plus
 
 from . import apps
@@ -80,7 +81,8 @@ _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
 _SPOKEN_PREFIX = re.compile(
-    r"^(?:(?:hey|um|uh|ok(?:ay)?(?:,?\s+so)?|yeah|sorry|my bad|actually|please|freefall|(?:can|could)\s+you)[,\s]+)+", re.I
+    r"^(?:(?:hey|um|uh|ok(?:ay)?(?:,?\s+so)?|yeah|sorry|my bad|actually|please|freefall|"
+    r"a|i want (?:you )?to|(?:can|could)\s+you)[,\s]+)+", re.I
 )
 _SPOKEN_SUFFIX = re.compile(r"\s(?:please|for me|now)[.!?]*$", re.I)
 _LITERAL = re.compile(r"^(?:type|dictate|ask|google|look up|search|(?:open|go to|use) .+? and search)\b", re.I)
@@ -170,7 +172,15 @@ _DRIVE_KEYS = {
     "paste": ("cmd", "v"),
     "select_all": ("cmd", "a"),
 }
-_SWITCH = re.compile(r"(?:switch to|go to|launch|start|bring up|show me) (?:the )?(.+?)(?: app)?", re.I)
+# The same app verbs apply on their own and after a join. Only "open"
+# can also take an unknown name, folder or link.
+_APP_VERBS = {
+    "open": "open", "close": "close", "quit": "quit", "exit": "quit",
+    "switch to": "switch", "go to": "switch", "launch": "switch",
+    "start": "switch", "bring up": "switch", "show me": "switch",
+    "hide": "hide", "minimize": "minimize", "minimise": "minimize",
+}
+_APP_PHRASE = re.compile(r"(" + "|".join(_APP_VERBS) + r")\s+(.+)", re.I)
 _SITES = {
     "gmail": "https://mail.google.com", "youtube": "https://www.youtube.com", "google": "https://www.google.com",
     "github": "https://github.com", "linkedin": "https://www.linkedin.com", "google maps": "https://maps.google.com",
@@ -239,10 +249,10 @@ _DRIVE_SEARCHES = (
     re.compile(r"search for (?P<q>.+)", re.I),
 )
 # "Fish and chips" is one query. A second instruction is not.
-_NEXT_ACTION = re.compile(
-    r"\band (?:please |can you |could you )?(?:open|switch|launch|start|bring|show|hide|minimi[sz]e|"
-    r"volume|louder|quieter|turn|mute|unmute|scroll|new|reload|refresh|go|back|forward|close|quit|exit|do|"
-    r"type|dictate|press|copy|paste|undo|select|pay|delete|share|buy|change|search|google|look|ask)\b", re.I,
+_NEXT_ACTION = {verb.split()[0] for verb in _APP_VERBS} | set(
+    "move put snap tile place make center centre maximize maximise calculate run execute "
+    "volume louder quieter turn mute unmute scroll new reload refresh back forward do "
+    "type dictate press copy paste undo select pay delete share buy change search google look ask".split()
 )
 _NOT_THE_WEB = re.compile(
     r"^(?:my|our|his|her|their|at|and|from|here)\b|\b(?:my|this|the|that) (?:\w+ )?(?:screen|page|window|tab|file|folder|"
@@ -274,7 +284,7 @@ def web_search(
 ) -> str | None:
     """One results URL opens a new tab without typing into the current app."""
     spoken = spoken_apps is not None
-    s = (request if spoken else " ".join(request.split())).rstrip(" .")
+    s = request.rstrip(" .!") if spoken else " ".join(request.split()).rstrip(" .")
     if spoken and len(s) > MAX_SEARCH_CHARS + 100:
         return None
     searches = _SEARCHES + _DRIVE_SEARCHES if spoken else _SEARCHES
@@ -286,10 +296,11 @@ def web_search(
     first = words.split()[0].lower() if words else ""
     if not words or len(q) > MAX_SEARCH_CHARS or not q.isprintable():
         return None
-    if _MORE_STEPS.search(words):
+    if _MORE_STEPS.search(words) or (spoken and re.search(r"\bpasswords?\b", words, re.I)):
         return None
-    if (spoken and _NEXT_ACTION.search(words)) or (not spoken and re.search(r"\band\b", words, re.I)):
-        return None
+    for tail in re.split(r"\band\b", words.lower())[1:]:
+        if not spoken or _SPOKEN_PREFIX.sub("", tail.strip()).partition(" ")[0] in _NEXT_ACTION:
+            return None
     if first in {"chrome", "maps", "docs", "drive", "sheets", "calendar", "it", "this", "that"} and len(q.split()) < 3:
         return None  # "google maps": an app or site, or something on screen
     if spoken and s.lower().startswith(("look up ", "search for ")):
@@ -450,29 +461,30 @@ def _app_name(text):
     )
 
 
-_HIDE = {"hide", "minimize", "minimise"}
-_JOIN = re.compile(r",\s*(?:(?:and then|and|then)\s+)?|\s(?:and then|and|then)\s+", re.I)
+# Named actions share the session's running-app check for hide.
+_APP_KEYS = {"hide": ("cmd", "h"), "minimize": _DRIVE_KEYS["minimize"]}
+_JOIN = re.compile(r",(?:\s*please,)?\s*(?:(?:and then|and|then)\s+)?|\s(?:and then|and|then)\s+", re.I)
 _SEARCH_START = re.compile(r"(?:google|search|look up)\s", re.I)
 _CHAIN_KEYS = {
     ("volumeup",), ("volumedown",), ("cmd", "m"), ("cmd", "t"), ("cmd", "r"), ("cmd", "["), ("cmd", "]"),
 }
 
 
-def _sequence(request, names, app, browser):
-    # Stop splitting at the search verb. The search matcher checks the rest.
+def _spoken_match(request, names, app, clause):
+    # Try intact forms first. A pair, sum or literal query can contain "and".
+    if item := clause(request, app=app):
+        return item
+    if len(request) > 320 or _LITERAL.match(request) or not _JOIN.search(request):
+        return None
+
     parts = []
     carry = None
-    while request:
-        request = _SPOKEN_PREFIX.sub("", request)
-        if not request:
-            return None
+    while len(parts) < 3:
         join = _JOIN.search(request)
-        if not parts and not join:
+        phrase = _spoken_request(request[:join.start()].strip()) if join else request
+        if not phrase:
             return None
-        phrase = request[:join.start()].strip() if join else request
-        if not phrase or (join and not request[join.end():].strip()):
-            return None
-        verb = phrase.split()[0].lower()
+        verb = phrase.split(maxsplit=1)[0].lower()
         if verb in {"type", "dictate", "ask", "press", "click", "quit", "close", "exit"}:
             return None
         name = phrase.rstrip(".!")
@@ -480,24 +492,27 @@ def _sequence(request, names, app, browser):
             verb = carry
             phrase = f"{carry} {phrase}"
         elif _SEARCH_START.match(request) or _BROWSER_SEARCH.fullmatch(request):
-            # A failed search must never become two different commands.
-            if not parts or not (url := web_search(request, browser, spoken_apps=names)):
-                return None
-            parts.append(Intent("open", text=url))
-            break
-        if join and len(parts) == 2:
-            return None
-        item = match(
-            phrase, names=names, spoken=True, drive=True, platform="macos", app=app, browser=browser, _part=True
-        )
+            # Leave the entire query to the search grammar.
+            phrase, join = request, None
+        item = clause(phrase, app=app)
         if not item:
             return None
         if item.kind == "open":
             if item.text not in names and item.text.lower() not in apps.FOLDERS and not item.text.startswith("https://"):
                 return None
             app = item.text
+        elif item.kind == "window":
+            # Keep the session's focus checks by returning one named window action.
+            if (
+                not join and len(parts) == 1 and parts[0].kind == "open"
+                and app in names and not item.keys and item.text in POSITIONS
+            ):
+                return Intent("window", text=item.text, keys=(app,))
+            return None
         elif item.kind == "press" and item.keys in _CHAIN_KEYS:
-            if item.keys == ("cmd", "m"):
+            if item.keys == _APP_KEYS["minimize"]:
+                if parts and app not in names:
+                    return None
                 app = None
         elif item.kind == "hide":
             app = None
@@ -505,10 +520,10 @@ def _sequence(request, names, app, browser):
             return None
         parts.append(item)
         if not join:
-            break
-        carry = verb if verb == "open" or verb in _HIDE else None
-        request = request[join.end():].strip()
-    return Intent("sequence", parts=tuple(parts))
+            return Intent("sequence", parts=tuple(parts))
+        carry = verb if verb == "open" or _APP_VERBS.get(verb) in _APP_KEYS else None
+        request = _spoken_request(request[join.end():].strip())
+    return None
 
 
 def match(
@@ -517,7 +532,6 @@ def match(
     names: tuple[str, ...] = (),
     spoken: bool = False,
     drive: bool = False,
-    _part: bool = False,
     pending_left: str | None = None,
     last_scroll: tuple[float, int, int] | None = None,
     now: float | None = None,
@@ -543,9 +557,21 @@ def match(
     # belong to the address. Keep multi-part requests on the planner path.
     mac = resolve_platform(platform) == "macos"
     everyday = mac and spoken and drive
-    request = _spoken_request(text.strip()) if everyday else _POLITE.sub("", text.strip())
-    if not everyday and (please := _PLEASE_SUFFIX.search(request)):
+    clause = partial(
+        _clause, names=names, mac=mac, spoken=spoken, drive=drive, everyday=everyday,
+        platform=platform, browser=browser, failed=failed, pending_left=pending_left,
+        last_scroll=last_scroll, now=now,
+    )
+    if everyday:
+        return _spoken_match(_spoken_request(text.strip()), names, app, clause)
+    request = _POLITE.sub("", text.strip())
+    if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    return clause(request, app=app)
+
+
+def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, browser, failed,
+            pending_left, last_scroll, now):
     if link := ask_claude(request, failed, literal=everyday) or web_search(
         request, browser, spoken_apps=names if everyday else None
     ):
@@ -592,17 +618,15 @@ def match(
     # Split the verb on any whitespace run, not just a literal space: pasted
     # or dictated text may carry a tab or nonbreaking space after the verb
     # ("press\tcmd+t"), which must not send the command to the model (#422).
-    verb_match = re.match(r"^(\S+)(?:\s+(.*))?$", s, re.S)
-    if verb_match is None:
-        return None
-    verb = verb_match.group(1).lower()
-    rest = (verb_match.group(2) or "").strip()
-
-    if everyday:
-        if verb == "exit":
-            verb = "quit"
-        if low == "turn the volume down":
-            low = "volume down"
+    words = s.split(maxsplit=1)
+    verb = words[0].lower()
+    rest = words[1] if len(words) == 2 else ""
+    action = None
+    if everyday and (phrase := _APP_PHRASE.fullmatch(s)):
+        action = _APP_VERBS[phrase[1].lower()]
+        verb, rest = action, phrase[2]
+    if everyday and low == "turn the volume down":
+        low = "volume down"
 
     if mac and drive:
         if low in {"volume up", "turn the volume up", "louder", "volume down", "quieter"}:
@@ -619,14 +643,6 @@ def match(
                 if intent := _app_command(verb, rest, names, spoken):
                     return intent
 
-    if everyday and verb in _HIDE and _plain_app(rest):
-        target = apps.resolve(rest, names)
-        if target and target.lower() not in {"finder", "freefall"}:
-            return Intent("hide", text=target)
-    if everyday and not _part and len(s) <= 320 and verb not in {"type", "dictate", "ask", "google", "search"}:
-        if sequence := _sequence(request, names, app, browser):
-            return sequence
-
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     if not any(q in s for q in "\"'“”‘«»"):
         # Dictation and some keyboards send decomposed accents ("atra" plus a
@@ -640,9 +656,13 @@ def match(
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
 
-    if everyday and names and (switch := _SWITCH.fullmatch(s)) and _plain_app(switch[1]):
-        if target := apps.resolve(switch[1], names):
-            return Intent("open", text=target, heard=switch[1] if switch[1].lower() != target.lower() else "")
+    if names and (action == "switch" or action in _APP_KEYS):
+        name = re.sub(r"^the | app$", "", rest, flags=re.I).strip()
+        if _plain_app(name) and (target := apps.resolve(name, names)):
+            if verb == "switch":
+                return Intent("open", text=target, heard=name if name.lower() != target.lower() else "")
+            if target.lower() != "finder" and not is_freefall(target):
+                return Intent("hide", text=target, keys=_APP_KEYS[verb])
 
     if verb == "type" and rest:
         q = _quoted(rest)
@@ -673,7 +693,9 @@ def match(
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
-        if everyday and re.search(r"\.\s|\b(?:or|but|delete|send|pay)\b", name, re.I):
+        if everyday and re.search(
+            r"^'|\.\s|\b(?:or|but|delete|send|pay|passwords?|email|message|file|run|sudo)\b", name, re.I
+        ):
             return None
         if everyday and rest.lower() in _SITES and not apps.resolve(rest, names, spelling=False):
             return Intent("open", text=_SITES[rest.lower()])
@@ -799,7 +821,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "sequence":
         return [line for item in intent.parts for line in plan(item, width, height, pointer)]
     if k == "hide":
-        return ["open " + quote(intent.text), "press cmd+h"]
+        return ["open " + quote(intent.text), "press " + "+".join(intent.keys or _APP_KEYS["hide"])]
     if k == "scroll":
         dy = intent.dy
         if intent.pages:

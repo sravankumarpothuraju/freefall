@@ -147,7 +147,9 @@ public protocol MicrophoneStreaming: AnyObject {
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission). Automatic capture checks permission first.
 public final class MicStreamer: MicrophoneStreaming {
-    let engine = AVAudioEngine()
+    var engine = AVAudioEngine()
+    private var changed: NSObjectProtocol?
+    private var restartsLeft = 0
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -162,6 +164,16 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func start() throws {
         guard !running else { return }
+        try open()
+        running = true
+        restartsLeft = Self.restarts
+    }
+
+    /// How often a microphone that macOS stopped is opened again, a second
+    /// apart, before it is left to the no-audio warning.
+    static let restarts = 5
+
+    private func open() throws {
         let input = engine.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
@@ -179,7 +191,41 @@ public final class MicStreamer: MicrophoneStreaming {
             input.removeTap(onBus: 0)
             throw error
         }
-        running = true
+        // Another app starting a call, or a headset, changes the audio setup.
+        // macOS then stops this engine without an error: the app kept saying
+        // it was listening and heard nothing until it was restarted.
+        changed = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in self?.reopen() }
+    }
+
+    private func close() {
+        if let changed { NotificationCenter.default.removeObserver(changed) }
+        changed = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        converter = nil
+    }
+
+    /// Open the microphone again after macOS stopped it. Only while someone
+    /// has it open: a mic that was turned off stays off.
+    func reopen() {
+        guard running, !engine.isRunning else { return }
+        close()
+        engine = AVAudioEngine()  // the old one keeps the old device's format
+        retry()
+    }
+
+    private func retry() {
+        guard running, !engine.isRunning else { return }
+        do {
+            try open()
+            restartsLeft = Self.restarts
+        } catch {
+            guard restartsLeft > 0 else { return }
+            restartsLeft -= 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.retry() }
+        }
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -194,10 +240,8 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func stop() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
         running = false
-        converter = nil
+        close()
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 
