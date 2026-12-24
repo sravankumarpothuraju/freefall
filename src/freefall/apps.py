@@ -16,6 +16,9 @@ _ALIASES = {
         "Claude": ("claud", "clawed", "clawd", "clod", "claude code", "claude app"),
         "Google Chrome": ("chrome", "crome", "grow"),
         "Microsoft Word": ("word",),
+        "IntelliJ IDEA Ultimate": ("intellij", "intelli j", "intellij idea"),
+        "Visual Studio Code": ("vs code",),
+        "System Settings": ("settings", "mac settings"),
     }.items()
     for alias in aliases
 }

@@ -6,6 +6,7 @@ import math
 import os
 import uuid
 from contextlib import suppress
+from dataclasses import replace
 from io import BytesIO
 
 from PIL import Image
@@ -145,6 +146,19 @@ class WireGate(SafetyGate):
 
         self.held = session.held
         self.line = session.typed_line
+
+    def front_name(self) -> str | None:
+        name = self.s.target_app
+        if not name and self.s.mode != "background":
+            # In Background keys go to the last opened app, not the one in front.
+            name = self.s.state.get("frontmost_app")
+        return name if isinstance(name, str) else ""
+
+    def ordered_verdict(self, cmd, v):
+        v = super().ordered_verdict(cmd, v)
+        if (why := getattr(self.s, "must_ask", "")) and v.action != "deny" and not v.force:
+            v = replace(v, action="confirm", reason=why, force=True)
+        return v
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -310,6 +324,9 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        # After any question to the user, who may have changed the app or tab.
+        if (check := getattr(s, "still_right", None)) and (why := await check()):
+            return ExecResult(cmd, error=why)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":

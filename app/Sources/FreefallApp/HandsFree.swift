@@ -61,10 +61,14 @@ extension AppState {
             client?.endAudio(end)
         }
         client.events.audioHeard = { [weak self, weak client] heard in
-            guard let self, self.session === client, self.handsFree else { return }
+            guard let self, self.session === client else { return }
+            // Before the check below: after push to talk only the wake phrase listens.
+            if heard.close, heard.text.lowercased().split(whereSeparator: { !$0.isLetter }) == ["mic", "off"] {
+                self.wakePaused = true
+                self.stopWaiting()
+            }
+            guard self.handsFree else { return }
             if heard.close {
-                let words = heard.text.lowercased().split { !$0.isLetter }
-                if words == ["mic", "off"] { self.wakePaused = true }
                 self.stopListening()
             } else { self.overlay.model.transcript(heard.text) }
         }

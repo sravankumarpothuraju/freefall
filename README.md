@@ -60,6 +60,7 @@
 > | Window control by voice: halves, maximize, "chat on the left and code on the right", "clean up my screen" | Moving one window took 12 s; two windows of one app could not be arranged | [#40](https://github.com/sravankumarpothuraju/freefall/pull/40) |
 > | Window sizes by voice ("make the left a little bigger", "60/40"), and finished steps are not repeated | Dragging a window edge failed, and a finished move ran again until told to stop | [#41](https://github.com/sravankumarpothuraju/freefall/pull/41) |
 > | ChatGPT-plan steps are faster, 146 phrasings are a fixed test list, the microphone reopens after audio changes, and pasting into a password field asks | A step took 3.7 s; 24 of the phrasings were not understood; hands-free could show "listening" and hear nothing | [#42](https://github.com/sravankumarpothuraju/freefall/pull/42) |
+> | Everyday Mac, IntelliJ, Claude and Chrome tab requests run from one shortcut table, and commit, push and closing a tab always ask first | On a list of 161 everyday phrasings, 55 were understood and 17 did the wrong thing, such as "open OrderService class" looking for an app | Branch `developer-commands` |
 >
 > Everything else in this README describes the original project.
 

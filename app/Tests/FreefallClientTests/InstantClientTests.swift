@@ -90,11 +90,15 @@ import Testing
         let web = try #require(URL(string: ask))
         #expect(try opened(ask, installed: app) == .link(url: URL(string: "claude://claude.ai/new?q=a+b%3F")!, browser: app))
         #expect(try opened(ask, installed: nil) == .link(url: web, browser: nil))
+        #expect(try opened("https://claude.ai/code?q=a", installed: app)
+            == .link(url: URL(string: "claude://code/new?q=a")!, browser: app))
+        #expect(try opened("https://claude.ai/code", installed: app)
+            == .link(url: URL(string: "claude://code/new")!, browser: app))
         // A session bound to a browser stays in that browser.
         #expect(try opened(ask, installed: app, target: "Safari")
             == .link(url: web, browser: URL(fileURLWithPath: "/Applications/Safari.app")))
         // Every other address stays a web page, and the brain cannot send the app's own links.
-        for other in ["https://claude.ai/new?q=a&folder=/x", "https://claude.ai/login", "https://claude.ai.evil.com/new?q=a",
+        for other in ["https://claude.ai/new?q=a&folder=/x", "https://claude.ai/login", "https://claude.ai/code?folder=/x", "https://claude.ai.evil.com/new?q=a",
                       "http://claude.ai/new?q=a", "https://claude.ai:444/new?q=a", "https://claude.ai/new?q=a#x"] {
             #expect(try opened(other, installed: app) == .link(url: URL(string: other)!, browser: nil))
         }

@@ -45,12 +45,14 @@ public enum OpenTarget: Equatable, Sendable {
     /// `https://claude.ai/new?q=...` as the link the Claude app takes, so "ask
     /// Claude" lands in the app rather than a browser. Only a new chat with a
     /// filled-in question: `claude:` is never accepted from the brain.
+    /// `https://claude.ai/code` is the same for a new Claude Code session.
     public static func claudeAppURL(_ url: URL) -> URL? {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.scheme?.lowercased() == "https", parts.host?.lowercased() == "claude.ai",
-              parts.port == nil, parts.path == "/new", parts.fragment == nil,
+              parts.port == nil, ["/new", "/code"].contains(parts.path), parts.fragment == nil,
               (parts.queryItems ?? []).allSatisfy({ $0.name == "q" }) else { return nil }
         parts.scheme = "claude"
+        if parts.path == "/code" { (parts.host, parts.path) = ("code", "/new") }
         return parts.url
     }
 

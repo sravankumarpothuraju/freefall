@@ -78,6 +78,13 @@ public enum Keys {
         return keys.isEmpty ? nil : keys
     }
 
+    /// A real arrow key always carries the fn and keypad flags. macOS wants
+    /// them for its own shortcuts: ⌃→ (next desktop) and ⌃↑ (all windows).
+    public static func arrowFlags(_ key: String, flags: UInt64) -> UInt64 {
+        guard ["left", "right", "up", "down"].contains(key), flags & (modifierFlags["control"] ?? 0) != 0 else { return 0 }
+        return 0x0080_0000 | 0x0020_0000
+    }
+
     public static func flags<S: Sequence>(for keys: S) -> UInt64 where S.Element == String {
         keys.reduce(0) { $0 | (modifierFlags[$1] ?? 0) }
     }

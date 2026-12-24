@@ -27,6 +27,10 @@
     open <browser> and search for X
                                -> open "https://www.google.com/search?q=X"
                                   (spoken Drive searches use the default browser for any browser name)
+    save, mute, run, commit, third tab ...  -> one table: shortcuts.py (spoken macOS Drive)
+    go to line 42              -> press cmd+l, type "42", press return (in an IDE)
+    go to the Gmail tab | what tabs are open  -> Chrome is asked directly (chrome_tabs.py)
+    open Claude Code | tell Claude to X | talk to Claude  -> the Claude app
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
     another page | one more page -> the same scroll again within 15 s, else one page down
@@ -50,7 +54,7 @@ from dataclasses import dataclass
 from functools import partial
 from urllib.parse import quote_plus
 
-from . import apps
+from . import apps, chrome_tabs, shortcuts
 from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
@@ -177,14 +181,24 @@ _DRIVE_KEYS = {
 _APP_VERBS = {
     "open": "open", "close": "close", "quit": "quit", "exit": "quit",
     "switch to": "switch", "go to": "switch", "launch": "switch",
-    "start": "switch", "bring up": "switch", "show me": "switch",
+    "start": "switch", "bring up": "switch", "show me": "switch", "take me to": "switch",
     "hide": "hide", "minimize": "minimize", "minimise": "minimize",
 }
 _APP_PHRASE = re.compile(r"(" + "|".join(_APP_VERBS) + r")\s+(.+)", re.I)
 _SITES = {
     "gmail": "https://mail.google.com", "youtube": "https://www.youtube.com", "google": "https://www.google.com",
     "github": "https://github.com", "linkedin": "https://www.linkedin.com", "google maps": "https://maps.google.com",
+    "netflix": "https://www.netflix.com", "amazon": "https://www.amazon.com",
 }
+GMAIL = _SITES["gmail"]
+UNREAD = GMAIL + "/mail/u/0/#search/is%3Aunread"
+# Requests as shortcuts.words() writes them.
+_PLACES = {
+    **{f"{verb} gmail": GMAIL for verb in ("check", "show", "show me", "open", "go to")},
+    **{f"{verb} unread {mail}": UNREAD for verb in ("check", "show", "show me", "open")
+       for mail in ("emails", "email", "mails", "mail")},
+}
+_LOCALHOST = re.compile(r"(?:open|go to) local ?host(?: port)?[ :](\d{2,5})", re.I)
 
 # Browser app names as the clients report them (macOS localizedName, the
 # Windows and Linux target's name), lowercased, without ".exe".
@@ -362,6 +376,50 @@ def ask_claude(
     return CLAUDE + "?q=" + quote_plus(m["q"])
 
 
+CLAUDE_CODE = "https://claude.ai/code"  # the Mac app opens it as claude://code/new
+_CLAUDE_NAME = r"(?:claude|claud|clawed|clawd|clod)"
+_CLAUDE_OPEN = re.compile(
+    rf"(?:open|start|launch|go to|switch to|take me to) (?:a )?(?:new )?{_CLAUDE_NAME} (code|chat)(?: chat| session)?",
+    re.I,
+)
+_CLAUDE_VOICE = re.compile(
+    rf"(?:(?:talk|speak) to|(?:start|open) (?:a )?voice (?:call|chat|mode) (?:with|in)) {_CLAUDE_NAME}(?: (code|chat))?",
+    re.I,
+)
+_CLAUDE_TELL = re.compile(
+    rf"(?:tell {_CLAUDE_NAME}( code)?(?: to)?"
+    rf"|ask {_CLAUDE_NAME}( code)(?: to)?"
+    rf"|(?:open|go to|switch to) {_CLAUDE_NAME}( code)?(?: chat)? and (?:ask|tell)(?: it| {_CLAUDE_NAME})?(?: to)?"
+    rf"|(?:open|go to|switch to) {_CLAUDE_NAME}( code)?(?: chat)? and(?= (?:search|look up|explain|find)\b)"
+    rf"|search {_CLAUDE_NAME}( code)? for) (?P<q>.+)", re.I,
+)
+_DIAGRAM = re.compile(
+    r"(?:show|draw|give|make|open)(?: me)? (?:a |the )?diagram (?P<q>(?:of|for|about|showing) .+)", re.I
+)
+# "... without Claude", "... in Excalidraw": the user named how, so the model decides.
+_NOT_CLAUDE = re.compile(r"\b(?:without|don'?t|do not|not|never|offline|locally|private|using|with|in)\b", re.I)
+_POINTS_AT_SCREEN = re.compile(r"\b(?:this|that|it|these|those|here|my|screen)\b", re.I)
+
+
+def claude_link(request: str) -> tuple[str, bool] | None:
+    """(address, True to talk) for the Claude app. It only fills the words in;
+    the user sends them. "Send this to Claude" is not here: what "this" is
+    needs the screen."""
+    s = request.rstrip(" .!")
+    if len(s) > 1000 or not s.isprintable():
+        return None
+    if m := _CLAUDE_OPEN.fullmatch(s):
+        return (CLAUDE_CODE if m[1].lower() == "code" else CLAUDE), False
+    if m := _CLAUDE_VOICE.fullmatch(s.rstrip("?")):
+        return (CLAUDE_CODE if (m[1] or "").lower() == "code" else CLAUDE), True
+    if m := _CLAUDE_TELL.fullmatch(s):
+        code = any(m.groups()[:5])
+        return (CLAUDE_CODE if code else CLAUDE) + "?q=" + quote_plus(m["q"].strip()), False
+    if (m := _DIAGRAM.fullmatch(s)) and not _POINTS_AT_SCREEN.search(m["q"]) and not _NOT_CLAUDE.search(s):
+        return CLAUDE + "?q=" + quote_plus("Draw a diagram " + m["q"]), False
+    return None
+
+
 def default_browser() -> str | None:
     """This Mac's default browser (its path); None elsewhere or when unknown."""
     if sys.platform != "darwin":
@@ -402,6 +460,7 @@ class InstantError(ValueError):
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open | pair | quit | hide | sequence | ask | scroll | press | click | type | repeat | sum | tile | window | resize
+    # | tabs | talk | line
     text: str = ""  # open: the name; type: the text; sum: the keys
     keys: tuple[str, ...] = ()  # press: the chord; tile: the left and the right app
     dx: int = 0
@@ -412,6 +471,7 @@ class Intent:
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     parts: tuple[Intent, ...] = ()  # two or three independently matched commands
     heard: str = ""  # original app name for the history note
+    app: str = ""  # press, line: keys that are right only in this app
 
 
 def _quoted(s: str) -> str | None:
@@ -461,6 +521,8 @@ def _app_name(text):
     )
 
 
+# An app's other name that is also an ordinary word: "open word", not "word".
+_BARE_WORDS = frozenset({"note", "word", "grow", "settings"})
 # Named actions share the session's running-app check for hide.
 _APP_KEYS = {"hide": ("cmd", "h"), "minimize": _DRIVE_KEYS["minimize"]}
 _JOIN = re.compile(r",(?:\s*please,)?\s*(?:(?:and then|and|then)\s+)?|\s(?:and then|and|then)\s+", re.I)
@@ -572,6 +634,20 @@ def match(
 
 def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, browser, failed,
             pending_left, last_scroll, now):
+    if everyday:
+        if to_claude := claude_link(request):
+            return Intent("talk" if to_claude[1] else "open", text=to_claude[0])
+        said = shortcuts.words(request)
+        if (place := _PLACES.get(said)) and not apps.resolve("gmail", names, spelling=False):
+            return Intent("open", text=place)
+        if (local := _LOCALHOST.fullmatch(said)) and 1 <= int(local[1]) <= 65535:
+            return Intent("open", text=f"http://localhost:{int(local[1])}")
+        if number := shortcuts.line_number(request, app):
+            return Intent("line", text=number, app=app)
+        if keys := shortcuts.match(request, app, is_browser(app)):
+            return Intent("press", keys=keys[0], app=app if keys[1] else "")
+        if tab := chrome_tabs.parse(request.rstrip(" .!?")):
+            return Intent("tabs", text=tab.kind, heard=tab.name)
     if link := ask_claude(request, failed, literal=everyday) or web_search(
         request, browser, spoken_apps=names if everyday else None
     ):
@@ -656,6 +732,10 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
 
+    # Only the name: "WhatsApp." A name heard almost right is not enough here.
+    if everyday and low not in _BARE_WORDS and _plain_app(s) and (target := apps.resolve(s, names, spelling=False)):
+        return Intent("open", text=target)
+
     if names and (action == "switch" or action in _APP_KEYS):
         name = re.sub(r"^the | app$", "", rest, flags=re.I).strip()
         if _plain_app(name) and (target := apps.resolve(name, names)):
@@ -704,6 +784,10 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
             target = target or apps.resolve(name, names)
             if target:
                 return Intent("open", text=target, heard=heard if heard.lower() != target.lower() else "")
+        if everyday and names and len(rest.split()) > 1 and rest.lower() not in apps.FOLDERS and not (
+            rest.lower().endswith(" folder") and name.lower() in apps.FOLDERS
+        ):
+            return None  # not an app, folder or site here: "open OrderService class"
         return Intent("open", text=name)
 
     m = _SCROLL.match(low)
@@ -829,6 +913,9 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [f"scroll {x} {y} {intent.dx} {dy}"]
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
+    if k == "line":
+        # Its small window needs a moment before it takes keys.
+        return ["press cmd+l", "wait 400", "type " + quote(intent.text), "press return"]
     if k == "press":
         return ["press " + "+".join(intent.keys)] * intent.count
     if k in ("pair", "quit"):
@@ -854,7 +941,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "tile":
         left, right = intent.keys
         return ["open " + quote(left), LEFT, "open " + quote(right), RIGHT]
-    if k == "open":
+    if k in ("open", "talk"):
         if error := link_error(intent.text):
             raise InstantError(error)
         if len(intent.text) > MAX_LINK_CHARS:

@@ -21,7 +21,7 @@ def match(text, *, names=NAMES, spoken=True, drive=True, platform="macos"):
 @pytest.mark.parametrize("name, aliases", [
     ("Notes", "nodes|note"),
     ("RustDesk", "rush desk|rust disk|rusted disk|rusty desk|Rushdesk"),
-    ("Claude", "claud|clawed|clawd|clod|claude code|claude app"),
+    ("Claude", "claud|clawed|clawd|clod|claude app"),
     ("Google Chrome", "chrome|crome"),
     ("Microsoft Word", "word"),
 ])
@@ -30,6 +30,16 @@ def test_aliases(name, aliases):
         assert apps.resolve(alias, NAMES) == name
         assert apps.resolve(alias, ()) is None
         assert match("open " + alias).text == name
+
+
+def test_claude_code_is_a_place_in_the_claude_app():
+    assert apps.resolve("claude code", NAMES) == "Claude"
+    assert match("open claude code").text == instant.CLAUDE_CODE
+
+
+def test_a_late_name_opens_the_app():
+    # After 45 s "Chrome" no longer answers "which app on the right?".
+    assert match("Chrome").text == "Google Chrome"
 
 
 def test_exact_before_alias_and_spelling_margin():
@@ -75,7 +85,7 @@ def test_only_spoken_apps_change():
     assert match("open nodes", spoken=False).text == "nodes"
     assert match("open nodes", names=()).text == "nodes"
     assert match("open nodes", platform="windows").text == "nodes"
-    assert match("open nodes folder").text == "nodes"
+    assert match("open nodes folder") is None  # no such app or folder here: the model looks
     assert match("open ~/nodes").text == "~/nodes"
     assert match("open nodes.com").text == "https://nodes.com"
     assert match('open "nodes"') is None
@@ -258,7 +268,6 @@ def test_installed_names_only_on_mac_cached_for_a_minute(monkeypatch):
 
 
 @pytest.mark.parametrize("spoken, age, text", [
-    (True, 46, "Chrome"),
     (False, 1, "Chrome"),
     (True, 1, "open Rushdesk and connect to my PC"),
     (False, 1, "open Rushdesk and connect to my PC"),

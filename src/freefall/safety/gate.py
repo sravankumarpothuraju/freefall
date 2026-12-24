@@ -83,6 +83,7 @@ from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
+from ..shortcuts import is_ide
 from ..types import Frame
 from .terminal import ask_line
 
@@ -839,6 +840,10 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
 CLOSE_REASON = "quits or closes"
+# In a JetBrains IDE these open the commit and push windows (cmd+shift+k and
+# cmd+option+k contain it). They ask even with confirmations off, like a close.
+IDE_COMMIT_COMBO = {"cmd", "k"}
+COMMIT_REASON = "commits or pushes code"
 
 
 # $'...' as bash reads it (ANSI-C quoting). One linear scan per string, no
@@ -2837,6 +2842,8 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
+        if v.action != "deny" and not v.force and (commits := self.commits(cmd)):
+            v = replace(v, action="confirm", reason=commits, force=True)
         if v.action == "confirm" and not self.confirmations and not v.force:
             closes = self.closes(cmd)
             if closes:
@@ -2879,6 +2886,24 @@ class SafetyGate:
         if len(line) > TYPED_LINE_CAP:
             line, self.typed_overflow = line[-TYPED_LINE_CAP:], True
         self.typed_line = line
+
+    def front_name(self) -> str | None:
+        """The name of the app keys go to; "" when the server's gate cannot
+        tell; None where nothing reports it (the terminal's gate)."""
+        return None
+
+    def commits(self, cmd: Command) -> str | None:
+        """The reason when the line, with the keys held now, is the IDE's
+        commit or push shortcut. Read when the line is about to run, so an
+        `open "IntelliJ IDEA"` just before it counts."""
+        front = self.front_name() if self.platform == "macos" else None
+        if front is None or (front and not is_ide(front)):
+            return None  # an unknown app may be the IDE, so that one asks
+        chords = [self.keys_down(cmd)]
+        if cmd.verb in TEXT_VERBS and self.held_keys() & CHORD_MODIFIERS:
+            chords += [self.held_keys() | {typed_key(ch)} for ch in cmd.args["text"]]
+        hit = next((c for c in chords if IDE_COMMIT_COMBO <= c), None)
+        return f"{COMMIT_REASON}: {'+'.join(sorted(hit))}" if hit else None
 
     def closes(self, cmd: Command) -> str | None:
         """The close reason when the line, with the keys held now, quits an
