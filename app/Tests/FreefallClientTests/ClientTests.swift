@@ -53,10 +53,11 @@ import Testing
     @Test func elementCommandsAreRefusedOutsideTheTargetApp() {
         let node = AXNode.application(pid: 1)  // launchd: never acted on, only its pid is read
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: 1)
-        // No target app: no element command runs, in any mode (Guide refuses it before looking).
+        // No target app: only Drive may act, and only on the front app, never this one
+        // (Guide refuses it before looking).
         for mode in InputMode.allCases {
             let out = Executor(mode: mode).executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil)
-            #expect(!out.ok && out.error == (mode == .guide ? Executor.guideRefusal : "no_target_app") && out.planned.isEmpty)
+            #expect(!out.ok && out.error == (mode == .guide ? Executor.guideRefusal : mode == .drive ? "off_target_element" : "no_target_app") && out.planned.isEmpty)
         }
         // The element belongs to another process than the target: refused before any AX read or action.
         let finder = Executor(mode: .background, targetApp: "com.apple.finder")
@@ -67,6 +68,36 @@ import Testing
         // Element lines never run through the pixel path.
         let out = Executor(mode: .dryRun).execute(.pressElement(n: 1), mapping: nil)
         #expect(!out.ok && out.error?.hasPrefix("bad_command") == true)
+    }
+
+    /// The mouse fallback clicks only where the front app's own window is on top.
+    @Test func aCoveredControlIsNeverClicked() {
+        var out: [StackedWindow] = []
+        let ex = Executor(mode: .drive)
+        ex.frontmostPID = { getpid() }
+        ex.stackAround = { _ in out }
+        let mine = StackedWindow(x: 0, y: 0, w: 100, h: 100, isTarget: true, owner: "Test")
+        let other = StackedWindow(x: 0, y: 0, w: 50, h: 50, isTarget: false, owner: "Other")
+        #expect(!ex.ownWindowOnTop(at: CGPoint(x: 10, y: 10), pid: getpid()))  // no window seen
+        out = [other, mine]
+        #expect(!ex.ownWindowOnTop(at: CGPoint(x: 10, y: 10), pid: getpid()))
+        #expect(ex.ownWindowOnTop(at: CGPoint(x: 80, y: 80), pid: getpid()))
+        ex.frontmostPID = { 1 }
+        #expect(!ex.ownWindowOnTop(at: CGPoint(x: 80, y: 80), pid: getpid()))
+    }
+
+    /// Without a target app the table is the front app's, in Drive only: a
+    /// control of an app that is no longer in front is never pressed.
+    @Test func withoutATargetOnlyTheFrontAppsControlsArePressed() {
+        let node = AXNode.application(pid: getpid())
+        let snap = ElementSnapshot(role: "AXButton", name: "Run", frame: [0, 0, 10, 10], enabled: true, pid: getpid())
+        let ex = Executor(mode: .drive)
+        ex.frontmostPID = { 1 }
+        #expect(ex.executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil).error == "off_target_element")
+        ex.frontmostPID = { nil }
+        #expect(ex.executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil).error == "no_target_app")
+        ex.frontmostPID = { getpid() }  // the right app: it is read again before anything is pressed
+        #expect(ex.executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil).error == "stale_target")
     }
 
     @Test func driveTypeIntoElementNeverSendsKeysToAnotherApp() {

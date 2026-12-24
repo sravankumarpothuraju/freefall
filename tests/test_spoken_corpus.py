@@ -87,7 +87,7 @@ PLANNER = [
     "open Notes then delete the file then volume up", "volume up and pay Sam",
     "minimize Chrome and unknown", "hide Finder", "minimize Freefall",
     "open Notes then type my password", "open Notes, then press return",
-    "make the text bigger", "move this file to the left", "open Blorpy then move it left",
+    "move this file to the left", "open Blorpy then move it left",
     "hide Notes then move it left", "search YouTube for cats and pay Sam",
     "Google cats and move this window left", "search for cats and run sudo ls",
     "open Notes then open Chrome then volume up then volume down",

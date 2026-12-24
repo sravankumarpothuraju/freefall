@@ -86,6 +86,11 @@ public final class Executor {
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
         guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        return self.stackAround(pid)
+    }
+
+    /// The same, for the app that owns `pid`. Replaceable in tests.
+    public lazy var stackAround: (pid_t) -> [StackedWindow] = { [unowned self] pid in
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -308,7 +313,8 @@ public final class Executor {
 
     /// `confirmed`: the user said yes to this line (`WireCommand.confirmed`).
     /// Without it, typing into a password field is refused (`secure_field`).
-    public func execute(_ cmd: Command, mapping: Mapping?, placementStop: DispatchSemaphore? = nil, confirmed: Bool = false) -> ExecOutcome {
+    public func execute(_ cmd: Command, mapping: Mapping?, placementStop: DispatchSemaphore? = nil, confirmed: Bool = false,
+                        stillAimed: (() -> Bool)? = nil) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -445,6 +451,10 @@ public final class Executor {
             // in front since the first check, so look at its field again.
             if !confirmed, keyGuard != nil, Self.goesToFocusedField(cmd, held: held.keys), typesIntoSecureField() {
                 return Self.secureFieldRefusal
+            }
+            if let stillAimed {
+                let others = keyGuard
+                keyGuard = { (others?() ?? true) && stillAimed() }
             }
             let t = clock.now()
             do {
@@ -941,6 +951,8 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
+        var cold = false
+        if mode == .drive, case .app(let path) = target { cold = runningPID(path) == nil }
         if let err = performOpen(target, mode == .drive) { return fail(err) }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
@@ -975,7 +987,7 @@ public final class Executor {
         // macOS's own `open` tool is not held back, so it gets one more go;
         // if focus still does not move, say so instead of reporting success.
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path), frontmostPID() != pid {
-            if !waitFrontmost(pid) {
+            if !waitFrontmost(pid, atLeast: cold ? coldFrontWait : 0) {
                 forceActivate(path)
                 if !waitFrontmost(pid) { return fail(Self.openNotFrontmost) }
             }
@@ -1006,7 +1018,8 @@ public final class Executor {
         // A launch can precede both the running app list and its first AX window.
         // Never fall back to the previous front window while that app starts.
         var pid = openedApp?.pid ?? (pendingWindowPath == nil ? frontmostPID() : nil)
-        let deadline = DispatchTime.now() + 1.5
+        // A cold start (Chrome, an IDE) takes seconds to show its window.
+        let deadline = DispatchTime.now() + (pendingWindowPath != nil || openedApp != nil ? windowWait : 1.5)
         let window: PlacedWindow
         let old: CGRect
         while true {
@@ -1017,7 +1030,11 @@ public final class Executor {
                 pendingWindowPath = nil
             }
             if let pid {
-                guard pid != ownPID else { return fail(Self.windowNotMoved) }
+                if pid == ownPID {
+                    let t = clock.now()
+                    return placeOwnWindow(side)
+                        ? ExecOutcome(ok: true, via: "own-window", postedAt: t, planned: planned) : fail(Self.windowNotMoved)
+                }
                 if let candidate = frontWindow(pid), let frame = candidate.frame, !frame.isEmpty {
                     window = candidate
                     old = frame
@@ -1049,6 +1066,12 @@ public final class Executor {
     }
 
     static let windowNotMoved = "window_not_moved"
+
+    /// How long an app that was just opened may take to show a window.
+    var windowWait = 6.0
+    /// How long a cold start may take to come to the front.
+    var coldFrontWait = 6.0
+    var placeOwnWindow: (ScreenHalf) -> Bool = { OwnWindow.place($0) }
 
     /// The front window of an app. Replaceable in tests.
     var frontWindow: (pid_t) -> PlacedWindow? = { pid in
@@ -1138,6 +1161,23 @@ public final class Executor {
         }
     }
 
+    /// The app `pid` is in front and its own window is the top one at `p`.
+    func ownWindowOnTop(at p: CGPoint, pid: pid_t) -> Bool {
+        frontmostPID() == pid && stackAround(pid).first { $0.contains(Double(p.x), Double(p.y)) }?.isTarget == true
+    }
+
+    /// Nothing else of the same app (a dialog) covers `node` at `p`: what is
+    /// there is the element itself or something inside it.
+    func onTop(_ node: AXNode, at p: CGPoint, of app: AXNode) -> Bool {
+        var hit = app.element(at: p)
+        for _ in 0..<8 {
+            guard let h = hit else { return false }
+            if CFEqual(h.element, node.element) { return true }
+            hit = h.parent
+        }
+        return false
+    }
+
     // MARK: element commands (press #N, type #N "...", focus #N)
 
     /// Act on an element of an `ax.elements` table. Refuses an element that
@@ -1160,7 +1200,9 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+        // Without a target app (Drive only) the table is the front app's.
+        let owner = targetApp.map { Apps.find($0)?.processIdentifier } ?? (mode == .drive ? frontmostPID() : nil)
+        guard let pid = owner else { return fail("no_target_app") }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
@@ -1195,17 +1237,27 @@ public final class Executor {
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }
+            if targetApp == nil {
+                // A click lands on whatever window is on top there: only on
+                // this app's own, and only while it is still in front.
+                guard ownWindowOnTop(at: p, pid: pid), onTop(node, at: p, of: app) else { return fail("off_target_element") }
+            }
             switch c {
             case .click: return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
             default: return execute(c, mapping: m)
             }
         }
 
+        // Reading the element takes time: the user may have switched meanwhile.
+        if targetApp == nil, frontmostPID() != pid { return fail("off_target_element") }
         switch cmd {
         case .pressElement:
             if node.isText {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
-            } else if node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
+            } else if node.actions.contains(kAXPressAction) {
+                // Reading the element took time: the user may have switched.
+                if targetApp == nil, frontmostPID() != pid { return fail("off_target_element") }
+                guard node.perform(kAXPressAction) else { return atCenter(.click(x: 0, y: 0, button: .left, count: 1)) }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
             }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
@@ -1354,10 +1406,12 @@ public final class Executor {
         return execute(.type(text: text), mapping: mapping, confirmed: confirmed)  // keys to the focused field
     }
 
-    func waitFrontmost(_ pid: pid_t) -> Bool { waitFor(pid, frontmostPID) }
+    func waitFrontmost(_ pid: pid_t, atLeast: Double = 0) -> Bool {
+        waitFor(pid, frontmostPID, max(frontmostWait, atLeast))
+    }
 
-    private func waitFor(_ pid: pid_t, _ current: () -> pid_t?) -> Bool {
-        let deadline = Date().addingTimeInterval(frontmostWait)
+    private func waitFor(_ pid: pid_t, _ current: () -> pid_t?, _ wait: Double? = nil) -> Bool {
+        let deadline = Date().addingTimeInterval(wait ?? frontmostWait)
         while true {
             if current() == pid { return true }
             if !(Date() < deadline) { return false }  // `<` only: see #1167

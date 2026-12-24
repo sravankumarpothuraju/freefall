@@ -1,0 +1,109 @@
+"""Known commands by how they sound: "Goto class", "Step in tool", "Next, Deb".
+
+Speech-to-text writes accents and short commands almost right. The whole
+request is compared with the commands that make sense in the app in front, by
+spelling and by consonant sounds. Only a close, clear winner runs, and never
+one that closes, cuts, commits or pushes: those must be heard exactly. A near
+miss becomes a hint for the model.
+"""
+
+from __future__ import annotations
+
+import re
+from difflib import SequenceMatcher
+from functools import lru_cache
+
+from . import shortcuts
+
+RUN, HINT, LEAD = 0.80, 0.62, 0.05
+# Heard almost right is not enough for these.
+_EXACT = re.compile(r"\b(?:close|quit|cut|commit|push|delete|remove|stop|replace|print|save|minimi[sz]e|hide|paste|mute|resume|run|debug)\b")
+# "No refresh" is not "refresh".
+_NOT = re.compile(r"\b(?:no|not|don|dont|do not|never|nope|cancel|wait|without|stop)\b")
+_GENERAL = (
+    "undo|redo|copy|paste|select all|save|new tab|next tab|previous tab|scroll down|scroll up|scroll down a little|"
+    "scroll up a little|page down|page up|zoom in|zoom out|volume up|volume down|take a screenshot|"
+    "show all windows|next window|switch window"
+).split("|")
+_BROWSER = ("go back|go forward|refresh|reload|find|new window|last tab|open developer tools|hard refresh|"
+            "first tab|second tab|third tab|fourth tab|fifth tab|scroll to the top|scroll to the bottom").split("|")
+_JOINED = (
+    (re.compile(r"^[\s–—-]+"), ""),
+    (re.compile(r"\bgoto\b", re.I), "go to"),
+    (re.compile(r"\bbreak points?\b", re.I), "breakpoint"),
+    (re.compile(r"\bre[ -](do|name|format|factor|fresh|load|sume)\b", re.I), r"re\1"),
+    (re.compile(r"\bun[ -](do|comment|mute)\b", re.I), r"un\1"),
+    (re.compile(r"\bscreen shot\b", re.I), "screenshot"),
+    (re.compile(r"\bwhat'?s app\b", re.I), "WhatsApp"),
+    (re.compile(r"\bbook mark\b", re.I), "bookmark"),
+    (re.compile(r"\bfull ?screen\b", re.I), "full screen"),
+)
+_CONTENT = re.compile(r"\b(?:type|dictate|ask|search|google|look up|write|say)\b|://|\w\.\w", re.I)
+_CLASS = {c: n for n, cs in enumerate(("bfpvw", "cgjkqsxz", "dt", "l", "mn", "r"), 1) for c in cs}
+
+
+def joined(request: str) -> str:
+    """Words speech-to-text joins or splits, as the commands write them."""
+    if len(request) > 60 or any(q in request for q in "\"“”‘") or _CONTENT.search(request):
+        return request  # the words may be content
+    request = request.replace("’", "'")
+    for pattern, to in _JOINED:
+        request = pattern.sub(to, request)
+    return request
+
+
+@lru_cache(maxsize=1024)
+def _letters(text: str) -> str:
+    return "".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+@lru_cache(maxsize=1024)
+def _sound(text: str) -> str:
+    out = [_CLASS.get(c, 0) for c in _letters(text)]
+    return "".join(str(c) for i, c in enumerate(out) if c and (i == 0 or c != out[i - 1]))
+
+
+def alike(a: str, b: str, least: float = 0.0) -> float:
+    """0 to 1; 0.0 at once when it cannot reach `least`."""
+    spelling = SequenceMatcher(None, _letters(a), _letters(b))
+    if 0.55 * spelling.quick_ratio() + 0.45 < least:
+        return 0.0
+    spelled = spelling.ratio()
+    if 0.55 * spelled + 0.45 < least:
+        return 0.0
+    return 0.55 * spelled + 0.45 * SequenceMatcher(None, _sound(a), _sound(b)).ratio()
+
+
+def closest(request: str, app: str | None, browser: bool) -> tuple[str, float, bool] | None:
+    """(command, likeness, clear winner) among what makes sense in `app`."""
+    said = " ".join(re.findall(r"[a-z0-9]+", request.lower()))
+    if not 3 <= len(said) <= 40 or len(said.split()) > 6 or _NOT.search(said):
+        return None
+    phrases = {p: p for p in _GENERAL + (_BROWSER if browser else [])}
+    phrases |= {p: keys for p, keys in shortcuts.phrases(app, browser).items() if "control" not in keys[:1] or "cmd" in keys}
+    scored = sorted(((alike(said, p, HINT - LEAD), p) for p in phrases), reverse=True)
+    best, phrase = scored[0]
+    rival = next((s for s, p in scored[1:] if phrases[p] != phrases[phrase]), 0.0)
+    return phrase, best, best - rival >= LEAD
+
+
+def command(request: str, app: str | None, browser: bool) -> str | None:
+    """The command to run instead of what was heard, or None."""
+    found = closest(request, app, browser)
+    if not found or not found[2] or found[1] < RUN or _EXACT.search(found[0]) or len(found[0].split()) < 2:
+        return None
+    said, want = shortcuts.words(request).split(), found[0].split()
+    if len(said) == len(want):
+        # Word by word: "next step" is not "next desktop".
+        good = all(alike(a, b) >= 0.59 for a, b in zip(said, want))
+    else:
+        good = SequenceMatcher(None, "".join(said), "".join(want)).ratio() >= 0.88
+    return found[0] if good else None
+
+
+def hint(request: str, app: str | None, browser: bool) -> str | None:
+    """For the model, which can weigh it against the screen."""
+    found = closest(request, app, browser)
+    if not found or found[1] < HINT:
+        return None
+    return f'If the request makes no sense as written, speech-to-text may have misheard the command "{found[0]}".'

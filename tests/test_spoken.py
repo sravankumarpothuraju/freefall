@@ -19,7 +19,7 @@ from test_early_stt import HEADER, quiet, voiced
 @pytest.mark.parametrize("line", ["click 10 20", 'type "hello"', 'open "Notes"', "press cmd+c"])
 def test_ordinary_line(line):
     cmd = parse_line(line)
-    assert voice_allowed(cmd, Verdict("confirm", "risk 0.90 >= 0.5"))
+    assert voice_allowed(cmd, Verdict("confirm", "risk 0.90 >= 0.5"), "Notes")
     assert not voice_allowed(cmd, Verdict("confirm", "risk 0.90 >= 0.5", sensitive=True))
     assert not voice_allowed(cmd, Verdict("confirm", "unknown"))
     assert not voice_allowed(cmd, Verdict("confirm", "risk 0.90 >= 0.5"), "Terminal")
@@ -49,7 +49,11 @@ def test_whole_utterance():
         assert answer_verdict(phrase) == "yes"
     for phrase in ("No.", "nope", "stop", "cancel", "don't", "don’t", "deny"):
         assert answer_verdict(phrase) == "no"
-    for phrase in ("yes but wait", "yes yes", "no thanks", "okay go ahead", "", "[silence]"):
+    for phrase in ("yes yes", "Yes, do it.", "okay go ahead", "sure", "yes, allow it", "yes yes yes"):
+        assert answer_verdict(phrase) == "yes"
+    for phrase in ("no no", "No, thanks.", "no, don't do it", "no stop", "cancel it"):
+        assert answer_verdict(phrase) == "no"
+    for phrase in ("yes but wait", "yes no", "no yes", "please", "yesterday", "now", "open Notes", "", "[silence]"):
         assert answer_verdict(phrase) == "unclear"
 
 
@@ -112,6 +116,47 @@ def test_gate_offers_voice_only_to_the_current_spoken_job(case):
     asyncio.run(run())
 
 
+def test_a_quick_action_takes_a_spoken_yes_even_when_it_always_asks():
+    async def run(quick, sensitive=False):
+        s = session()
+        s.job = s.voice_task = asyncio.current_task()
+        s.cmd_id = "cmd"
+        s.still_right = AsyncMock(return_value=None) if quick else None
+        s.state["frontmost_app"] = "IntelliJ IDEA"
+        s.request = AsyncMock(return_value=True)
+        verdict = Verdict("confirm", "commits or pushes code: cmd+k", force=True, sensitive=sensitive)
+        assert await WireGate(s, None).ask(parse_line("press cmd+k"), verdict)
+        return s.request.await_args.kwargs["voice"], s.request.await_count
+
+    assert asyncio.run(run(True)) == (True, 1)
+    assert asyncio.run(run(False)) == (False, 1)  # the model's own line still needs a click
+    assert asyncio.run(run(True, sensitive=True)) == (False, 1)
+
+
+def test_spoken_answers_to_a_question_that_needs_a_click():
+    async def run():
+        s = session()
+        s.stop = AsyncMock()
+        s.click_confirm = "pill"
+        await s.listen(b"", transcript="yes", continuous=True, busy=True)
+        s.emit.assert_awaited_once_with("say", text="This one needs a click on Approve.")
+        s.stop.assert_not_awaited()
+        await s.listen(b"", transcript="no thanks", continuous=True, busy=True)
+        s.stop.assert_awaited_once()
+        s.start.assert_not_awaited()
+        s.click_confirm = None
+        s.emit.reset_mock()
+
+        async def answered(kind, **data):
+            assert s.click_confirm == "k"
+            s.resolve("k", True)
+
+        s.emit, s.click_confirm = answered, "k"
+        assert await s.request("k", "confirm.request", 1) is True and s.click_confirm is None
+
+    asyncio.run(run())
+
+
 def test_session_controls_and_busy_speech():
     async def run():
         s = session()
@@ -119,8 +164,10 @@ def test_session_controls_and_busy_speech():
         for text in ("cancel this", "stop please", "mic off", "stop listening now", "open Notes", "[noise]"):
             s.emit.reset_mock()
             await s.listen(b"", transcript=text, continuous=True, busy=True)
-            # The task ended meanwhile: never run late, but never dropped in silence.
-            assert [c.args[0] for c in s.emit.await_args_list] == ([] if text == "[noise]" else ["say"])
+            # The task ended meanwhile: a new request runs, a late "stop" has nothing to stop.
+            assert [c.args[0] for c in s.emit.await_args_list] == (["audio.heard"] if text in ("mic off", "open Notes") else [])
+        s.start.assert_awaited_once_with("open Notes", user=True)
+        s.start.reset_mock()
         s.emit.reset_mock()
         s.acting = True
         await s.listen(b"", transcript="open Notes", continuous=True, busy=True)
@@ -169,7 +216,7 @@ def test_an_unknown_or_unlabelled_target_needs_a_click(monkeypatch, line):
         verdict = asyncio.run(gate.assess(cmd, under=under))
         assert verdict.action == "confirm" and not voice_allowed(cmd, verdict)
     verdict = asyncio.run(gate.assess(cmd, under='text field "Title"'))
-    assert verdict.action == "confirm" and voice_allowed(cmd, verdict)
+    assert verdict.action == "confirm" and voice_allowed(cmd, verdict, "Notes")
 
 
 def test_local_session_drops_empty_and_discarded_audio_then_accepts_a_command():

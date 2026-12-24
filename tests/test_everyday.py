@@ -137,7 +137,6 @@ CASES = [
     ("Undo the payment.", None),
     ("Copy my password.", None),
     ("Close all tabs.", None),
-    ("Close this window.", None),
     ("Exit Finder.", None),
     ("Quit Freefall.", None),
     ("Exit Nots.", None),

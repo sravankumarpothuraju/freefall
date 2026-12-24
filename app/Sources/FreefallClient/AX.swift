@@ -168,7 +168,10 @@ public struct AXNode: CustomStringConvertible {
 
     /// A password field (NSSecureTextField reports role AXTextField with
     /// subrole AXSecureTextField). Its value is never read back or reported.
-    public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
+    /// A text field whose kind cannot be read counts as one.
+    public var isSecure: Bool {
+        AXSearch.isSecure(role: role, subrole: subrole) || (isText && Executor.mayBeSecure(self))
+    }
 
     public var summary: [String: String] {
         var d = ["role": role]

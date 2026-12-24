@@ -403,18 +403,23 @@ async def _client(platform):
 @pytest.mark.parametrize("approve", [True, False])
 def test_server_asks_with_confirmations_off(monkeypatch, platform, approve):
     """Background, confirmations off: pressing Pay asks; a no never reaches
-    the client. Pressing Send next to it runs unasked."""
+    the client. Pressing Next beside it runs unasked, and Send asks too."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
 
     async def go():
         async with _client(platform) as (ws, s):
             assert s.confirmations is False
-            els = [el(platform, 1, "button", "Pay now"), el(platform, 2, "button", "Send")]
+            els = [el(platform, n, "button", name) for n, name in ((1, "Pay now"), (2, "Next"), (3, "Send"))]
             await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
             await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["press #3"]))
+            q = await until(ws, "confirm.request")
+            assert q["summary"] == 'press #3 (button "Send")'
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            assert "denied" in (await work)[0]
             work = asyncio.create_task(s.call("act", lines=["press #2"]))
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "press #2"  # Send: no confirmation with confirmations off
+            assert c["line"] == "press #2"  # no confirmation with confirmations off
             await ack(ws, c)
             assert (await work) == ["press #2 (ok)"]
             work = asyncio.create_task(s.call("act", lines=["press #1"]))

@@ -79,7 +79,8 @@ public enum AXSearch {
             // or sheet inside a dialog).
             if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
             let role = n.role, subrole = n.subrole
-            if isSecure(role: role, subrole: subrole) {
+            // A text field whose kind cannot be read counts as a password field.
+            if isSecure(role: role, subrole: subrole) || (AXNode.textRoles.contains(role) && Executor.mayBeSecure(n)) {
                 // Listed by role and frame only (never a name or value), so
                 // the brain's gate can tell a click or typing lands in a
                 // password field; nothing under it is walked.

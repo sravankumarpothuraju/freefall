@@ -280,10 +280,17 @@ public struct DrawItem: Identifiable, Equatable, Sendable {
         self.spec = spec
         self.place = place
         self.start = start
-        self.until = spec.keep || spec.shape == .answer ? .infinity : start + drawTime + life
+        // An answer stays long enough to read, then goes; Freefall keeps it in History.
+        let stay = spec.shape == .answer ? Self.readingTime(spec.text ?? "") : life
+        self.until = spec.keep ? .infinity : start + drawTime + stay
         self.drawTime = drawTime
         self.window = window
         self.onElement = onElement
+    }
+
+    /// Seconds to read an answer: about 3.5 words a second, 10 to 45 s.
+    static func readingTime(_ text: String) -> Double {
+        min(45, max(10, 6 + Double(text.split(whereSeparator: \.isWhitespace).count) / 3.5))
     }
 
     public static let fadeIn = 0.15, fadeOut = 0.8

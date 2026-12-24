@@ -166,7 +166,7 @@ def window_request(request, names, front):
     elif m := re.fullmatch(r"(maximi[sz]e|cent(?:er|re)) (.+)", s):
         subject = m[2]
         action = "fill" if m[1].startswith("max") else "center"
-    elif re.fullmatch(r"make (?:it|this(?: window)?) (?:bigger|fill the screen)|fill the screen", s):
+    elif re.fullmatch(r"make (?:it|this(?: window)?) (?:bigger|expand|fill the screen)|expand (?:it|this(?: window)?)|fill the screen", s):
         action = "fill"
     elif s == "put it back":
         action = "restore"
