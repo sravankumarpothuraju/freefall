@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +30,7 @@ SECURE_ROLES = {"AXSecureTextField", "password text", "password"}
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
+PULL_WAIT_S = 1.2  # a big web page takes a moment to read the first time
 PROMPT_VALUE_CHARS = 60
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
@@ -96,6 +97,7 @@ class ElementTable:
     height: int
     elements: dict[int, dict]
     truncated: bool = False
+    app: str | None = None  # the app it was read from; the client sends it without a target app
     t: float = field(default_factory=time.monotonic)
 
     def get(self, n: int) -> dict | None:
@@ -190,7 +192,8 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped,
+                        app=_clean_text(data.get("app")))
 
 
 class ElementStore:
@@ -202,8 +205,14 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        # Without a target app the client reads the front app only when asked:
+        # `pull` asks, and `front` says which app a table must be from.
+        self.pull: Callable[[], Awaitable[None]] | None = None
+        self.front: Callable[[], str | None] | None = None
+        self.patience = PULL_WAIT_S
 
     def put(self, table: ElementTable) -> None:
+        self.patience = PULL_WAIT_S
         self.latest = table
         self.received += 1
         self._changed.set()
@@ -231,7 +240,12 @@ class ElementStore:
 
     def for_frame(self, width: int, height: int) -> ElementTable | None:
         t = self.latest
-        return t if t is not None and t.fits(width, height) else None
+        if t is None or not t.fits(width, height):
+            return None
+        # Never another app's names: the user may have switched since.
+        if self.pull and self.front and t.app != self.front():
+            return None
+        return t
 
     async def next_table(self, previous: ElementTable | None) -> ElementTable:
         """Wait for new contents. An `unchanged` update only advances frame_seq."""
@@ -240,22 +254,27 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
-    async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
+    async def wait_for(self, seq: int, width: int, height: int, timeout: float | None = None) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one
         read at or after frame `seq` when the newest is older."""
         loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
+        if self.pull and (self.latest is None or self.latest.frame_seq < seq or self.for_frame(width, height) is None):
+            await self.pull()
+            seq = max(seq, self.latest.frame_seq + 1 if self.latest and self.for_frame(width, height) is None else seq)
+        end = loop.time() + (timeout if timeout is not None else self.patience if self.pull else 0.3)
         while True:
             t = self.latest
             if t is not None and t.frame_seq >= seq:
                 break
             left = end - loop.time()
-            if left <= 0 or self.received == 0:
+            if left <= 0 or (self.received == 0 and not self.pull):
                 break
             self._changed.clear()
             try:
                 async with asyncio.timeout(left):  # not wait_for: see tests/test_no_wait_for.py
                     await self._changed.wait()
             except TimeoutError:
+                if self.pull:
+                    self.patience = 0.3  # a slow app: do not hold every turn up
                 break
         return self.for_frame(width, height)

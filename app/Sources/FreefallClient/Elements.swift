@@ -14,6 +14,11 @@ public enum ElementReader {
     public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
         let role = n.role
         guard !role.isEmpty, let f = n.frame else { return nil }  // gone, or not on screen
+        if n.isSecure {
+            // Nothing a password field says about itself is read.
+            return ElementSnapshot(role: role, name: "", frame: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)],
+                                   enabled: n.enabled, pid: n.pid)
+        }
         let name = [n.title, n.label, n.string("AXPlaceholderValue") ?? "", n.identifier].joined(separator: "\u{1F}")
         return ElementSnapshot(role: role, name: name, frame: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)],
                                enabled: n.enabled, pid: n.pid)

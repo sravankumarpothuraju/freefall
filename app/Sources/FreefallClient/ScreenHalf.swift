@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import FreefallCore
@@ -27,6 +28,37 @@ protocol PlacedWindow {
     var frame: CGRect? { get }
     func move(_ to: CGPoint)
     func resize(_ to: CGSize)
+}
+
+/// Moves Freefall's own window to an edge of its screen, keeping its size.
+/// Accessibility cannot ask the process it runs in. The wait is short: Stop
+/// holds the main thread until the executor is free, so waiting on the main
+/// thread without a limit would never end.
+enum OwnWindow {
+    private final class Once: @unchecked Sendable {
+        let lock = NSLock()
+        let done = DispatchSemaphore(value: 0)
+        var cancelled = false, moved = false
+    }
+
+    static func place(_ side: ScreenHalf) -> Bool {
+        let once = Once()
+        DispatchQueue.main.async {
+            once.lock.lock()
+            defer { once.lock.unlock(); once.done.signal() }
+            guard !once.cancelled else { return }
+            let shown = NSApp?.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) } ?? []
+            guard let w = shown.first(where: { $0.isKeyWindow || $0.isMainWindow }) ?? shown.first,
+                  let area = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+            w.setFrameTopLeftPoint(CGPoint(x: side == .right ? area.maxX - w.frame.width : area.minX, y: area.maxY))
+            once.moved = true
+        }
+        _ = once.done.wait(timeout: .now() + 0.5)
+        once.lock.lock()
+        defer { once.lock.unlock() }
+        once.cancelled = true
+        return once.moved
+    }
 }
 
 extension AXNode: PlacedWindow {

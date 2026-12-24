@@ -191,5 +191,10 @@ if (active tab index of w) is not i then return "changed\"""", run)
     return True
 
 
+def front_tab(run=run_script) -> str:
+    """Which tab a cmd+w would close: Chrome's ids for the front window and its tab."""
+    return _chrome('return ((id of front window) as text) & "/" & ((id of active tab of front window) as text)', run)
+
+
 def select(tab, run=run_script):
     _checked(tab, "set active tab index of w to i\nset index of w to 1", run)

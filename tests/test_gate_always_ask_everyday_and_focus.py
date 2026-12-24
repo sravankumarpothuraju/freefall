@@ -398,7 +398,7 @@ def test_reader_session_with_a_fresh_table_clicks_unasked(monkeypatch):
 
     async def go():
         async with _client("macos") as (ws, s):
-            els = [el("macos", 1, "button", "Send")]
+            els = [el("macos", 1, "button", "Next")]
             await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["click 20 12", "click 100 80"]))

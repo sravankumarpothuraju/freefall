@@ -247,8 +247,8 @@ public final class BuddyModel: ObservableObject {
         c.recording = nil
         confirm = c
         guard !replyMuted() else { return }
+        // Anything else: the pill already says "Say yes or no" and keeps listening.
         if h.verdict == "yes" || h.verdict == "no" { answerConfirm(h.verdict == "yes", source: .voice) }
-        else { say("Didn't catch that. Say yes or no.") }
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

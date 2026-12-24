@@ -44,10 +44,10 @@ def test_windows(text, action):
 @pytest.mark.parametrize("text", [
     "what is a window function", "close the left window", "move this file to the left folder",
     "write a note about the right side", "close both Claude windows", "close the right window",
-    "please close this window", "don't move this to the left", "move this file to the left",
+    "don't move this to the left", "move this file to the left",
     "put this folder on the right", "put the cursor on the left", "snap this photo",
     "tile the floor", "move the left window", "maximize profits", "center the paragraph",
-    "fill the screen with text", "make it bigger and save", "make the text bigger",
+    "fill the screen with text", "make it bigger and save",
     "left", "right", "half", "right side", "is this the left half", "put it back in Notes",
     "swap them and send", "what does swap them mean", "clean up my files", "tidy my desktop",
     "hide everything", "only show Claude and unknown", "only show Free Fall and Chrome",

@@ -100,7 +100,7 @@ def test_only_spoken_apps_change():
     "open Settings and turn on dark mode", "open RustDesk and connect to my PC", "find fish and chips",
     "open Notes and Chrome and unknown", "close Notes and open Chrome and open Word", "volume up and send",
     "open Notes and unknown", "close unknown and open Notes", "close Notes and open unknown",
-    "close the tab", "close this", "close the window", "close it", "close Nots", "quit Finder",
+    "close the tab", "close Nots", "quit Finder",
     "close Freefall", "close Finder and open Notes", "quit Notes and open Chrome", "open nodes and ~/chrome",
 ])
 def test_planner(request_text):

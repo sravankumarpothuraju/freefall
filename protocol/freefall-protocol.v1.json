@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -373,7 +373,7 @@
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
-      "description": "Only from a client bound to one target app (pid plus start time).",
+      "description": "From a client bound to one target app (pid plus start time), or, with the capability ax.front, the front app in Drive when ax.query asked for its table.",
       "type": "object", "required": ["table", "frame_seq", "frame"], "additionalProperties": false,
       "properties": {
         "table": {"type": "string"},
@@ -381,7 +381,8 @@
         "frame": {"$ref": "#/$defs/Size"},
         "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}},
         "truncated": {"type": "boolean"},
-        "unchanged": {"type": "boolean"}
+        "unchanged": {"type": "boolean"},
+        "app": {"type": ["string", "null"], "description": "the app read, in a session without a target app"}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
@@ -463,6 +464,9 @@
                     "type": "boolean"},
         "confirmed": {"description": "The user said yes to this line (the brain asked first). A client refuses to type into a password field without it, with `secure_field` and nothing typed; the brain then asks and sends the line again with this flag.",
                       "type": "boolean"},
+        "focus": {"description": "Only with Return or Space after a spoken yes: the control that had focus when the brain asked. If another one has it now, post nothing and refuse the line with `focus_changed`.",
+                  "type": "object", "required": ["role", "title"], "additionalProperties": false,
+                  "properties": {"role": {"type": "string"}, "title": {"type": "string"}}},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}
@@ -577,7 +581,7 @@
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
       "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
+      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}, "table": {"type": "boolean", "description": "true: answer with ax.elements for the front app (capability ax.front)"}},
       "examples": [{"query_id": "ax_1"}]
     }
   }

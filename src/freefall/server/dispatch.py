@@ -1,16 +1,18 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import json
 import math
 import os
+import re
 import uuid
 from contextlib import suppress
 from dataclasses import replace
 from io import BytesIO
 
 from PIL import Image
-from .. import draw
+from .. import chrome_tabs, draw, named
 from ..audio.stt import voice_stays_local
 from .spoken import voice_allowed
 from ..act.quartz import DryRunBackend
@@ -18,12 +20,54 @@ from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    element_describe,
+    element_dialog,
+    element_name,
+    element_names,
+    parse_line,
+    quote,
+)
+from ..decide.local import BACKS_OUT, risky
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..instant import is_browser
+from ..safety.gate import (
+    CLOSE_REASON,
+    COMMIT_REASON,
+    MODIFIER_KEYS,
+    SafetyGate,
+    _unside,
+    presses_focus,
+    text_field,
+)
 from ..tasks.routines import Recording
+
+# Buttons that ask whatever the settings, by the words in their name.
+_COMMITS = re.compile(r"\b(?:commit|push)\b", re.I)
+_FINAL = re.compile(
+    r"\b(?:close|quit|discard|delete|remove|erase|send|submit|publish|revert|roll ?back|overwrite|don.?t save)\b"
+    r"|^(?:exit|post|merge|reset|drop|empty|replace|force|end|terminate|kill|shut ?down|restart|log ?out|sign ?out)\b",
+    re.I,
+)
+# Keys and scrolling whose check needs nothing from the screen, so they do not
+# wait for the app's list of controls. Paste, Return and the like do.
+PLAIN = re.compile(
+    r"press volume(?:up|down)|press mute|scroll -?\d+(?: -?\d+)*|open \"[^\"]*\"|resize .+|"
+    r"press (?:(?:cmd|control|shift|option)\+)*(?:cmd|control)\+(?:shift\+|option\+)?(?:[a-uw-z0-9]|left|right|up|down|tab|[\[\]=-])"
+)
+
+
+def spaced(name: str) -> str:
+    """"closeButton" and "close_button" as words."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])|[^\w'’]+|_", " ", name).strip()
 
 
 def target(cmd, frame):
@@ -145,6 +189,7 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        self.assessed = {}  # what had focus when a Return or Space was checked
         self.line = session.typed_line
 
     def front_name(self) -> str | None:
@@ -183,6 +228,56 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    async def assess(self, cmd, *args, **kwargs):
+        if cmd.raw in ("press return", "press space"):
+            self.assessed[id(cmd)] = self.s.focus_seen()
+        v = await super().assess(cmd, *args, **kwargs)
+        if v.action != "deny" and not v.force and (why := self.final(cmd, kwargs.get("targets") or ())):
+            v = replace(v, action="confirm", reason=why, force=True)
+        return v
+
+    def final(self, cmd, targets):
+        """Why pressing this control asks whatever the settings, or "": by its
+        name it closes, deletes, sends or commits."""
+        if cmd.verb not in ("click", "double", "el_press") and not presses_focus(cmd):
+            return ""
+        for el in self._elements(cmd, targets):
+            if text_field(el):
+                continue
+            names, dialog = element_names(el), element_dialog(el)
+            if any(_COMMITS.search(spaced(n)) for n in names):
+                return f"{COMMIT_REASON}: {element_describe(el)}"
+            if any(_FINAL.search(spaced(n)) or risky(n) for n in names):
+                return f"target is {element_describe(el)}"
+            if dialog and not BACKS_OUT.match(element_name(el)) and (_FINAL.search(spaced(dialog)) or risky(dialog)):
+                return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
+        return ""
+
+    async def aim(self, cmd, front, after=False):
+        """What these keys would act on, to compare before and after a spoken
+        yes. None: it cannot be told, so only a click may approve."""
+        if cmd.verb != "press":
+            return (front,)
+        if cmd.quit_app:
+            # Just opened by name: the report of what is in front can lag behind.
+            return (front if after and front else cmd.quit_app,)
+        if cmd.raw in ("press return", "press space"):
+            focus = self.s.focus_seen()
+            if not after and self.assessed.pop(id(cmd), focus) != focus:
+                return None  # it moved while the check ran
+            return (front, focus) if front and focus else None
+        if cmd.raw in ("press cmd+w", "press cmd+shift+w") and front == chrome_tabs.CHROME:
+            try:
+                return (front, await asyncio.to_thread(chrome_tabs.front_tab))
+            except chrome_tabs.TabsError:
+                return None
+        elif cmd.raw in ("press cmd+w", "press cmd+shift+w"):
+            # Editors name the open file here ("Editor for Report.java"). A
+            # browser names no tab, so there only a click can say yes.
+            focus = self.s.focus_seen()
+            return (front, focus) if front and focus.get("title") and not is_browser(front) else None
+        return (front,)
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -197,16 +292,28 @@ class WireGate(SafetyGate):
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         # Credentials, a signature, a payment or a second send: say which, it
         # asks even with confirmations off.
-        if verdict.force and verdict.reason != target:
+        if verdict.force and verdict.reason.removeprefix("target is ") != target:
             what += f" ({verdict.reason})"
+        front = self.front_name()
+        closing = verdict.reason.startswith(f"{CLOSE_REASON}: ") and not cmd.quit_app
+        if closing and front:
+            what += f" in {front}"
         capable = "confirm.voice" in getattr(s, "capabilities", ())
+        # Credentials, payments, second sends and unseen focus are forced: click
+        # only. A commit or push the user named is forced too, but one yes is enough.
+        named = getattr(s, "still_right", None) is not None and verdict.reason.startswith(f"{COMMIT_REASON}: ")
         voice = (
             capable and s.voice_task is s.job and s.job is not None and not s.job.done()
-            and not verdict.force and s.live is None and voice_stays_local(s.cfg) and not self.held and not self.reported_held()
-            and voice_allowed(cmd, verdict, s.target_app or s.state.get("frontmost_app"))
+            and (named or not verdict.force) and s.live is None and voice_stays_local(s.cfg)
+            and not self.held and not self.reported_held()
+            and voice_allowed(cmd, verdict, s.target_app or s.state.get("frontmost_app"), front)
         )
+        aim = await self.aim(cmd, front) if voice else None
+        voice = voice and aim is not None
         if voice:
             s.voice_confirm = key
+        else:
+            s.click_confirm = key
         approved = await s.request(
             key,
             "confirm.request",
@@ -218,6 +325,11 @@ class WireGate(SafetyGate):
             **({"voice": voice} if capable else {}),
         )
         await s.label("Working")
+        if approved is True and voice and await self.aim(cmd, self.front_name(), after=True) != aim:
+            await s.emit("say", text="Something else is in front now, so I stopped.")
+            return False
+        if approved is True and voice and cmd.raw in ("press return", "press space"):
+            cmd.args["focus"] = {k: str(aim[1].get(k) or "") for k in ("role", "title")}
         return approved is True
 
     async def finalize(self, cmd, v):
@@ -360,6 +472,8 @@ class WireSink(Executor):
             # The user said yes to this line: the client types into a
             # password field only then.
             item["confirmed"] = True
+        if focus := cmd.args.get("focus"):
+            item["focus"] = focus
         decided = s.clock.now()
         await s.label("Working")
         if self.window_focus and cmd.verb == "press" and not self.stopping():
@@ -772,7 +886,9 @@ class SessionBrain(Brain):
             raise ValueError("need a frame and at least one command")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        reads = self.elements and not all(PLAIN.fullmatch(line) for line in lines)
+        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if reads else None
+        lines = [named.line(line, table) or line if line.startswith("press @") else line for line in lines]
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
@@ -785,7 +901,7 @@ class SessionBrain(Brain):
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
-                    if self.elements:
+                    if self.elements and not PLAIN.fullmatch(cmd.raw):
                         # The gate names what a pixel click lands on from this
                         # table (`_plan`, then the name and dialog floors). A
                         # direct command has no task words for the offline

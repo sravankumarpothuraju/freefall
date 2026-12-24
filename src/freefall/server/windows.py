@@ -7,7 +7,7 @@ import time
 from ..act.focus import MacFrontApp
 from ..side_by_side import LEFT, NEXT, RIGHT, is_freefall
 
-FOCUS_WAIT = 1.5
+FOCUS_WAIT = 5  # a cold start takes seconds
 
 
 def front_window(pair):

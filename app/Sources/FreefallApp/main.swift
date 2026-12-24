@@ -222,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// content grows (an NSWindow grows up from its bottom edge); removed
     /// when the window closes.
     private var panelWatch: [NSObjectProtocol] = []
+    private var panelFront: NSObjectProtocol?
 
     /// The floating command box, on `screen` or else the screen the pointer
     /// is on, sized for it and placed inside its visible frame. Freefall is
@@ -271,6 +272,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 }
             },
         ]
+        // Like the popover: gone once the user is back in another app.
+        // Watches the workspace, since Freefall may never have become the active app.
+        panelFront = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak p] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let pid = app?.processIdentifier, pid != ProcessInfo.processInfo.processIdentifier else { return }
+            MainActor.assumeIsolated { p?.close() }
+        }
         commandPanel = p
         p.makeKeyAndOrderFront(nil)
     }
@@ -278,6 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func stopPanelWatch() {
         panelWatch.forEach(NotificationCenter.default.removeObserver)
         panelWatch = []
+        if let front = panelFront { NSWorkspace.shared.notificationCenter.removeObserver(front) }
+        panelFront = nil
     }
 
     /// Talk (hold), open the command box, and the optional extra stop
@@ -328,8 +340,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
 
-    /// "Screen → OpenAI" next to the icon while frames stream, with the full
-    /// sentence as tooltip and accessibility label; the bare icon otherwise.
+    /// The icon, with who receives what as tooltip and accessibility label;
+    /// the command box it opens says the same.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
@@ -338,9 +350,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let waiting = state.waitingForWake && state.current == nil
         let word = waiting ? ", Say Hey Freefall" : label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
-            item.length = NSStatusItem.variableLength
-            b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle + (waiting ? " · Say Hey Freefall" : "")
+            // Only the icon: long text crowds the menu bar and can push the icon
+            // behind the notch. A click, or the tooltip, says who gets what.
+            item.length = NSStatusItem.squareLength
+            b.imagePosition = .imageOnly
+            b.title = ""
             b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {

@@ -2803,7 +2803,9 @@ class SafetyGate:
                 names = [name for el in els for name in element_names(el)]
                 named = any(element_name(el) for el in els) or bool(re.search(r'(?<! in) "', under))
                 # No name to read out: only a click may approve what nobody can describe.
-                unclear = cmd.verb in {"click", "el_press", "type", "el_type"} and not named
+                if presses_focus(cmd) and els:
+                    named = all(element_name(el) for el in els)
+                unclear = (cmd.verb in {"click", "el_press", "type", "el_type"} or presses_focus(cmd)) and not named
                 sensitive = bool(floor) or unclear or any(not fast_name_ok(name) for name in names)
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend, sensitive=sensitive)
             elif floor:

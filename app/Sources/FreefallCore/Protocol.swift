@@ -255,6 +255,8 @@ public struct LiveActivity: Codable, Equatable, Sendable {
 public struct AXQuery: Codable, Equatable, Sendable {
     public var query_id: String
     public var app: String?
+    /// true: answer with the front app's element table (`ax.elements`), not `ax.result`.
+    public var table: Bool?
 }
 
 /// One actionable element, frame in screenshot pixels of the latest frame.
@@ -330,7 +332,10 @@ public struct AXElements: Codable, Equatable, Sendable {
     public var elements: [AXElementInfo]?
     public var truncated: Bool?
     public var unchanged: Bool?
-    public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil) {
+    public var app: String?  // the app read, in a session without a target app
+    public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil,
+                app: String? = nil) {
+        self.app = app
         self.table = table
         frame_seq = frameSeq
         self.frame = frame
@@ -564,6 +569,13 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// The user said yes to this line. The client types into a password
     /// field only with it (`secure_field` otherwise).
     public var confirmed: Bool?
+    /// Return or Space after a spoken yes: what must still have focus.
+    public struct FocusRef: Codable, Equatable, Sendable {
+        public var role: String
+        public var title: String
+        public init(role: String, title: String) { self.role = role; self.title = title }
+    }
+    public var focus: FocusRef?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil, confirmed: Bool? = nil) {
         self.cmd_id = cmdID
@@ -755,7 +767,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "audio.short_pause", "window.resize"]
+    public static let capabilities = ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "audio.short_pause", "window.resize"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

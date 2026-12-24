@@ -48,7 +48,7 @@ import Testing
         #expect(store.items.count == 5)
         let box = try #require(store.items.first { $0.name == "save" })
         #expect(box.keep && box.window == 9 && abs(box.place.rect.width - 100) < 0.01)  // 200 px = 100 pt
-        #expect(store.items.first { $0.spec.shape == .answer }?.keep == true)
+        #expect(store.items.first { $0.spec.shape == .answer }?.keep == false)  // goes by itself
         #expect(store.items.first { $0.spec.shape == .arrow }?.spec.color == "blue")
         // erase @id, then clear.
         await run(s, done, ["erase @save"])

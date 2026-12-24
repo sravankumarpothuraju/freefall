@@ -150,6 +150,7 @@ public final class ClientSession {
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
+    var latestSeq: UInt32 = 0
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
     /// Changes on every stop. A command checks it on the executor queue right
@@ -736,6 +737,7 @@ public final class ClientSession {
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
+        latestSeq = f.seq
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
@@ -753,9 +755,10 @@ public final class ClientSession {
     /// the table it has still holds for this frame). Only with a target app:
     /// the table holds that app's elements and nothing else (in Private mode,
     /// of the process instance the capture is bound to). One read at a time;
-    /// the newest frame waiting goes next.
-    func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+    /// the newest frame waiting goes next. Without a target app the front
+    /// app is read only when the brain asks (`asked`), in Drive.
+    func refreshElements(seq: UInt32, mapping: Mapping, asked: Bool = false) {
+        guard config.targetApp != nil || asked, !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -767,23 +770,25 @@ public final class ClientSession {
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
+            if target == nil, let app { SecureFieldMask.enableManualAccessibility(pid: app.processIdentifier) }
             let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let name = target == nil ? app?.localizedName : nil
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated, app: name)
                 if let next = self.pendingElements {
                     self.pendingElements = nil
-                    self.refreshElements(seq: next.seq, mapping: next.mapping)
+                    self.refreshElements(seq: next.seq, mapping: next.mapping, asked: asked)
                 }
             }
         }
     }
 
-    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
+    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool, app: String? = nil) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
@@ -793,7 +798,7 @@ public final class ClientSession {
         let id = tables.add(entries)
         lastTable = (id, entries, size)
         send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
-                                              truncated: truncated ? true : nil))
+                                              truncated: truncated ? true : nil, app: app))
     }
 
     /// The label the overlay shows for the brain's `label`. "Listening" is
@@ -1000,7 +1005,11 @@ public final class ClientSession {
                 events.task(t)
             }
         case EventType.axQuery:
-            if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+            if let q = try? env.payload(AXQuery.self) {
+                if q.table == true {
+                    if let latest, config.targetApp == nil { refreshElements(seq: latestSeq, mapping: latest, asked: true) }
+                } else { answerAX(q) }
+            }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
@@ -1353,7 +1362,16 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping, placementStop: stop, confirmed: cmd.confirmed == true)
+            // A spoken yes was for the control that had focus then.
+            // Read again before each key, with any Stop pressed meanwhile.
+            let aimed = cmd.focus.map { want in { () -> Bool in
+                let now = AXSearch.focus(of: AXSearch.app(target: self.config.targetApp, bound: self.capturer?.bound))
+                return self.generation == ticket && now?.role == want.role && now?.title == want.title
+            } }
+            let moved = aimed.map { !$0() } ?? false
+            guard self.generation == ticket else { return }
+            let out = moved ? ExecOutcome(ok: false, error: "focus_changed", via: "none")
+                : backend.execute(command, mapping: mapping, placementStop: stop, confirmed: cmd.confirmed == true, stillAimed: aimed)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)

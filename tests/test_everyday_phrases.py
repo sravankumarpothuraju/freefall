@@ -40,7 +40,8 @@ def test_only_spoken_in_drive_on_a_mac():
 
 def test_every_row_is_reachable_and_valid():
     for (where, phrase), keys in shortcuts._ROWS.items():
-        assert shortcuts.words(phrase) == phrase, (where, phrase)
+        said = "close this" if phrase == "close" else phrase  # a bare "close" says too little
+        assert shortcuts.words(said) == phrase, (where, phrase)
         assert getattr(parse_line("press " + "+".join(keys)), "verb", None) == "press", keys
 
 
@@ -264,3 +265,14 @@ def test_scripts_carry_page_text_only_as_quoted_strings():
     assert chrome_tabs.read_tabs(lambda source: row + "\x1eodd\x1frow\x1e") == [
         Tab("7", 1, "Kafka", "https://k.example", True, "41")
     ]
+
+
+@pytest.mark.parametrize("said", ["Close this.", "Close it.", "Close the window.", "Close this window."])
+@pytest.mark.parametrize("app", [phrases.IDE, phrases.WEB, phrases.NOTES])
+def test_close_this_closes_what_is_in_front_and_asks_first(monkeypatch, said, app):
+    as_brain_host(monkeypatch, "macos")
+    line, = phrases.run(said, app)
+    assert line in ("press cmd+w", "press cmd+shift+w")
+    for confirmations in (True, False):
+        gate = Front(app, confirmations=confirmations)
+        assert asyncio.run(gate.check(parse_line(line))).action != "allow"

@@ -16,7 +16,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import apps, chrome_tabs, draw, instant
+from .. import apps, chrome_tabs, draw, instant, named, sounds
 from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
@@ -48,7 +48,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
-from .spoken import answer_verdict, normalized, wake_request
+from .spoken import answer_verdict, mic_off, normalized, too_late, wake_request
 from .windows import WindowFocus
 
 HEADER = struct.Struct(">BdI")
@@ -435,6 +435,7 @@ class Session:
         self.audio_busy = False
         self.voice_task = None
         self.voice_confirm = None
+        self.click_confirm = None  # an open question that only a click may approve
         self.audio_confirm = None
         self.spoken = False  # the request being started came from push to talk
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
@@ -493,6 +494,8 @@ class Session:
             self.pending.pop(key, None)
             if self.voice_confirm == key:
                 self.voice_confirm = None
+            if self.click_confirm == key:
+                self.click_confirm = None
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -764,6 +767,16 @@ class Session:
                     return
                 words = normalized(text)
                 running = busy or self.turn_busy()
+                if self.asking_for_click() and (answer := answer_verdict(text)) != "unclear":
+                    # This question takes no spoken yes; a spoken no always counts.
+                    if answer == "no":
+                        await self.stop()
+                    else:
+                        await self.emit("say", text="This one needs a click on Approve.")
+                    return
+                if mic_off(words):
+                    await self.emit("audio.heard", text="mic off", close=True)
+                    return
                 if words == "stop listening" or (not running and words in {"stop listening now", "mic off"}):
                     await self.emit("audio.heard", text=text, close=True)
                     return
@@ -772,9 +785,11 @@ class Session:
                     return
                 # A task can finish while its answer is being transcribed.
                 # Never queue a second task behind one still acting.
-                if running and (self.turn_busy() or not (self.pending_left or answer_hint(text, self.history))):
-                    if not self.turn_busy():
-                        await self.emit("say", text="I was still busy. Please say that again.")
+                if running and self.turn_busy():
+                    return
+                # Said while the last task was ending: do it now. A late "stop"
+                # or "yes" was about that task, which is over.
+                if running and too_late(words) and not (self.pending_left or answer_hint(text, self.history)):
                     return
                 await self.emit("audio.heard", text=text, close=False)
             if not text:
@@ -839,6 +854,10 @@ class Session:
                 f"{type(exc).__name__}: {exc}"[:300],
                 fallback=failure is None,  # only when transcription itself failed
             )
+
+    def asking_for_click(self):
+        """A question is on screen that a spoken yes may not answer."""
+        return bool(self.click_confirm) and not self.voice_confirm
 
     def can_answer(self, key):
         pending = self.pending.get(key)
@@ -1061,9 +1080,10 @@ class Session:
             case "ax.elements":
                 # Only from a client bound to one target app: its tables hold
                 # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
+                if self.local or not (self.target_app or "ax.front" in self.capabilities):
                     raise ValueError("element tables need a client with a target app")
-                self.elements.receive(d)
+                if self.element_store() is not None:
+                    self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -1193,7 +1213,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.element_store(),
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1343,6 +1363,11 @@ class Session:
             if not routine and self.spoken and (hint := apps.hint(text, names)):
                 b.hints.append(hint)
                 b.private_hints.append(hint)
+            if not routine and self.spoken and drive:
+                front = self.target_app or self.state.get("frontmost_app")
+                front = front if isinstance(front, str) else None
+                if near := sounds.hint(text, front, instant.is_browser(front)):
+                    b.hints.append(near)
             if not routine and (hint := answer_hint(text, self.history)):
                 b.hints.append(hint)
         self.stopped.discard(t.id)
@@ -1350,7 +1375,11 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        target = named.parse(instant.spoken_request(text)) if user and not routine and b.elements and not key else None
+        if target and self.mode == "drive":
+            self.job = asyncio.create_task(self.named_or_plan(b, t, *target, decider))
+        else:
+            self.job = asyncio.create_task(self.plan(b, t, routine))
         if user and self.spoken and not routine:
             self.voice_task = self.job
         return self.describe(t)
@@ -1932,6 +1961,34 @@ class Session:
             if notify and self.live is None and self.live_starts == starts:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+
+    def element_store(self):
+        """The control tables this session may use: its target app's, or in
+        Drive without one the front app's, read only when a task asks."""
+        if self.local:
+            return None
+        if self.target_app:
+            return self.elements
+        if self.mode != "drive" or "ax.front" not in self.capabilities:
+            return None
+
+        async def pull():
+            await self.emit("ax.query", query_id="table", table=True)
+
+        self.elements.pull = pull
+        self.elements.front = lambda: self.state.get("frontmost_app")
+        return self.elements
+
+    async def named_or_plan(self, b, t, name, kind, decider):
+        """Click a control the user named, or let the model find it."""
+        frame = self.ring.newest()
+        table = await b.elements.wait_for(frame.seq, frame.width, frame.height) if frame else None
+        if table and named.find(name, kind, table.elements):
+            # Only in the app this list came from (quick_check), if the user switches now.
+            item = instant.Intent("named", text=f'press @"{name}|{kind}"', app=table.app or "")
+            await self.run_instant(t, item, decider, self.spoken)
+        else:
+            await self.plan(b, t, None)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

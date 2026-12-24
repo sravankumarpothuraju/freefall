@@ -78,8 +78,32 @@ import Testing
         #expect(w.frame?.minX == 0)
     }
 
+    @Test func freefallsOwnWindowIsMovedWithoutAccessibility() {
+        let (e, _) = executor(nil)
+        e.frontmostPID = { e.ownPID }
+        e.frontWindow = { _ in Issue.record("asked Accessibility about Freefall itself"); return nil }
+        var sides: [ScreenHalf] = []
+        e.placeOwnWindow = { sides.append($0); return $0 == .right }
+        #expect(press(e, "right").ok)
+        #expect(press(e, "left").error == "window_not_moved")
+        #expect(sides == [.right, .left])
+    }
+
+    @Test func aBusyMainThreadNeverBlocksTheOwnWindowMove() async {
+        let took = await withCheckedContinuation { (c: CheckedContinuation<Double, Never>) in
+            DispatchQueue.main.async {
+                // As Stop does: the main thread waits for the executor's queue.
+                let start = Date()
+                DispatchQueue(label: "work").sync { _ = DispatchQueue.global().sync { OwnWindow.place(.right) } }
+                c.resume(returning: Date().timeIntervalSince(start))
+            }
+        }
+        #expect(took < 3)
+    }
+
     @Test func aMissingWindowTimesOutWithoutMovingTheFrontApp() {
         let (e, _) = executor(nil)
+        e.windowWait = 1.5
         e.resolveOpen = { _ in .app(path: "/Fake.app") }
         e.performOpen = { _, _ in nil }
         e.runningPID = { _ in 4242 }

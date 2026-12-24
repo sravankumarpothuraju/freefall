@@ -177,7 +177,10 @@ import Testing
         #expect(it.progress(at: 10, reduceMotion: true) == 1)  // Reduce Motion: drawn at once
         let kept = item(keep: true)
         #expect(kept.keep && kept.opacity(at: 1e6) == 1)
-        #expect(item(.answer).keep)  // the answer stays until dismissed
+        #expect(!item(.answer).keep)  // the answer goes by itself once there was time to read it
+        #expect(DrawItem.readingTime("Yes.") == 10)
+        #expect(DrawItem.readingTime(String(repeating: "word ", count: 70)) == 26)
+        #expect(DrawItem.readingTime(String(repeating: "word ", count: 900)) == 45)
     }
 }
 

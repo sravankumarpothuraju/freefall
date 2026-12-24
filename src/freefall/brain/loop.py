@@ -1259,6 +1259,9 @@ class Brain:
     def reads_tables(self) -> bool:
         """This session reads element tables from the client (it has sent
         one), so a frame without one is a failed read."""
+        # One that asks for its tables reads them from the start.
+        if getattr(self.elements, "pull", None):
+            return True
         # A store that does not count its tables reads them (fail closed).
         return self.elements is not None and getattr(self.elements, "received", 1) > 0
 

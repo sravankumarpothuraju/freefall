@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from functools import partial
 from urllib.parse import quote_plus
 
-from . import apps, chrome_tabs, shortcuts
+from . import apps, chrome_tabs, shortcuts, sounds
 from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
@@ -92,6 +92,9 @@ _SPOKEN_SUFFIX = re.compile(r"\s(?:please|for me|now)[.!?]*$", re.I)
 _LITERAL = re.compile(r"^(?:type|dictate|ask|google|look up|search|(?:open|go to|use) .+? and search)\b", re.I)
 
 
+_SEARCHING = re.compile(r"(?:google|look up|search)\b", re.I)
+
+
 def _spoken_request(text: str) -> str:
     prefix = _SPOKEN_PREFIX.match(text)
     request = text[prefix.end():] if prefix else text
@@ -112,6 +115,8 @@ def _spoken_request(text: str) -> str:
             return bare
         if bare.lower().startswith("type ") and _quoted(bare[5:]) is not None:
             return bare
+        if _SEARCHING.match(request) and (words := request.rstrip(" .!?")).lower().endswith(" please"):
+            return words[:-7].rstrip(" ,")
         return request
     # Keep punctuation that can belong to a URL.
     if bare.lower().startswith("open ") and (any(c in bare for c in "/#:") or "?" in bare[:-1]):
@@ -460,7 +465,7 @@ class InstantError(ValueError):
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open | pair | quit | hide | sequence | ask | scroll | press | click | type | repeat | sum | tile | window | resize
-    # | tabs | talk | line
+    # | tabs | talk | line | named
     text: str = ""  # open: the name; type: the text; sum: the keys
     keys: tuple[str, ...] = ()  # press: the chord; tile: the left and the right app
     dx: int = 0
@@ -532,12 +537,77 @@ _CHAIN_KEYS = {
 }
 
 
+_CLAUDE_CODE = re.compile(r"(?:(?:open|launch|start|go to|switch to)\s+)?(?:cloud|clawed|claude) (?:code|corden|cordon)", re.I)
+_CLOUD = re.compile(r"(open|launch|start|go to|switch to)\s+(?:cloud|clawed)(?:\s?app)?", re.I)
+_INTELLIJ = re.compile(
+    r"(open|launch|start|go to|switch to|close|quit|minimi[sz]e|hide)\s+(?:the )?(?:intelligent|intelligence|intelligen)", re.I
+)
+_OPEN_SIDE = re.compile(r"open (.+?) (?:on|to|in|at) (?:the )?(left|right)(?:[ -](?:half|side))?(?: of the screen)?", re.I)
+_CLOSE_THIS = re.compile(r"(close|quit)\s+(?:this|that|the)\s+(.+)", re.I)
+
+
+# Other ways to say what a rule below already does.
+_FOLDER = r"(downloads|documents|desktop|pictures|movies)"
+_SAME_AS = tuple((re.compile(p, re.I), to) for p, to in (
+    (r"(?:come|go|move|scroll it) down", "scroll down"),
+    (r"(?:come|go|move|scroll it) up", "scroll up"),
+    (r"scroll (?:a little|a bit|slightly) (up|down)", r"scroll \1 a little"),
+    (r"scroll one page (up|down)", r"page \1"),
+    (r"(?:turn up|increase|raise) (?:the )?(?:volume|sound)", "volume up"),
+    (r"(?:turn down|decrease|reduce|lower) (?:the )?(?:volume|sound)", "volume down"),
+    (rf"(?:show|open|go to)(?: me)? (?:my |the )?{_FOLDER} folder", r"open \1 folder"),
+    (rf"(?:show|open)(?: me)? my {_FOLDER}", r"open \1 folder"),
+    (r"(?:go to|visit|take me to|show me) (youtube|github|google|linkedin|netflix|amazon|google maps)", r"open \1"),
+    (r"search (?:for )?(?!(?:the |this |my )?(?:page|project|files?)\b)(.+) on google", r"search for \1"),
+    (r"(?:open |go to |jump to )?(?:the )?line (?:number )?(\d{1,6})", r"go to line \1"),
+))
+_BROWSER_APP = re.compile(r"(?:open|launch|start|switch to|go to|go back to) (?:the |my )?(?:web |google chrome |chrome )?browser", re.I)
+
+
+def _misheard(request, names):
+    """Whole requests that speech-to-text writes with the wrong name, or that
+    say a known command another way. All from real recordings."""
+    s = request.rstrip(" .!?")
+    low = s.lower()
+    # An installed app of exactly that name is what they meant.
+    said = re.sub(r"^(?:open|launch|start|go to|switch to|close|quit|minimi[sz]e|hide)\s+", "", s, flags=re.I)
+    if any(apps.resolve(n, names, spoken=False) for n in (said, re.sub(r"^the ", "", said, flags=re.I))):
+        return request
+    for pattern, to in _SAME_AS:
+        if m := pattern.fullmatch(s):
+            return m.expand(to)
+    if _BROWSER_APP.fullmatch(s) and "Google Chrome" in names:
+        return "open Google Chrome"
+    if (m := re.fullmatch(r"(?:open up|show|go back to|open(?= .+ again$)) (?:the |my )?(.+?)(?: again)?", s, re.I)) and _plain_app(m[1]) and low != "show the terminal":
+        if name := apps.resolve(m[1], names, spelling=False):
+            return f"open {name}"
+    if (m := re.fullmatch(r"(close|quit|exit|hide|minimi[sz]e) (?:the )?(.+) app", s, re.I)) and apps.resolve(m[2], names, spelling=False):
+        return f"{m[1]} {m[2]}"
+    if m := re.fullmatch(r"scroll (up|down) slowly", low):
+        return f"scroll {m[1]} a little"
+    if _CLAUDE_CODE.fullmatch(s):
+        return "open Claude Code"
+    if m := _CLOUD.fullmatch(s):
+        return f"{m[1]} Claude"
+    if m := _INTELLIJ.fullmatch(s):
+        return f"{m[1]} IntelliJ"
+    if (m := _OPEN_SIDE.fullmatch(s)) and window_app(m[1], names):
+        return f"move {m[1]} to the {m[2]}"
+    if (m := _CLOSE_THIS.fullmatch(s)) and _plain_app(m[2]) and apps.resolve(m[2], names, spelling=False):
+        return f"{m[1]} {m[2]}"
+    return request
+
+
 def _spoken_match(request, names, app, clause):
+    request = _misheard(sounds.joined(request), names)
     # Try intact forms first. A pair, sum or literal query can contain "and".
     if item := clause(request, app=app):
         return item
-    if len(request) > 320 or _LITERAL.match(request) or not _JOIN.search(request):
+    if len(request) > 320 or _LITERAL.match(request):
         return None
+    if not _JOIN.search(request):
+        near = sounds.command(request, app, is_browser(app))
+        return clause(near, app=app) if near else None
 
     parts = []
     carry = None
@@ -586,6 +656,10 @@ def _spoken_match(request, names, app, clause):
         carry = verb if verb == "open" or _APP_VERBS.get(verb) in _APP_KEYS else None
         request = _spoken_request(request[join.end():].strip())
     return None
+
+
+def spoken_request(text: str) -> str:
+    return _spoken_request(text.strip())
 
 
 def match(
@@ -947,6 +1021,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         if len(intent.text) > MAX_LINK_CHARS:
             raise InstantError(f"open address exceeds {MAX_LINK_CHARS} characters")
         return ["open " + quote(intent.text)]
+    if k == "named":
+        return [intent.text]
     if k == "click":
         if pointer is None:
             raise InstantError(
