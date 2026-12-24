@@ -41,7 +41,10 @@ def run_quit(script, observed, *, kind="app", front="Claude", delayed=False, app
             await asyncio.sleep(0.15)
         return dict(ok=True, observed=observed)
 
-    session = Mock(clock=brain.clock, ring=brain.ring, mode="drive", local=False, request=request, label=AsyncMock())
+    session = Mock(
+        clock=brain.clock, ring=brain.ring, mode="drive", local=False, still_right=None, must_ask="",
+        request=request, label=AsyncMock(),
+    )
     session.cfg = Config(provider="fake:demo", decider="fake")
     session.platform, session.held, session.typed_line, session.state = "macos", set(), brain.gate.line, {}
     session.confirmations, session.capabilities = True, set()

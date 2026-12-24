@@ -132,7 +132,7 @@ public final class CGEventPoster: EventPoster {
             guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
                 let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
             else { throw PostError.createFailed(e.kind.rawValue) }
-            tag(ev, flags: e.flags | stroke.flags)
+            tag(ev, flags: e.flags | stroke.flags | Keys.arrowFlags(key, flags: e.flags))
             deliver(ev, target)
             downStrokes[key] = e.kind == .keyDown ? stroke : nil
         case .unicode:

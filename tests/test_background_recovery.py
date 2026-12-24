@@ -157,8 +157,9 @@ def test_refusals_in_a_row_are_capped(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     seen = []
     # A different line each turn: the same line three times in a row is the
-    # repeat guard's to stop (#107), not the refusal cap's.
-    planner(monkeypatch, [[f"press cmd+{k}"] for k in "lkjhg"], seen)
+    # repeat guard's to stop (#107), not the refusal cap's. Not cmd+k: with no
+    # known app that may be an IDE's commit, so it asks.
+    planner(monkeypatch, [[f"press cmd+{k}"] for k in "lnjhg"], seen)
 
     async def run():
         async with client("background", platform="macos") as (ws, s):

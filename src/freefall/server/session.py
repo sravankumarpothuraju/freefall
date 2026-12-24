@@ -16,7 +16,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import apps, draw, instant
+from .. import apps, chrome_tabs, draw, instant
 from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
@@ -443,6 +443,9 @@ class Session:
         self.window_pair = None
         self.pending_left = None  # (time, left app) while waiting for the other app
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        self.still_right = None  # async check just before a quick action's keys: why not, or None
+        self.must_ask = ""  # why the next line asks even with confirmations off
+        self.closing_tab = None  # the Chrome tab a quick action is about to close
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -1009,6 +1012,7 @@ class Session:
                 # The same for the front app's bundle id: a report without
                 # it (another app in front in Private mode) is unknown.
                 self.state.pop("frontmost_bundle", None)
+                self.state.pop("frontmost_app", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
@@ -1582,6 +1586,12 @@ class Session:
                 await self.publish_tasks()
                 message = None
                 focus = None
+                if intent.kind == "tabs":
+                    intent, message = await self.tab_step(intent, b)
+                elif intent.kind == "talk" and not b.cfg.dry_run:
+                    # Only one of them listens: this closes the microphone and
+                    # pauses "Hey Freefall" until the mic button is clicked.
+                    await self.emit("audio.heard", text="mic off", close=True)
                 if intent.kind == "window" or (spoken and self.mode == "drive" and intent.kind == "tile"):
                     front = self.target_app or self.state.get("frontmost_app")
                     if intent.text == "swap":
@@ -1633,12 +1643,25 @@ class Session:
                                 raise instant.InstantError(focus.message)
                             break
                         part = [line]
+                    if item.app and not b.cfg.dry_run:
+                        if why := await self.quick_check(item):
+                            raise instant.InstantError(why)
+                        self.still_right = lambda item=item: self.quick_check(item)
+                        if item.kind == "line" and part[0].startswith("press cmd+l"):
+                            focus_before = self.focus_seen()
+                        if item.kind == "line" and part[0] == "press return":
+                            now = self.focus_seen()
+                            if not now or now == focus_before:
+                                self.must_ask = "could not see the Go to Line box"
                     expected += len(part)
                     if intent.parts or intent.kind == "pair":
                         number = index if intent.parts else expected
                         action = f"hide {item.text}" if item.kind == "hide" else part[0]
                         step = f"Step {number} ({action[:70]}): "
-                    await b.raw(part)
+                    try:
+                        await b.raw(part)
+                    finally:
+                        self.still_right, self.must_ask = None, ""
                     failed = [
                         m for m in b.timings
                         if m.extra.get("error") or m.extra.get("verdict") == "deny"
@@ -1661,7 +1684,9 @@ class Session:
                     if focus.uncertain:
                         message = "The sides may be swapped. Say “swap them” to switch them."
                         await b.raw(["say " + quote(message)])
-                if ran and intent.kind == "pair":
+                if ran and intent.kind == "talk":
+                    message = "Paused: talking to Claude. Click my microphone button when you are done."
+                elif ran and intent.kind == "pair":
                     message = "Opened " + " and ".join(intent.keys)
                 elif ran and b.quit_report == "done":
                     message = f"Closed {intent.keys[0]}" + "".join(f" and opened {n}" for n in intent.keys[1:])
@@ -1740,6 +1765,54 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    def focus_seen(self) -> dict:
+        """What the client last said has focus, without the command it followed."""
+        focus = self.state.get("ax_focus")
+        return {k: v for k, v in focus.items() if k != "after_cmd"} if isinstance(focus, dict) else {}
+
+    async def quick_check(self, item) -> str | None:
+        """Why the keys of this quick action must not go out now, or None."""
+        front = self.target_app or self.state.get("frontmost_app")
+        if front != item.app:
+            return f"Stopped: {item.app} is no longer in front."
+        if item.heard == "tab":
+            try:
+                same = await asyncio.to_thread(chrome_tabs.in_front, self.closing_tab)
+            except chrome_tabs.TabsError as exc:
+                return str(exc)
+            if not same:
+                return "Stopped: another Chrome tab is in front now."
+        return None
+
+    async def tab_step(self, intent, b):
+        """(what to run next, message) for a Chrome tab named in the request.
+        Chrome only brings the tab forward; cmd+w then asks like any close."""
+        if self.target_app and self.target_app != chrome_tabs.CHROME:
+            raise instant.InstantError(f"This session only acts in {self.target_app}.")
+        try:
+            tabs = await asyncio.to_thread(chrome_tabs.read_tabs)
+            if intent.text == "list":
+                return intent, chrome_tabs.summary(tabs)
+            found = chrome_tabs.find(intent.heard, tabs, closing=intent.text == "close")
+            if not found:
+                raise instant.InstantError(f"No open Chrome tab matches “{intent.heard}”.")
+            if len(found) > 1:
+                return intent, "Which one? " + chrome_tabs.summary(found)
+            if b.cfg.dry_run:
+                return intent, f"Dry run: would {intent.text} the tab “{chrome_tabs.short(found[0])}”"
+            if b.executor.stopping():
+                raise instant.InstantError("Stopped.")
+            with b.acting():  # refused while another run acts
+                await asyncio.to_thread(chrome_tabs.select, found[0])
+        except chrome_tabs.TabsError as exc:
+            raise instant.InstantError(str(exc)) from exc
+        front = instant.Intent("open", text=chrome_tabs.CHROME)
+        if intent.text != "close":
+            return front, None
+        self.closing_tab = found[0]
+        close = instant.Intent("press", keys=("cmd", "w"), heard="tab", app=chrome_tabs.CHROME)
+        return instant.Intent("sequence", parts=(front, close)), None
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
