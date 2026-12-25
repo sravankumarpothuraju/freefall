@@ -115,12 +115,29 @@ def mic_off(words):
     return bool(_MIC_OFF.fullmatch(words))
 
 
-_WAKE = re.compile(
-    r"^\s*(?:(?:hey|hi|here|ok(?:ay)?)[,\s]+free\s*fall|hey[,\s]+free(?:\s+fault|fal)"
-    # How Telugu and Hindi voices come out. "He" and "a" need a pause after the name.
-    r"|hey[,\s]+free\s*(?:ful|full|fallen|falls)|(?:he|a|ay|eh|hay)[,\s]+free\s*fall(?=\s*(?:$|[,.!?])))"
-    r"(?=$|[\s,.!?…:;—-])[\s,.!?…:;—-]*", re.I,
+# How speech-to-text writes "Hey Freefall" said in Telugu, Hindi and Indian
+# English voices. A greeting nobody puts before "free fall" in a sentence may be
+# followed by anything. After a word that could start one ("a free fall")
+# a pause, the end or a command must follow.
+_ENDS = r"(?=$|[\s,.!?…:;—-])"
+_NEXT = (
+    r"(?=\s*(?:$|[,.!?…:;—-])|\s+(?:open|close|quit|put|move|go to|go back|click|scroll|search|switch to|minimi[sz]e"
+    r"|maximi[sz]e|next tab|new tab)\b)"
 )
+_FALL = r"free\s*(?:fall|falls|fallen|full|ful)"
+_WAKE = re.compile(
+    rf"^\s*(?:(?:(?:hey|hi|here|ok(?:ay)?|air|aire|ayr|yay)[,\s]+{_FALL}|hey[,\s]+free\s*(?:call|paul|ball|follow|fault|fal)){_ENDS}"
+    rf"|(?:he|a|ay|eh|hay|yeah|yeh|her|er)[,\s]+(?:you'?re\s+)?{_FALL}{_NEXT}"
+    rf"|air[,\s]+free\s*(?:call|paul|ball|follow){_NEXT})[\s,.!?…:;—-]*", re.I,
+)
+
+
+_NEAR_WAKE = re.compile(r"\W*(?:hey|hi|here|ok(?:ay)?|he|a|ay|eh|hay|air|yay|yeah|her)\W+(?:you're\W+)?(?:free|fre|three|tree|fee|fall)", re.I)
+
+
+def near_wake(text):
+    """Probably "Hey Freefall" heard wrongly. Starts nothing."""
+    return bool(_NEAR_WAKE.match(text)) and wake_request(text) is None
 
 
 def wake_request(text):
