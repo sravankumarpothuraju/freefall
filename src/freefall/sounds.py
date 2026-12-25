@@ -106,6 +106,8 @@ def command(request: str, app: str | None, browser: bool) -> str | None:
     if not found or not found[2] or found[1] < RUN or _EXACT.search(found[0]) or len(found[0].split()) < 2:
         return None
     said, want = shortcuts.words(request).split(), found[0].split()
+    if len(said) < len(want) and set(said) < set(want):
+        return None  # "move the line" does not say which way
     if len(said) == len(want):
         # Word by word: "next step" is not "next desktop".
         good = all(alike(a, b) >= 0.59 for a, b in zip(said, want))

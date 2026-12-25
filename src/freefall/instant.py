@@ -50,11 +50,11 @@ import re
 import sys
 import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from urllib.parse import quote_plus
 
-from . import apps, chrome_tabs, shortcuts, sounds
+from . import apps, chrome_tabs, other_words, shortcuts, sounds
 from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
@@ -77,6 +77,10 @@ MAX_PAGES = 10
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(
     r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
+)
+_CODE_TASK = re.compile(
+    r"\b(?:and|then|into|onto)\b|^(?:in|on|at|to|here|there)\b|\b(?:in|on|at|to|for|with|about|after|before) (?:the|an?|this|that|my|every|each)\b"
+    r"|[,;:!?]", re.I
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
@@ -555,6 +559,7 @@ _SAME_AS = tuple((re.compile(p, re.I), to) for p, to in (
     (r"(?:come|go|move|scroll it) up", "scroll up"),
     (r"scroll (?:a little|a bit|slightly) (up|down)", r"scroll \1 a little"),
     (r"scroll one page (up|down)", r"page \1"),
+    (r"(?:bring|pull) (.+) to (?:the )?front", r"open \1"),
     (r"(?:turn up|increase|raise) (?:the )?(?:volume|sound)", "volume up"),
     (r"(?:turn down|decrease|reduce|lower) (?:the )?(?:volume|sound)", "volume down"),
     (rf"(?:show|open|go to)(?: me)? (?:my |the )?{_FOLDER} folder", r"open \1 folder"),
@@ -642,14 +647,62 @@ def _misheard(request, names, app=None):
     return request
 
 
+def _other_words(request, names, app, clause):
+    """A command said in other words, for this window or a named app's."""
+    if other_words.states(request):
+        return None
+    if other := other_words.command(request, app):
+        return clause(other, app=app)
+    said = request.rstrip(" .!?").split()
+    if not 3 <= len(said) <= 12:
+        return None
+    for size in (3, 2, 1):
+        for i in range(len(said) - size + 1):
+            if re.search(r"\b(?:in|from|with|inside|into)(?: an?| the| my)?$", " ".join(said[:i]), re.I):
+                continue  # "center this window in a note"
+            if not (target := window_app(" ".join(said[i:i + size]), names)):
+                continue
+            other = other_words.window(" ".join([*said[:i], "this window", *said[i + size:]]))
+            item = clause(other, app=app) if other else None
+            if item and app and target.lower() == app.lower():
+                return item
+            if item and item.kind == "window" and not item.keys and item.text in POSITIONS:
+                return replace(item, keys=(target,))
+            return None
+    return None
+
+
 def _spoken_match(request, names, app, clause):
+    request = re.sub(r"^type, ", "type ", request, flags=re.I)
+    terminal = shortcuts.is_terminal(app)
+    if terminal or shortcuts.is_ide(app):
+        request = _MAVEN.sub(r"\1mvn \2", request)
+        # "Type get status" in code can be a name; with Enter it is a command.
+        if terminal or _TYPE_ENTER.fullmatch(request):
+            request = _GIT.sub(r"\1git \2", request)
+    if (m := _TYPE_ENTER.fullmatch(request)) and not re.search(r'"[^"]*"[^"]*"[^"]*"', request):
+        # An app named anywhere after "in" is somewhere else to type.
+        if any(apps.resolve(name, names, spelling=False) for name in re.findall(r"\b(?:in|on|to|into) (?:the )?(\w+)", m[1], re.I)):
+            return None
+        typed = clause(re.sub(r"^type, ", "type ", m[1], flags=re.I), app=app)
+        if not typed or typed.kind != "type" or m["sep"] == " " or re.search(r"\b(?:when|if|once|i|you|later|not|never|without|dont|no|but|before|until)\b|n['’]t\b", request, re.I):
+            return None
+        # Both steps are for the app the user was in; the session looks again before each.
+        return Intent("sequence", parts=(replace(typed, app=app or ""), Intent("press", keys=("return",), app=app or "")))
+    if (m := _WRITE.fullmatch(request)) and (m["plain"] or not _WRITTEN.search(m["text"])):
+        typed = clause("type " + m["text"], app=app)
+        return typed if typed and typed.kind == "type" else None
     request = _misheard(sounds.joined(request), names, app)
+    if item := _other_words(request, names, app, clause):
+        return item
     # Try intact forms first. A pair, sum or literal query can contain "and".
     if item := clause(request, app=app):
         return item
     if len(request) > 320 or _LITERAL.match(request):
         return None
     if not _JOIN.search(request):
+        if keys := shortcuts.loose(request, app):
+            return Intent("press", keys=keys, app=app)
         near = sounds.command(request, app, is_browser(app))
         return clause(near, app=app) if near else None
 
@@ -750,6 +803,38 @@ def match(
     return clause(request, app=app)
 
 
+_MARKS = {
+    "comma": ",", "semicolon": ";", "semi colon": ";", "colon": ":", "full stop": ".", "period": ".", "dot": ".",
+    "question mark": "?", "exclamation mark": "!", "open bracket": "(", "close bracket": ")",
+    "open parenthesis": "(", "close parenthesis": ")", "open brace": "{", "close brace": "}",
+    "open curly bracket": "{", "close curly bracket": "}", "open curly brace": "{", "close curly brace": "}",
+    "open square bracket": "[", "close square bracket": "]", "equals sign": "=", "equal sign": "=",
+    "double equals": "==", "not equals": "!=", "plus sign": "+", "minus sign": "-", "underscore": "_",
+    "quote": '"', "double quote": '"', "single quote": "'", "at sign": "@", "slash": "/", "arrow": "->",
+}
+_MARK = re.compile(rf"type (?:an? |the )?({'|'.join(sorted(map(re.escape, _MARKS), key=len, reverse=True))})", re.I)
+_TIMES_N = {"once": 1, "twice": 2, "two times": 2, "three times": 3, "four times": 4, "five times": 5}
+_TIMES_KEYS = {"backspace": "delete"}
+_TIMES = re.compile(
+    rf"press (?:the )?(up|down|left|right|tab|delete|backspace)(?: arrow)?(?: key)?(?: ({'|'.join(k for k in _TIMES_N)}))?", re.I
+)
+# "Enter the text hello", "write out hello". "Write release notes" is a task.
+_WRITE = re.compile(
+    r"(?:(?P<plain>(?:type|write|enter|insert|dictate)(?: in)? the (?:text|words?)|type out|type in)|(?:put in|write out)(?= \w+ \w))[,:]? (?P<text>.+)", re.I
+)
+_WRITTEN = re.compile(
+    r"^(?:an?|the|my|me|some|this|that|it|down|up|back|new|another|more|unit|down)\b|\b(?:tests?|method|class|function|code|"
+    r"program|query|comments?|emails?|message|letter|reply|note|script|getters?|setters?|constructor|documentation|docs?|"
+    r"summary|report|essay|story|poem|loop|interface|readme|to|for|about)\b", re.I
+)
+# Dictated commands that speech-to-text writes as other words.
+_GIT = re.compile(
+    r"^((?:type|write),? )(?:get|grid|geat|kit|gate|git) (status|pull|push|commit|add|log|diff|stash|checkout|branch|merge|fetch|rebase|clone)\b", re.I
+)
+_MAVEN = re.compile(r"^((?:type|write),? )(?:m\.?v\.?n\.?|m ?v and|mv ?en|maven) ?(test|clean|install|package|verify|compile|spring)\b", re.I)
+_TYPE_ENTER = re.compile(r"(type .+?)(?P<sep>[,.] (?:and )?(?:then )?| and (?:then )?| then | )(?:press|hit) (?:the )?(?:enter|return|center)(?: key)?[ .!]*", re.I)
+
+
 def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, browser, failed,
             pending_left, last_scroll, now):
     if everyday:
@@ -763,6 +848,13 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
             return Intent("open", text=f"http://localhost:{int(local[1])}")
         if number := shortcuts.line_number(request, app):
             return Intent("line", text=number, app=app)
+        if (box := shortcuts.by_name(request, app)) and not shortcuts.match(request, app, False):
+            return Intent("line", text=box[1], keys=box[0], app=app)
+        if mark := _MARK.fullmatch(request.rstrip(" .!")):
+            return Intent("type", text=_MARKS[" ".join(mark[1].lower().split())])
+        if times := _TIMES.fullmatch(request.rstrip(" .!")):
+            return Intent("press", keys=(_TIMES_KEYS.get(times[1].lower(), times[1].lower()),),
+                          count=_TIMES_N.get((times[2] or "once").lower()) or int(times[2]))
         if keys := shortcuts.match(request, app, is_browser(app)):
             return Intent("press", keys=keys[0], app=app if keys[1] else "")
         if tab := chrome_tabs.parse(request.rstrip(" .!?")):
@@ -871,7 +963,11 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
             # Unquoted: literal text only when it does not read like a task
             # ("type a reply to Anna" goes to the model; quote it to type it).
             body = rest
-            if _ARTICLE.match(body) or _TASKY.search(body):
+            code = everyday and shortcuts.is_ide(app)  # "new", "if" and "for" are what code is made of
+            if (_CODE_TASK if code else _TASKY).search(body) or (
+                _ARTICLE.match(body) and not (code and re.match(r"new\s+\w", body, re.I))
+            ) or (code and (to := re.search(r"\b(?:in|on|to|into|for|with|from) (?:the )?([\w ]{2,30})$", body.rstrip(" ."), re.I))
+                  and apps.resolve(to[1], names, spelling=False)):
                 return None
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
@@ -1032,6 +1128,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [f"scroll {x} {y} {intent.dx} {dy}"]
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
+    if k == "line" and intent.keys:  # a class, file or method: the list needs time to fill
+        return ["press " + "+".join(intent.keys), "wait 500", "type " + quote(intent.text), "wait 900", "press return"]
     if k == "line":
         # Its small window needs a moment before it takes keys.
         return ["press cmd+l", "wait 400", "type " + quote(intent.text), "press return"]

@@ -738,7 +738,7 @@ class Session:
         if not self.wake_idle() or self.pending_left or routines.match(self.routines, text):
             return False
         intent = self.instant_match(text, spoken=True, drive=True)
-        return intent is not None and intent.kind != "type"
+        return intent is not None and not any(i.kind == "type" for i in (intent, *intent.parts))
 
     def clear_words(self, text, history):
         words = normalized(text)
@@ -1733,12 +1733,12 @@ class Session:
                         if why := await self.quick_check(item):
                             raise instant.InstantError(why)
                         self.still_right = lambda item=item: self.quick_check(item)
-                        if item.kind == "line" and part[0].startswith("press cmd+l"):
+                        if item.kind == "line" and part[0].startswith("press cmd+"):
                             focus_before = self.focus_seen()
                         if item.kind == "line" and part[0] == "press return":
                             now = self.focus_seen()
                             if not now or now == focus_before:
-                                self.must_ask = "could not see the Go to Line box"
+                                self.must_ask = "could not see the box that opens"
                     expected += len(part)
                     if intent.parts or intent.kind == "pair":
                         number = index if intent.parts else expected
