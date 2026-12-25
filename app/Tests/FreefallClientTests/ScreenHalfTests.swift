@@ -45,6 +45,24 @@ import Testing
         #expect(poster.log.isEmpty)
     }
 
+    @Test func aWindowTakesTheTopOrBottomHalf() {
+        let w = FakeWindow(CGRect(x: 100, y: 100, width: 600, height: 400))
+        let (e, poster) = executor(w)
+        #expect(press(e, "up").ok)
+        #expect(w.frame == CGRect(x: 0, y: 30, width: 1920, height: 525))
+        #expect(press(e, "down").ok)
+        #expect(w.frame == CGRect(x: 0, y: 555, width: 1920, height: 525))
+        #expect(poster.log.isEmpty)
+        w.fixed = true
+        #expect(press(e, "up").error == "window_not_moved")
+        w.frame = CGRect(x: 0, y: 30, width: 600, height: 700) // Already in that corner, and fixed.
+        #expect(press(e, "up").error == "window_not_moved")
+        w.frame = CGRect(x: 0, y: 30, width: 1920, height: 700)
+        #expect(press(e, "up").error == "window_not_moved")
+        w.frame = CGRect(x: 0, y: 30, width: 1920, height: 1050)
+        #expect(press(e, "down").error == "window_not_moved")
+    }
+
     @Test func aWideWindowStaysOnItsEdge() {
         let w = FakeWindow(CGRect(x: 100, y: 100, width: 1200, height: 400))
         w.minWidth = 1100

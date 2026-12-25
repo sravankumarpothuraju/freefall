@@ -1069,7 +1069,7 @@ public final class Executor {
 
     // MARK: - Half of the screen
 
-    /// The window macOS's own ⌃fn← and ⌃fn→ would move: placed through
+    /// The window macOS's own ⌃fn and an arrow would move: placed through
     /// Accessibility, which says whether it worked. The keys do nothing in
     /// apps without the Window menu's tiling commands, and report nothing.
     func place(_ side: ScreenHalf, planned: [OSEvent], stop: DispatchSemaphore) -> ExecOutcome {
@@ -1115,6 +1115,18 @@ public final class Executor {
             window.move(CGPoint(x: max(area.minX, area.maxX - now.width), y: want.minY))
         } else {
             window.move(want.origin)
+        }
+        if side == .top || side == .bottom {
+            // An app may keep a larger smallest height: stay on the edge.
+            if side == .bottom, let now = window.frame, now.height > want.height {
+                window.move(CGPoint(x: want.minX, y: max(area.minY, area.maxY - now.height)))
+            }
+            guard let now = window.frame, abs(side == .top ? now.minY - want.minY : now.maxY - want.maxY) <= 20,
+                  abs(now.height - want.height) <= 20 || (now.height > want.height && now.height < area.height - 20),
+                  now.width >= want.width - 20, now != old || abs(now.height - want.height) <= 20,
+                  abs(now.minX - want.minX) <= 20 else { return fail(Self.windowNotMoved) }
+            if let node = window as? AXNode { placed = placed.filter { !CFEqual($0.value.element, node.element) } }
+            return ExecOutcome(ok: true, via: "ax-window", postedAt: t, planned: planned)
         }
         // Not where asked, on its own edge: it is full screen or fixed.
         guard let now = window.frame, abs((side == .left ? now.minX - want.minX : now.maxX - want.maxX)) <= 20,
