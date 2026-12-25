@@ -10,7 +10,7 @@ from freefall import instant
 from freefall.commands import parse_line
 from freefall.safety.gate import Verdict
 from freefall.server.dispatch import SessionBrain, WireGate
-from freefall.server.spoken import voice_allowed
+from freefall.server.spoken import voice_allowed, wake_request
 from freefall.server.windows import same_app
 from test_spoken import session
 
@@ -125,3 +125,22 @@ def test_only_a_near_miss_of_the_wake_phrase_is_logged_and_never_its_words(heard
         assert len(lines) == logged and "secret" not in "".join(lines)
 
     asyncio.run(run())
+
+
+# What Whisper wrote for "Hey Freefall" in Telugu, Hindi and Indian English voices.
+@pytest.mark.parametrize("heard, request_text", [
+    ("Air Free Fall", ""), ("Air Free Fall, open Notes.", "open Notes."), ("Yeah, you're free fall.", ""),
+    ("Yay Free Fall", ""), ("Hey, Free Paul.", ""), ("Hey Free Call Open Notes", "Open Notes"), ("air free call", ""),
+    ("A free fall open notes.", "open notes."), ("Yeh free fall, close Notes", "close Notes"),
+])
+def test_the_wake_phrase_as_indian_voices_say_it(heard, request_text):
+    assert wake_request(heard) == request_text
+
+
+@pytest.mark.parametrize("heard", [
+    "A free fall is dangerous", "He free falls from the plane", "Yeah, you're free now", "Air free of dust",
+    "Free call centre", "A free call", "Free fallback plan", "Free falling", "Yeah, a free fall ride", "Air free callers",
+    "The free fall, open Notes", "I like free fall", "Hey free callers", "Free Paul", "Freefall, open Notes",
+])
+def test_talk_with_free_fall_in_it_does_not_wake(heard):
+    assert wake_request(heard) is None
