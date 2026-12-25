@@ -447,3 +447,49 @@ def test_the_command_that_fits_the_sound_wins():
     assert weigh({"Switch apps.": (-20.0, "a"), "Next tab.": (-40.0, "b")}) == "Switch X"  # does not sound like it
     assert weigh({"Close window.": (-1.0, "a")}, may=False) == "Switch X"
     assert weigh({"Switch apps.": (-1.0, "a")}, text="Don't switch it") == "Don't switch it"
+
+
+def wake_look(text, prefix, whole, found="Hey Freefall, open Notes.", wake=("Hey Freefall",)):
+    """wake_by_sound with made-up fits; what Whisper wrote itself fits at 0."""
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from freefall.server.spoken import wake_request
+
+    ear, last = Ear(text, found), []
+    local_speech.limit_decoding(ear, lambda: 1.0, last)
+    ear._decoding(None, np.array([[5, 6]]))
+    values = iter([0.0, prefix, whole])
+    ear._decode_tokens = lambda tokens: type("T", (), {"text": found})
+    hints = local_speech.Hints("x", settled=lambda t: True, command=lambda t: False, request=wake_request, wake=wake)
+    with patch.object(local_speech, "_likelihood", lambda *a: next(values)), patch.object(local_speech, "_whisper_ids", lambda *a: [1]):
+        return local_speech.wake_by_sound(np, ear, last, text, hints, 44), ear.asked
+
+
+# How Whisper wrote "Hey Freefall, ..." for Telugu, Hindi and Indian English voices.
+@pytest.mark.parametrize("text", [
+    "Here if we fall, open notes.", "If we call", "He creeped on.", "Hit Refall, open notes.", "Be freeful.",
+    "Hey Free Phone Open Notes",
+])
+def test_the_wake_phrase_counts_by_its_sound(text):
+    assert wake_look(text, -4.0, -5.0) == ("Hey Freefall, open Notes.", 2)
+
+
+def test_other_talk_does_not_become_the_wake_phrase():
+    far = "Every fall is dangerous."
+    assert wake_look(far, -10.8, -10.3) == (far, 2)
+    assert wake_look("They really feel fine.", -31.0, -33.0) == ("They really feel fine.", 1)  # no second reading
+    assert wake_look("Hey, please follow me.", -5.0, -5.0, found="Hey free fallow me") == ("Hey, please follow me.", 2)
+    assert wake_look("If we call", 0.0, 0.0, wake=()) == ("If we call", 1)  # a request needs no wake phrase
+    assert wake_look("Hey Freefall, open Notes", 0.0, 0.0) == ("Hey Freefall, open Notes", 1)
+    assert wake_look("", 0.0, 0.0) == ("", 1)
+
+
+def test_an_answer_or_push_to_talk_never_listens_for_the_wake_phrase():
+    from test_spoken import session
+
+    s = session()
+    s.mode, s.platform = "drive", "macos"
+    assert s.listener("whisper:small", wake=True).hints.wake
+    assert s.listener("whisper:small").hints.wake == ()

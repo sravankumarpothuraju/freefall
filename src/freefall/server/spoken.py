@@ -137,6 +137,9 @@ _WAKE = re.compile(
 )
 
 
+# How Whisper is asked whether a sound was the phrase (local_speech.wake_by_sound).
+WAKE_WRITTEN = ("Hey Freefall", "Hey, Freefall", "Hey free fall")
+
 _NEAR_WAKE = re.compile(r"\W*(?:hey|hi|here|ok(?:ay)?|he|a|ay|eh|hay|air|yay|yeah|her)\W+(?:you're\W+)?(?:free|fre|three|tree|fee|fall)", re.I)
 
 

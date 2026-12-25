@@ -50,7 +50,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
-from .spoken import answer_verdict, mic_off, near_wake, normalized, too_late, wake_request
+from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, normalized, too_late, wake_request
 from .windows import WindowFocus
 
 HEADER = struct.Struct(">BdI")
@@ -771,6 +771,7 @@ class Session:
                 command=lambda text: bool(said := part(text)) and self.is_command(said),
                 near=near,
                 request=part,
+                wake=WAKE_WRITTEN if wake else (),
             )
         return stt
 
