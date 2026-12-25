@@ -65,20 +65,25 @@ def voice_allowed(cmd, verdict, app="", receiver=None):
     receiver = app if receiver is None else receiver
     opened = cmd.quit_app
     context = f"{app} {receiver} {opened} {cmd.raw} {cmd.args.get('element', '')}"
+    if verdict.action == "confirm" and verdict.reason == f"{CLOSE_REASON}: cmd+q" and not verdict.force and not verdict.sensitive:
+        # Quitting is the same question for every app, a terminal too: macOS
+        # asks again when a command still runs in it.
+        return cmd.raw == "press cmd+q" and bool(opened or receiver)
     if verdict.reason.startswith(f"{COMMIT_REASON}: "):
         return is_ide(receiver) and not verdict.sensitive
     if verdict.action == "confirm" and sends_prompt(cmd, verdict, receiver):
         return True
     # Editors and web views often do not name their text area. The question
     # reads out the text and typing alone sends nothing, so a yes is enough.
-    typing = cmd.verb == "type" and verdict.unnamed and bool(receiver)
+    # The same for a click in ChatGPT or Claude, which name none of their controls.
+    typing = verdict.unnamed and not verdict.force and (
+        cmd.verb == "type" and bool(receiver)
+        or cmd.verb in {"click", "el_press"} and (receiver or "").casefold() in ASSISTANTS
+    )
     if verdict.action != "confirm" or (verdict.sensitive and not typing) or risky(context) or SENSITIVE.search(context):
         return False
     if cmd.verb in {"press", "type"} and not receiver and not opened:
         return False  # keys go to an app nobody can name
-    if verdict.reason == f"{CLOSE_REASON}: cmd+q":
-        if opened:
-            return cmd.raw == "press cmd+q"
     if verdict.reason.startswith(f"{CLOSE_REASON}: ") and not verdict.force:
         # One spoken yes closes the front window or app, when we know which it is.
         return bool(receiver) and cmd.raw in {"press cmd+w", "press cmd+shift+w", "press cmd+q"}

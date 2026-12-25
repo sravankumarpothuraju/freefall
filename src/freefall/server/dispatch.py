@@ -11,7 +11,7 @@ from contextlib import suppress
 from dataclasses import replace
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops
 from .. import chrome_tabs, draw, named
 from ..audio.stt import voice_stays_local
 from ..shortcuts import is_ide
@@ -131,6 +131,17 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
+def same_place(a, b, caret=False):
+    """Two crops of one spot. `caret`: a text cursor that blinked, a thin
+    upright line, is not a change."""
+    if a.tobytes() == b.tobytes():
+        return True
+    if not caret:
+        return False
+    changed = ImageChops.difference(a.convert("L"), b.convert("L")).point(lambda v: 255 if v > 40 else 0).getbbox()
+    return changed is None or changed[2] - changed[0] <= 3
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
@@ -153,9 +164,11 @@ def stale(cmd, frame, latest, now):
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return im.crop(box)
 
-    return pixels(frame) != pixels(latest)
+    # A question can stand for half a minute: only what the user approved a
+    # click on must still look the same.
+    return not same_place(pixels(frame), pixels(latest), caret=bool(cmd.args.get("confirmed")))
 
 
 def _reported_name(name: str) -> str:
@@ -234,9 +247,22 @@ class WireGate(SafetyGate):
             self.assessed[id(cmd)] = self.s.focus_seen()
             self.pin_focus(cmd, kwargs.get("targets") or ())
         v = await super().assess(cmd, *args, **kwargs)
+        if "decider failed" in (v.backend or ""):
+            await self.checker_failed(v.backend)
         if v.action != "deny" and not v.force and (why := self.final(cmd, kwargs.get("targets") or ())):
             v = replace(v, action="confirm", reason=why, force=True)
         return v
+
+    async def checker_failed(self, backend):
+        """Say once that the safety checker does not answer: every step then
+        asks for a reason nobody can see."""
+        from .session import log  # session imports this module
+
+        s = self.s
+        s.checker_failures = getattr(s, "checker_failures", 0) + 1
+        if s.checker_failures == 3:
+            log(f"safety checker: no answer 3 times, so more steps ask ({backend})")
+            await s.emit("say", text="My safety checker is not answering, so I will ask more often.")
 
     def pin_focus(self, cmd, targets):
         """Return and Space press what had focus when they were checked: the
@@ -460,7 +486,8 @@ class WireSink(Executor):
         # After any question to the user, who may have changed the app or tab.
         if (check := getattr(s, "still_right", None)) and (why := await check()):
             return ExecResult(cmd, error=why)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        latest = s.ring.newest()
+        if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -473,6 +500,11 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+            if cmd.args.get("confirmed") and latest is not None:
+                # The app refuses a click when anything near it changed since
+                # this frame, so a slow yes was always refused. The spot was
+                # just compared above with this newer frame.
+                item["frame_seq"] = latest.seq
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.

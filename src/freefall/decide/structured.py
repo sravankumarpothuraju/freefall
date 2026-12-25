@@ -127,6 +127,10 @@ to a number from 0 to 1). For score add score (number from 0 to levels minus 1).
 
 class StructuredDecider:
     def __init__(self, provider: Provider):
+        if hasattr(provider, "plain"):
+            # Its own instance: get_provider makes a new one per call. Measured on
+            # gpt-6.1-terra: 34 of 34 right without reasoning, in about 1.7 s.
+            provider.plain, provider.effort = True, "none"
         self.provider = provider
         self.name = f"structured:{provider.name}"
 

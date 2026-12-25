@@ -1,17 +1,24 @@
 """What failed when the user tested Freefall by voice on Dec 25."""
 
 import asyncio
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image, ImageDraw
 
-from freefall import instant
+from freefall import apps, instant
 from freefall.commands import parse_line
+from freefall.decide.structured import StructuredDecider
+from freefall.providers.base import Message
+from freefall.providers.chatgpt import ChatGPTProvider, build_input
 from freefall.safety.gate import Verdict
-from freefall.server.dispatch import SessionBrain, WireGate
+from freefall.server.dispatch import SessionBrain, WireGate, stale
+from freefall.server.session import answer_hint, earlier_words_hint
 from freefall.server.spoken import voice_allowed, wake_request
 from freefall.server.windows import same_app
+from freefall.types import Frame
 from test_spoken import session
 
 NAMES = ("Google Chrome", "Claude", "IntelliJ IDEA Ultimate", "ChatGPT", "Notes")
@@ -144,3 +151,105 @@ def test_the_wake_phrase_as_indian_voices_say_it(heard, request_text):
 ])
 def test_talk_with_free_fall_in_it_does_not_wake(heard):
     assert wake_request(heard) is None
+
+
+def test_a_yes_quits_any_named_app_and_clicks_in_an_assistant():
+    quits = Verdict("confirm", "quits or closes: cmd+q")
+    assert voice_allowed(parse_line("press cmd+q"), quits, "Terminal")
+    assert not voice_allowed(parse_line("press cmd+q"), quits)  # nobody knows which app
+    assert not voice_allowed(parse_line("press cmd+q"), Verdict("confirm", quits.reason, force=True), "Terminal")
+    click = parse_line("click 507 339")
+    assert voice_allowed(click, UNNAMED, "ChatGPT")
+    for app in ("Google Chrome", "Mail", "Terminal", ""):
+        assert not voice_allowed(click, UNNAMED, app)
+    assert not voice_allowed(click, Verdict("confirm", UNNAMED.reason, sensitive=True), "ChatGPT")
+    assert not voice_allowed(click, Verdict("confirm", UNNAMED.reason, sensitive=True, unnamed=True, force=True), "ChatGPT")
+
+
+DICTATED = "So currently I am using Samsung buds. What is the best other option for the gym and for my tab?"
+ASKED = ("Type in the chat window.", "What would you like me to type in the chat?", True)
+
+
+def test_a_dictated_answer_is_typed_and_not_answered():
+    hint = answer_hint(DICTATED, [ASKED])
+    assert "word for word" in hint and "Do not answer it" in hint and "do not send" in hint
+    assert answer_hint(DICTATED, [("open Notes", "What would you like me to type?", True)]) is None
+    assert answer_hint(DICTATED, [(ASKED[0], "Typed it.", True)]) is None
+    assert answer_hint(DICTATED, [(ASKED[0], ASKED[1], False)]) is None
+
+
+def test_that_means_what_the_user_dictated_before():
+    history = [ASKED, (DICTATED, "Shared alternatives.", True)]
+    first = "I don't want you to answer. I want Astra. Type that in now and I'll send it."
+    assert DICTATED in earlier_words_hint(first, history)
+    history.append((first, "Typed 41 characters.", True))
+    assert DICTATED in earlier_words_hint("Whatever I asked earlier about the recommendation, paste that and send it", history)
+    assert earlier_words_hint("open Notes", history) is None
+    assert earlier_words_hint("type that", [(DICTATED, "x", False)]) is None  # not the user's words
+
+
+@pytest.mark.parametrize("heard", ["Chargivity", "Chargipati", "charge GPT", "chart GPT", "Chat GPT", "chargpt"])
+def test_chatgpt_as_it_is_heard(heard):
+    assert apps.resolve(heard, NAMES) == "ChatGPT"
+    assert "ChatGPT" in (apps.hint(f"go to the chat window of {heard}, please", NAMES) or "ChatGPT")
+
+
+@pytest.mark.parametrize("heard", ["charity", "charging", "chariot", "chat", "chargeable", "charge"])
+def test_other_words_are_not_chatgpt(heard):
+    assert apps.resolve(heard, NAMES) is None
+
+
+def test_close_the_other_apps_says_what_is_open(monkeypatch):
+    listing = (' 1) "Dock" ASN:0x0-0x1: \n    pid = 1 type="UIElement" flavor=3\n 2) "Google Chrome" ASN:0x0-0x2: \n'
+               '    pid = 2 type="Foreground" flavor=3\n 3) "Finder" ASN:0x0-0x3: \n    pid = 3 type="Foreground"\n'
+               ' 4) "Notes" ASN:0x0-0x4: \n    pid = 4 type="Foreground"\n')
+    monkeypatch.setattr(apps.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=listing))
+    monkeypatch.setattr(apps.sys, "platform", "darwin")
+    assert apps.open_now() == ["Google Chrome", "Notes"]
+    hint = apps.others_hint("Keep Claude Code on the left, Chrome on the right and close the other apps.")
+    assert "Google Chrome, Notes" in hint and "asks the user first" in hint
+    assert apps.others_hint("Close other apps.") and apps.others_hint("quit everything else")
+    for text in ("close the other tab", "close Notes", "open all my apps", "close all tabs"):
+        assert apps.others_hint(text) is None
+
+
+def picture(caret=None, text=None):
+    im = Image.new("RGB", (200, 100), "white")
+    d = ImageDraw.Draw(im)
+    if caret:
+        d.line((100, 40, 100, 60), fill="black")
+    if text:
+        d.rectangle((92, 42, 108, 58), fill="black")
+    b = BytesIO()
+    im.save(b, "JPEG", quality=90)
+    return b.getvalue()
+
+
+def test_an_approved_click_survives_a_blinking_cursor_but_not_a_change():
+    then = Frame(jpeg=picture(), width=200, height=100, t=0.0, seq=1)
+    blink = Frame(jpeg=picture(caret=True), width=200, height=100, t=20.0, seq=9)
+    other = Frame(jpeg=picture(text=True), width=200, height=100, t=20.0, seq=9)
+    plain, approved = parse_line("click 100 50"), parse_line("click 100 50")
+    approved.args["confirmed"] = True
+    assert stale(plain, then, blink, 20.0) and not stale(approved, then, blink, 20.0)
+    assert stale(approved, then, other, 20.0) and stale(plain, then, other, 20.0)
+
+
+def test_the_checker_asks_the_chatgpt_plan_a_plain_question():
+    provider = ChatGPTProvider("gpt-6.1-terra", argv=["codex"])
+    assert provider._thread_params("x")["dynamicTools"] and build_input([Message("system", "S")], ())[0] != "S"
+    StructuredDecider(provider)
+    assert provider._thread_params("x")["dynamicTools"] == [] and provider.effort == "none"
+    assert build_input([Message("system", "S")], (), plain=True)[0] == "S"
+
+
+def test_a_checker_that_never_answers_is_said_once():
+    async def run():
+        s = session()
+        gate = WireGate(s, None)
+        for _ in range(6):
+            await gate.checker_failed("local (decider failed: ProviderError)")
+        s.emit.assert_awaited_once()
+        assert "safety checker" in s.emit.await_args.kwargs["text"]
+
+    asyncio.run(run())

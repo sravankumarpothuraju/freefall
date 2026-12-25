@@ -70,7 +70,8 @@ def test_one_spoken_yes_closes_the_known_front_app(combo):
     verdict = Verdict("confirm", f"quits or closes: {combo}")
     assert voice_allowed(parse_line(line), verdict, WEB)
     assert not voice_allowed(parse_line(line), verdict)
-    assert not voice_allowed(parse_line(line), verdict, "Terminal")
+    # Quitting a terminal takes a spoken yes too (asked for on Dec 25); one of its windows still needs a click.
+    assert voice_allowed(parse_line(line), verdict, "Terminal") is (combo == "cmd+q")
 
 
 @pytest.mark.parametrize("after, runs", [("Notes", True), (WEB, False)])
