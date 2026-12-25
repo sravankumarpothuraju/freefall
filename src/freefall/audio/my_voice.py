@@ -35,11 +35,12 @@ GAP = 10  # frames of quiet kept inside a sentence (0.3 s)
 PIECE_S = 2.5  # the profile is made of pieces about as long as a request
 LEARN_S = 20.0  # speech needed for a profile
 SAME = 0.5  # a piece of the setup recording this close to the rest is the same voice
-SHORT_S = 0.4  # less speech than this is never enough to tell
+SHORT_S = 0.25  # less speech than this is never enough to tell
 
 # (speech in seconds, "me" at or above, "other" below); between them is "unsure".
-# Short clips say less about a voice, so they need a wider "unsure".
-LIMITS = ((0.0, 0.45, 0.15), (1.0, 0.42, 0.20), (2.0, 0.40, 0.25))
+# Set on 11 computer voices (clean, far, soft, over music). A short clip says
+# less about a voice, so it is called "other" less easily.
+LIMITS = ((0.0, 0.50, 0.22), (0.7, 0.50, 0.27), (1.0, 0.50, 0.30), (1.5, 0.50, 0.33))
 
 
 class MyVoiceError(RuntimeError):

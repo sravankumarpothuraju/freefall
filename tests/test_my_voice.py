@@ -29,7 +29,7 @@ def rig(tmp_path, monkeypatch):
         power = np.abs(np.fft.rfft(wave[:16000], 16000))
         me, other = power[150:250].max(), power[950:1050].max()
         if 0.5 < me / max(other, 1e-9) < 2:
-            return np.array([0.3, 0.0, 0.954], np.float32)  # near both, sure of neither
+            return np.array([0.4, 0.0, 0.917], np.float32)  # near both, sure of neither
         out = np.array([me, other, 0.0], np.float32)
         return out / np.linalg.norm(out)
 
