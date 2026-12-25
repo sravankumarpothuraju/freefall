@@ -398,10 +398,18 @@ class Hints:
     words: str  # said to Whisper as the text before this recording
     settled: Callable[[str], bool]  # these words are already clear: no second look
     command: Callable[[str], bool]  # a command to run at once
+    # The commands most like these words: how each is written, what it does,
+    # and whether it may be taken on its sound alone.
+    near: Callable[[str], list[tuple[str, object, bool]]] | None = None
+    request: Callable[[str], str | None] = clean_transcript  # without a wake phrase
 
 
 HINT_WORDS = 8  # longer than this is a sentence, not a misheard command
-HINT_GAP = 8.0  # how much less likely (log) the command may sound than the first text
+# How much less likely (log) the command may sound than the first text. More
+# words are better proof than one. An ordinary word heard clearly ("Fine.",
+# "Bush.") needs the most: it sounds like Find or Push and was likely meant.
+HINT_GAP, HINT_GAP_WORD, HINT_GAP_CLEAR = 10.5, 8.0, 3.0
+_ASKS = re.compile(r"(?:why|what(?!\W?s)|how|when|where|who|which|did|do|does|is|are|was|should|would|will)\b", re.I)
 _NOT = re.compile(r"\b(?:no|not|never|cannot|without|dont|doesnt|didnt|wont|cant|\w+n['\u2019]t)\b", re.I)
 
 
@@ -428,7 +436,47 @@ def _likelihood(np, inner, features, start, written) -> float:
     return float(scores[np.arange(len(ids)), ids].sum())
 
 
+# Text Whisper was sure of (a high score of its own) needs a closer match:
+# "New chat." is not "New tab."
+SOUND_GAP, SOUND_GAP_SURE, SOUND_SURE, SOUND_LEAD = 8.0, 5.0, -3.0, 3.0
+
+
+def drops(hints: Hints, text: str, found: str) -> bool:
+    """`found` leaves out words of `text` ("Save us." is not "Save.") or turns
+    a question about something into the command for it."""
+    was, now = (re.findall(r"(?!(?:a|an|the|my)\b)\b[\w']+", (hints.request(t) or "").lower()) for t in (text, found))
+    fewer = 2 * len(now) < len(was) or (len(now) < len(was) and set(now) <= set(was))
+    return fewer or bool(was and _ASKS.match(was[0]) and was[:1] != now[:1])
+
+
 def second_look(np, inner, last, text: str, hints: Hints, limit: int) -> str:
+    """The command `text` was misheard from, or `text`: first what Whisper
+    writes with the usual commands in mind, then the command that fits best."""
+    found = with_hint(np, inner, last, text, hints, limit)
+    return found if found != text or not hints.near else by_sound(np, inner, last, text, hints)
+
+
+def by_sound(np, inner, last, text: str, hints: Hints) -> str:
+    """Weigh the sound itself against the commands most like `text`. One
+    counts when it fits almost as well as `text` does and clearly better than
+    every command that does something else."""
+    if not text or not last or len(text.split()) > HINT_WORDS or hints.settled(text) or _NOT.search(text):
+        return text
+    near = [(phrase, does, may and not drops(hints, text, phrase)) for phrase, does, may in hints.near(text)]
+    if not any(may for _, _, may in near):
+        return text
+    _, features, tokens, out = last
+    start = [int(t) for t in tokens[0]]
+    fits = lambda ids: _likelihood(np, inner, features, start, ids)
+    first = fits(out[0][len(start) :])
+    ranked = sorted(((fits([*_whisper_ids(inner, " " + phrase), inner._eos_token_id]), phrase, does, may)
+                     for phrase, does, may in near), key=lambda row: -row[0])
+    best, phrase, does, may = ranked[0]
+    rival = max((fit for fit, _, other, _ in ranked if other != does), default=-1e9)
+    return phrase if may and first - best <= (SOUND_GAP_SURE if first > SOUND_SURE else SOUND_GAP) and best - rival >= SOUND_LEAD else text
+
+
+def with_hint(np, inner, last, text: str, hints: Hints, limit: int) -> str:
     """`text`, or the command it was misheard from. The same sound is read
     again with the hint. That answer counts only when it is a command, fits
     the sound almost as well, and says "not" where the first one did.
@@ -440,12 +488,20 @@ def second_look(np, inner, last, text: str, hints: Hints, limit: int) -> str:
     ids = [inner._tokens["<|startofprev|>"], *_whisper_ids(inner, hints.words), *start]
     again = decode(features, np.array([ids], dtype=np.int64), min(448, len(ids) + limit))[0][len(ids) :]
     found = clean_transcript(inner._decode_tokens(again).text)
-    if 2 * len(found.split()) < len(text.split()):
-        return text  # most of the request was dropped
+    if drops(hints, text, found):
+        return text
     if found == text or bool(_NOT.search(found)) != bool(_NOT.search(clean_transcript(text))) or not hints.command(found):
         return text
     first = _likelihood(np, inner, features, start, out[0][len(start) :])
-    return found if first - _likelihood(np, inner, features, start, again) <= HINT_GAP else text
+    gap = first - _likelihood(np, inner, features, start, again)
+    return found if gap <= hint_gap(inner, clean_transcript(text), found) else text
+
+
+def hint_gap(inner, text: str, found: str) -> float:
+    if len(found.split()) > 1:
+        return HINT_GAP
+    word = "\u0120" + text.strip(" .,!?")  # Whisper's own spelling of a word it knows whole
+    return HINT_GAP_CLEAR if word in inner._tokens else HINT_GAP_WORD
 
 
 def whisper_languages(asr) -> tuple[str, ...]:

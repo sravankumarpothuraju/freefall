@@ -389,6 +389,8 @@ def test_a_misheard_command_is_read_again_with_the_hint():
     ("Don't save it.", "Save.", 0.0, "lost the not"),
     ("Save us.", "Don't save.", 0.0, "gained a not"),
     ("Can you find it for me?", "Find.", 0.0, "dropped most of it"),
+    ("Save us.", "Save.", 0.0, "dropped a word"),
+    ("Why close tabs?", "Close tab.", 0.0, "dropped the question"),
     ("Don't save it.", "[no] Save.", 0.0, "a tag is no not"),
     ("Don't add a breakpoint now.", "Add a breakpoint.", 0.0, "a word ending in nt is no not"),
 ])
@@ -407,3 +409,41 @@ def test_a_failing_second_look_keeps_the_first_text():
     hints = local_speech.Hints("x", settled=lambda text: False, command=lambda text: True)
     assert m.transcribe(b"", 16000, hints=hints) == "Fine."
     assert m.last == []  # nothing of the recording is kept
+
+
+@pytest.mark.parametrize("text, found, gap", [
+    ("Fine.", "Find.", local_speech.HINT_GAP_CLEAR),  # a word of its own, heard well
+    ("Mude.", "Mute.", local_speech.HINT_GAP_WORD),
+    ("Previous time.", "Previous tab.", local_speech.HINT_GAP),
+])
+def test_a_clear_word_needs_more_proof(text, found, gap):
+    ear = Ear(text, found)
+    ear._tokens["\u0120Fine"] = 7
+    assert local_speech.hint_gap(ear, text, found) == gap
+
+
+def weigh(fits, may=True, text="Switch X", first=0.0):
+    """by_sound with made-up fits: {phrase: (how it fits, what it does)}."""
+    from unittest.mock import patch
+
+    import numpy as np
+
+    ear, last = Ear(text, text), []
+    local_speech.limit_decoding(ear, lambda: 1.0, last)
+    ear._decoding(None, np.array([[5, 6]]))
+    values = iter([first, *(fit for fit, _ in fits.values())])
+    near = [(phrase, does, may) for phrase, (_, does) in fits.items()]
+    hints = local_speech.Hints("x", settled=lambda text: False, command=lambda text: False, near=lambda text: near)
+    with patch.object(local_speech, "_likelihood", lambda *a: next(values)), patch.object(local_speech, "_whisper_ids", lambda *a: [1]):
+        return local_speech.by_sound(np, ear, last, text, hints)
+
+
+def test_the_command_that_fits_the_sound_wins():
+    assert weigh({"Switch apps.": (-1.0, "a"), "Next tab.": (-9.0, "b")}) == "Switch apps."
+    assert weigh({"Switch apps.": (-1.0, "a"), "Switch app.": (-1.5, "a")}) == "Switch apps."  # the same action is no rival
+    assert weigh({"Switch apps.": (-1.0, "a"), "Next tab.": (-2.0, "b")}) == "Switch X"  # too close to call
+    assert weigh({"Switch apps.": (-6.0, "a")}) == "Switch X"  # Whisper was sure of its words
+    assert weigh({"Switch apps.": (-6.0, "a")}, first=-4.0) == "Switch apps."
+    assert weigh({"Switch apps.": (-20.0, "a"), "Next tab.": (-40.0, "b")}) == "Switch X"  # does not sound like it
+    assert weigh({"Close window.": (-1.0, "a")}, may=False) == "Switch X"
+    assert weigh({"Switch apps.": (-1.0, "a")}, text="Don't switch it") == "Don't switch it"

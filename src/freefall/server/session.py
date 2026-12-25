@@ -712,10 +712,24 @@ class Session:
                 text = clean_transcript(text)
                 return wake_request(text) if wake else text
 
+            app = self.target_app or (front if isinstance(front, str) else None)
+
+            def near(text):
+                said = part(text)
+                if not said or len(said.split()) > 6 or not text.endswith(said):
+                    return []
+                before, found = text[: -len(said)], []  # the wake phrase stays as heard
+                for p in sounds.likely(said, app, instant.is_browser(app)):
+                    if self.is_command(p) and (does := self.instant_match(p, spoken=True, drive=True)):
+                        found.append((f"{before}{p[:1].upper()}{p[1:]}.", (does.kind, does.text, does.keys, does.dy, does.pages), sounds.may_guess(p, said)))
+                return found
+
             stt.hints = Hints(
-                sounds.listen_for(self.target_app or (front if isinstance(front, str) else None)),
+                sounds.listen_for(app),
                 settled=lambda text: not (said := part(text)) or self.clear_words(said, history),
                 command=lambda text: bool(said := part(text)) and self.is_command(said),
+                near=near,
+                request=part,
             )
         return stt
 

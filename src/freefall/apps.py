@@ -82,6 +82,37 @@ def _consonants(key):
     return re.sub(r"(.)\1+", r"\1", sound)
 
 
+_SOUNDS = tuple((re.compile(p), to) for p, to in (
+    (r"ph", "f"), (r"gh", ""), (r"tch|ch|sh|j", "j"), (r"c(?=[eiy])", "s"), (r"[cqg]|ck", "k"), (r"x", "ks"),
+    (r"z", "s"), (r"d", "t"), (r"b", "p"), (r"v", "f"), (r"(.)\1+", r"\1"),
+))
+
+
+def _spoken(text) -> str:
+    """A name with the pairs an accent swaps (d and t, b and p, v and f)
+    written alike: "Night Flicks" is nitfliks, Netflix is netfliks."""
+    key = _plain(text)
+    for pattern, to in _SOUNDS:
+        key = pattern.sub(to, key)
+    return key
+
+
+def sound(text) -> str:
+    """Only the consonants of that: ntflks for both."""
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[aeiouyhw]", "", _spoken(text)))
+
+
+def sounds_like(heard, names) -> str | None:
+    """The one name that sounds like `heard`, for a name nothing else explains."""
+    said, key = sound(heard), _spoken(heard)
+    if len(said) < 3 or _plain(heard) in _WORDS | {"commit", "execute", "escape", "notice"}:
+        return None
+    if len(said) == 3 and len(re.findall(r"[aeiouy]+", key)) < 2:
+        return None  # "bugs" is not Books
+    alike = {n for n in names if sound(n) == said and _distance(key, _spoken(n)) <= 0.4 * len(key)}
+    return alike.pop() if len(alike) == 1 else None
+
+
 def _index(names):
     """A collision blocks both the alias and the spelling fallback."""
     index = {}

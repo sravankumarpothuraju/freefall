@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall import apps
+from freefall import apps, sounds
 from freefall.audio import local_speech
 from freefall.config import Config
 from test_spoken import session
@@ -68,3 +68,30 @@ def test_a_saved_routine_keeps_its_name(s):
     assert hints.command("Run the app.")
     s.routines = {"the app": object()}
     assert hints.settled("Run the app.") and not hints.command("Run the app.")
+
+
+def test_commands_like_the_words_are_weighed(s):
+    near = s.listener("whisper:small").hints.near("Sure-Fi structure")
+    assert ("Show file structure.", True) in [(p, may) for p, _, may in near] and len(near) <= 8
+    assert not any(may for p, _, may in s.listener("whisper:small").hints.near("Close the window please") if "lose" in p)
+    assert s.listener("whisper:small").hints.near("one two three four five six seven") == []
+    wake = s.listener("whisper:small", wake=True).hints.near
+    assert wake("Sure-Fi structure") == []
+    assert "Hey Freefall, Show file structure." in [p for p, *_ in wake("Hey Freefall, Sure-Fi structure")]
+
+
+def test_a_question_after_the_wake_phrase_stays_a_question(s):
+    hints = s.listener("whisper:small", wake=True).hints
+    assert local_speech._ASKS.match(hints.request("Hey Freefall, why run the app?"))
+    assert local_speech.drops(hints, "Hey Freefall, what runs the app?", "Hey Freefall, Run the app.")
+
+
+def test_a_running_command_is_never_interrupted_by_a_guess():
+    assert not any(sounds.may_guess(p) for p in ("control c", "cancel command", "stop command", "close window", "paste text", "run"))
+    assert sounds.may_guess("run the app")
+
+
+@pytest.mark.parametrize("text", ["Tell Sam to run the app.", "Open Odev Service class.", "I had a nice lunch."])
+def test_a_message_or_a_name_is_no_command(s, text):
+    hints = s.listener("whisper:small").hints
+    assert not any(may and not local_speech.drops(hints, text, p) for p, _, may in hints.near(text) if p in ("Open class.", "Open a class.", "Run the app.", "Run app."))

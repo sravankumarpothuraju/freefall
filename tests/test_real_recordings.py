@@ -209,6 +209,7 @@ def test_please_alone_is_not_a_yes():
 def test_installed_apps_with_those_names_win():
     names = NAMES + ("Cloud Code", "Intelligence")
     assert lines("Open Cloud Code.", "Finder", names) == ['open "Cloud Code"']
+    assert lines("Open Cloud Chat.", "Finder", NAMES + ("Cloud Chat",)) == ['open "Cloud Chat"']
     assert lines("Close Intelligence.", "Finder", names) == ['open "Intelligence"', "press cmd+q"]
 
 
@@ -236,6 +237,42 @@ def test_cloud_is_claude(text, want):
     assert [x.replace("%3F", "") for x in lines(text, WEB) or ()] == [f'open "{want}"']
 
 
-@pytest.mark.parametrize("text", ["Ask cloud support about my bill.", "The cloud chat is down.", "Is cloud code safe?"])
+@pytest.mark.parametrize("text", ["Ask cloud support about my bill.", "Tell cloud support to reset my account.", "The cloud chat is down.", "Is cloud code safe?"])
 def test_cloud_is_a_cloud(text):
     assert lines(text, WEB) is None
+
+
+@pytest.mark.parametrize("text, app, want", [
+    ("Previous term.", WEB, "Previous tab."),
+    ("Next tag.", IDE, "Next tab."),
+    ("Open versus code.", WEB, "Open VS Code."),
+    ("Open and Incognito window.", WEB, "Open an incognito window."),
+    ("Notes on the left end Chrome on the right.", WEB, "Notes on the left and Chrome on the right."),
+    ("Show my on red emails.", WEB, "Show my unread emails."),
+    ("Open down loads.", WEB, "Open Downloads."),
+    ("Opened YouTube.", WEB, "Open YouTube."),
+    ("OpenLockLhost 8080", WEB, "Open localhost 8080."),
+    ("Open La Calhaz 3000.", IDE, "Open localhost 3000."),
+    ("Open Night Flicks", WEB, "Open Netflix."),
+    ("Goto Fatas", WEB, "Go to Photos."),
+    ('"Tell Cloud 2 explain Kafka"', WEB, "Tell Claude to explain Kafka."),
+    ("Open CloudJet", WEB, "Open Claude chat."),
+    ("Show me your diagram of how Kafka works.", WEB, "Show me a diagram of how Kafka works."),
+])
+def test_a_wrong_word_still_means_the_command(text, app, want):
+    names = NAMES + ("Photos", "Visual Studio Code")
+    assert lines(want, app, names) and lines(text, app, names) == lines(want, app, names)
+
+
+@pytest.mark.parametrize("text, app", [
+    ("Next time.", IDE), ("Last time.", WEB), ("Third time?", WEB), ("Previous time.", "Notes"), ("Open commit.", WEB), ("Open bugs.", WEB), ("Open local sales 2025.", WEB), ("Open local list 2025.", WEB),
+    ("Go to the committee.", WEB), ("Open code and ask it to explain my project.", WEB), ("Open local history 20.", WEB), ("Go to Fatas.", IDE),
+    ("The third time was better.", WEB),
+])
+def test_ordinary_words_stay_what_they_are(text, app):
+    out = lines(text, app, NAMES + ("Photos", "Comet", "Books"))
+    assert not out or out[0] in ('open "commit"', 'open "bugs"')
+
+
+def test_a_message_to_claude_keeps_its_words():
+    assert lines("Tell Claude to pip install devtools.", WEB)[0].endswith('install+devtools"')

@@ -382,9 +382,9 @@ def ask_claude(
 
 
 CLAUDE_CODE = "https://claude.ai/code"  # the Mac app opens it as claude://code/new
-_CLAUDE_NAME = r"(?:claude|claud|clawed|clawd|clod|cloud)"  # as speech-to-text writes it
+_CLAUDE_NAME = r"(?:claude|claud|clawed|clawd|clod|clog|cloud)"  # as speech-to-text writes it
 _CLAUDE_OPEN = re.compile(
-    rf"(?:open|start|launch|go to|switch to|take me to) (?:a )?(?:new )?(?!cloud code){_CLAUDE_NAME} (code|chat)(?: chat| session)?",
+    rf"(?:open|start|launch|go to|switch to|take me to) (?:a )?(?:new )?(?!cloud code){_CLAUDE_NAME}(?: (code|chat)(?: chat| session)?| ?(?:jet|jack|chad|chart))",
     re.I,
 )
 _CLAUDE_VOICE = re.compile(
@@ -392,15 +392,16 @@ _CLAUDE_VOICE = re.compile(
     re.I,
 )
 _CLAUDE_TELL = re.compile(
-    rf"(?:tell {_CLAUDE_NAME}( code)?(?: to)?"
+    rf"(?:tell (?!cloud (?:support|team|services?|providers?|storage|nine)\b){_CLAUDE_NAME}( code)?(?: to)?"
     rf"|ask {_CLAUDE_NAME}( code)(?: to)?"
     r"|ask cloud(?: to)?(?= (?:what|how|why|who|when|where|explain)\b)"
     rf"|(?:open|go to|switch to) {_CLAUDE_NAME}( code)?(?: chat)? and (?:ask|tell)(?: it| {_CLAUDE_NAME})?(?: to)?"
+    r"|open (?:cloth|clothes) and ask(?: it)?(?: to)?(?= (?:what|how|why|who|when|where|explain)\b)"
     rf"|(?:open|go to|switch to) {_CLAUDE_NAME}( code)?(?: chat)? and(?= (?:search|look up|explain|find)\b)"
     rf"|search {_CLAUDE_NAME}( code)? for) (?P<q>.+)", re.I,
 )
 _DIAGRAM = re.compile(
-    r"(?:show|draw|give|make|open)(?: me)? (?:a |the )?diagram (?P<q>(?:of|for|about|showing) .+)", re.I
+    r"(?:show|draw|give|make|open)(?: me)? (?:a |the |your )?diagram (?P<q>(?:of|for|about|showing) .+)", re.I
 )
 # "... without Claude", "... in Excalidraw": the user named how, so the model decides.
 _NOT_CLAUDE = re.compile(r"\b(?:without|don'?t|do not|not|never|offline|locally|private|using|with|in)\b", re.I)
@@ -415,7 +416,7 @@ def claude_link(request: str) -> tuple[str, bool] | None:
     if len(s) > 1000 or not s.isprintable():
         return None
     if m := _CLAUDE_OPEN.fullmatch(s):
-        return (CLAUDE_CODE if m[1].lower() == "code" else CLAUDE), False
+        return (CLAUDE_CODE if (m[1] or "").lower() == "code" else CLAUDE), False
     if m := _CLAUDE_VOICE.fullmatch(s.rstrip("?")):
         return (CLAUDE_CODE if (m[1] or "").lower() == "code" else CLAUDE), True
     if m := _CLAUDE_TELL.fullmatch(s):
@@ -539,7 +540,7 @@ _CHAIN_KEYS = {
 
 
 _CLAUDE_CODE = re.compile(r"(?:(?:open|launch|start|go to|switch to)\s+)?(?:cloud|clawed|claude) (?:code|corden|cordon)", re.I)
-_CLOUD = re.compile(r"(open|launch|start|go to|switch to)\s+(?:cloud|clawed)(?:\s?app)?", re.I)
+_CLOUD = re.compile(r"(open|launch|start|go to|switch to)\s+(?:clouds?|clawed)(?:\s?app)?", re.I)
 _INTELLIJ = re.compile(
     r"(open|launch|start|go to|switch to|close|quit|minimi[sz]e|hide)\s+(?:the )?(?:intelligent|intelligence|intelligen)", re.I
 )
@@ -565,15 +566,57 @@ _SAME_AS = tuple((re.compile(p, re.I), to) for p, to in (
 _BROWSER_APP = re.compile(r"(?:open|launch|start|switch to|go to|go back to) (?:the |my )?(?:web |google chrome |chrome )?browser", re.I)
 
 
-def _misheard(request, names):
+# Words speech-to-text puts in place of a command's own.
+_HEARD_AS = tuple((re.compile(p, re.I), to) for p, to in (
+    (r"opened (.+)", r"open \1"),
+    (r"(open|launch|start|go to|switch to) (?:versus|verses|vs\.?) code", r"\1 VS Code"),
+    (r"(?:open|go to|show)(?: me)?(?: my| the)? (?:download|down loads?)(?: folder)?", "open Downloads"),
+    (r"(open|start) (?:and|in|the) (incognito|private) (window|tab)", r"\1 an \2 \3"),
+    (r"(.+) on the left (?:end|hand)(?: side)?(?: and)? (.+ on the right)", r"\1 on the left and \2"),
+    (r"((?:show|check|open)(?: me)?(?: my)?) (?:on|one|an|un)[ -]?(?:red|read) (e?-?mails)", r"\1 unread \2"),
+    (rf"(?:tell|stell|tail|tel) ({_CLAUDE_NAME}) 2 (?!plus|times|minus|\d)(.+)", r"tell \1 to \2"),
+))
+_HEARD_TAB = re.compile(r"((?:go to )?(?:the )?(?:previous|(?:next|last|first|second|third|fourth|fifth)(?! t(?:ime|erm)))) (?:time|term|tap|tag)", re.I)
+_HEARD_LOCAL = re.compile(  # "OpenLockLhost 8080", "Local Herstate 8080", "La Calhaz 8080"
+    r"(?:open|go to) ?l ?[oa] ?c?k?[aeiou]* ?l? ?l?h[aeiou]+r? ?(?:st|state|z|s) ?(\d{2,5})", re.I
+)
+_HEARD_NAME = re.compile(r"(?:open|launch|start|go to|switch to) (?!(?:the|my|an?) )([a-z]+(?: [a-z]+)?)", re.I)
+
+
+def _misheard_words(s, names, app):
+    """The command a wrong word stands for, or None."""
+    if len(s) > 120:
+        return None
+    for pattern, to in _HEARD_AS:
+        if m := pattern.fullmatch(s):
+            return m.expand(to)
+    tabs = is_browser(app) or shortcuts.match("next tab", app, False)
+    if tabs and (m := _HEARD_TAB.fullmatch(s)):
+        return f"{m[1]} tab"
+    if m := _HEARD_LOCAL.fullmatch(s):
+        return f"open localhost {m[1]}"
+    # A name that is nothing here: the one app or site that sounds like it.
+    # In a code editor it can be a class or a method.
+    if (m := _HEARD_NAME.fullmatch(s)) and not shortcuts.is_ide(app) and _plain_app(m[1]) and not apps.resolve(m[1], names):
+        if m[1].lower() not in _SITES and (name := apps.sounds_like(m[1], {*names, *_SITES})):
+            return f"open {name}"
+    return None
+
+
+def _misheard(request, names, app=None):
     """Whole requests that speech-to-text writes with the wrong name, or that
     say a known command another way. All from real recordings."""
     s = request.rstrip(" .!?")
     low = s.lower()
     # An installed app of exactly that name is what they meant.
-    said = re.sub(r"^(?:open|launch|start|go to|switch to|close|quit|minimi[sz]e|hide)\s+", "", s, flags=re.I)
+    if quoted := re.fullmatch(rf'"((?:tell|stell|tail|ask) {_CLAUDE_NAME} [^"]+)"', s, re.I):
+        s = request = quoted[1].strip(" .!?")  # Whisper puts a message in quotes
+    said = re.sub(r"^(?:open|launch|start|show|go to|switch to|close|quit|minimi[sz]e|hide)\s+", "", s, flags=re.I)
     if any(apps.resolve(n, names, spoken=False) for n in (said, re.sub(r"^the ", "", said, flags=re.I))):
-        return request
+        return f"open {said}" if low.startswith("show ") and "terminal" not in low else request
+    s = _misheard_words(s, names, app) or s
+    if s != request.rstrip(" .!?"):
+        request, low = s, s.lower()
     for pattern, to in _SAME_AS:
         if m := pattern.fullmatch(s):
             return m.expand(to)
@@ -600,7 +643,7 @@ def _misheard(request, names):
 
 
 def _spoken_match(request, names, app, clause):
-    request = _misheard(sounds.joined(request), names)
+    request = _misheard(sounds.joined(request), names, app)
     # Try intact forms first. A pair, sum or literal query can contain "and".
     if item := clause(request, app=app):
         return item
@@ -710,7 +753,8 @@ def match(
 def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, browser, failed,
             pending_left, last_scroll, now):
     if everyday:
-        if to_claude := claude_link(request):
+        named = re.sub(r"^(?:open|launch|start|go to|switch to) ", "", request.rstrip(" .!?"), flags=re.I)
+        if (to_claude := claude_link(request)) and not apps.resolve(named, names, spoken=False):
             return Intent("talk" if to_claude[1] else "open", text=to_claude[0])
         said = shortcuts.words(request)
         if (place := _PLACES.get(said)) and not apps.resolve("gmail", names, spelling=False):

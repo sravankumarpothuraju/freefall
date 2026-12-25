@@ -25,7 +25,7 @@ _LISTEN = (
     " Open Chrome. Open IntelliJ. Open Claude chat. Open YouTube. Open Gmail. Open WhatsApp. New tab. Next tab. "
     "Previous tab. Last tab. Third tab. Reopen the last tab. Scroll down. Paste. Undo. Redo. Save. Mute. Unmute."
 )
-RUN, HINT, LEAD = 0.80, 0.62, 0.05
+RUN, HINT, LEAD, LIKELY = 0.80, 0.62, 0.05, 0.60
 # Heard almost right is not enough for these.
 _EXACT = re.compile(r"\b(?:close|quit|cut|commit|push|delete|remove|stop|replace|print|save|minimi[sz]e|hide|paste|mute|resume|run|debug)\b")
 # "No refresh" is not "refresh".
@@ -44,11 +44,14 @@ _JOINED = (
     (re.compile(r"\bre[ -](do|name|format|factor|fresh|load|sume)\b", re.I), r"re\1"),
     (re.compile(r"\bun[ -](do|comment|mute)\b", re.I), r"un\1"),
     (re.compile(r"\bscreen shot\b", re.I), "screenshot"),
+    (re.compile(r"\bdev ?tools\b", re.I), "dev tools"),
+    (re.compile(r"^(?:jit|get|gate) ?pull?\b", re.I), "git pull"),
+    (re.compile(r"\b(?:vis|vs|v s) ?(?:code|cord)\b", re.I), "VS Code"),
     (re.compile(r"\bwhat'?s app\b", re.I), "WhatsApp"),
     (re.compile(r"\bbook mark\b", re.I), "bookmark"),
     (re.compile(r"\bfull ?screen\b", re.I), "full screen"),
 )
-_CONTENT = re.compile(r"\b(?:type|dictate|ask|search|google|look up|write|say)\b|://|\w\.\w", re.I)
+_CONTENT = re.compile(r"\b(?:type|dictate|ask|tell|search|google|look up|write|say)\b|://|\w\.\w", re.I)
 _CLASS = {c: n for n, cs in enumerate(("bfpvw", "cgjkqsxz", "dt", "l", "mn", "r"), 1) for c in cs}
 
 
@@ -117,6 +120,35 @@ def hint(request: str, app: str | None, browser: bool) -> str | None:
     if not found or found[1] < HINT:
         return None
     return f'If the request makes no sense as written, speech-to-text may have misheard the command "{found[0]}".'
+
+
+_NEVER = re.compile(r"\b(?:close|quit|cut|commit|push|delete|remove|stop|replace|print|hide|minimi[sz]e|cancel|control|paste)\b")
+_OPENS = ("open", "go to", "switch to", "show", "close", "quit")
+_KNOWN = ("notes", "chrome", "intellij", "claude", "terminal", "whatsapp", "vs code", "photos", "spotify", "slack",
+          "mail", "calendar", "finder", "settings", "youtube", "gmail")
+
+
+def likely(said: str, app: str | None, browser: bool, n: int = 8) -> list[str]:
+    """The `n` commands spelled or sounding most like `said`, for a speech
+    model to weigh against the sound itself. None for words that carry content
+    ("Tell Sam to run the app.") or resemble no command."""
+    if _CONTENT.search(said):
+        return []
+    phrases = {*_GENERAL, *(_BROWSER if browser else ()), *shortcuts.phrases(app, browser)}
+    phrases |= {p.strip().lower() for p in listen_for(app).split(".") if p.strip()}
+    phrases |= {f"{verb} {name}" for verb in _OPENS for name in _KNOWN}
+    phrases |= {f"{way} the volume" for way in ("lower", "decrease", "raise", "increase", "turn up", "turn down")}
+    if shortcuts.is_ide(app):
+        phrases |= {"find a class", "search for a class", "search for a file", "open a file", "run the current test"}
+    phrases |= {f"scroll {way} {how}" for way in ("up", "down") for how in ("slowly", "one page")}
+    ranked = sorted(((alike(said, p), p) for p in phrases), key=lambda row: (-row[0], row[1]))[:n]
+    return [p for _, p in ranked] if ranked[0][0] >= LIKELY else []
+
+
+def may_guess(phrase: str, said: str = "") -> bool:
+    """One word alone sounds like too many others, what closes, cuts or sends
+    must be heard, and "Open OrderService class" is not "Open class"."""
+    return len(said.split()) <= len(phrase.split()) + 1 and len(phrase.split()) > 1 and not _NEVER.search(phrase.lower())
 
 
 def listen_for(app: str | None) -> str:
