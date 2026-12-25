@@ -158,6 +158,25 @@ public struct AXNode: CustomStringConvertible {
     }
 
     public static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+    /// Where a click only puts the caret.
+    static let clickToFocusRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField"]
+
+    /// The same element, or one inside the other.
+    func isRelated(to other: AXNode) -> Bool {
+        func inside(_ a: AXNode, _ b: AXNode) -> Bool {
+            var at: AXNode? = a
+            for _ in 0..<12 {
+                guard let n = at else { return false }
+                if CFEqual(n.element, b.element) { return true }
+                at = n.parent
+            }
+            return false
+        }
+        // Windows and web pages hold every field: being inside one says nothing.
+        let holds: Set<String> = ["AXApplication", "AXWindow", "AXSheet", "AXWebArea", "AXScrollArea"]
+        return CFEqual(element, other.element) || (!holds.contains(other.role) && inside(self, other)) || (!holds.contains(role) && inside(other, self))
+    }
+
     public static let pressRoles: Set<String> = [
         "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton",
         "AXLink", "AXDisclosureTriangle", "AXMenuBarItem", "AXTab",

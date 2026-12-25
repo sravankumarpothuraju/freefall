@@ -374,15 +374,28 @@ import Testing
         e.typesIntoSecureField = { false }
         var front: pid_t = 42
         e.frontmostPID = { front }
-        e.fieldPID = 42
+        e.keyboardPID = { front }
+        var there = true
+        e.fieldHasFocus = { _ in there }
+        e.field = .init(pid: 42, node: nil)
         #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
+        there = false
+        #expect(e.execute(.type(text: "x"), mapping: nil).error == Executor.keysLeftApp)
+        there = true
         front = 999
         let posted = poster.log.count
         let out = e.execute(.press(keys: ["return"]), mapping: nil)
         #expect(!out.ok && out.error == Executor.keysLeftApp && poster.log.count == posted)
         // Any other key means the task moved on.
-        #expect(e.execute(.press(keys: ["cmd", "l"]), mapping: nil).ok && e.fieldPID == nil)
+        #expect(e.execute(.press(keys: ["cmd", "l"]), mapping: nil).ok && e.field == nil)
         #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
+    }
+
+    @Test func anotherFieldOrButtonTakesTheKeysASuggestionListDoesNot() {
+        #expect(Executor.focusLeft(to: "AXTextArea", related: false) && Executor.focusLeft(to: "AXButton", related: false))
+        #expect(!Executor.focusLeft(to: "AXTextArea", related: true) && !Executor.focusLeft(to: "AXStaticText", related: false))
+        #expect(!Executor.focusLeft(to: "AXMenuItem", related: false))
+        #expect(!AXNode.clickToFocusRoles.contains("AXComboBox") && AXNode.textRoles.contains("AXComboBox"))
     }
 
     @Test func whatCannotBeReadCountsAsAPasswordField() {

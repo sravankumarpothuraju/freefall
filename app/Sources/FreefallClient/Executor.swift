@@ -223,8 +223,25 @@ public final class Executor {
     /// land there: live, a click meant for Calculator hit the Claude window
     /// behind it, and the next `type` and Return sent a chat message.
     private(set) var openedApp: (path: String, pid: pid_t)?
-    /// The app of the field the last element command focused (whole-screen Drive).
-    var fieldPID: pid_t?
+    /// The field the last element command focused (whole-screen Drive): typing
+    /// and Return that follow belong to it.
+    struct Field {
+        var pid: pid_t
+        var node: AXNode?
+        /// The app told what has focus right after: if it cannot now, it changed.
+        var readable = false
+    }
+    var field: Field?
+    lazy var fieldHasFocus: (Field) -> Bool = { f in
+        guard let node = f.node else { return true }
+        guard let now = AXNode.application(pid: f.pid).focused else { return !f.readable }
+        return !Self.focusLeft(to: now.role, related: now.isRelated(to: node))
+    }
+    /// Another field, or a control Return would press, has focus. A suggestion
+    /// list under the field does not count.
+    static func focusLeft(to role: String, related: Bool) -> Bool {
+        !related && (AXNode.textRoles.contains(role) || (AXNode.pressRoles.contains(role) && role != "AXMenuItem"))
+    }
     private var pendingWindowPath: String?
     /// A click since that `open`: it may have picked another window on
     /// purpose, so focus is not pulled back, the keys are refused instead.
@@ -243,7 +260,7 @@ public final class Executor {
     static let keysLeftApp = "target_changed: the opened app lost the keyboard while typing; stopped and released held keys"
 
     /// A new task starts wherever the user is.
-    public func forgetOpenedApp() { openedApp = nil; pendingWindowPath = nil; fieldPID = nil }
+    public func forgetOpenedApp() { openedApp = nil; pendingWindowPath = nil; field = nil }
 
     /// cmd+tab, cmd+space and the like move the keyboard on purpose.
     static func switchesApp(_ keys: [String]) -> Bool {
@@ -346,12 +363,25 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        // After `type #N` or `focus #N`, Return belongs to that app.
-        if mode == .drive, targetApp == nil, let pid = fieldPID {
+        // After `type #N` or `focus #N`, typing and Return belong to that field.
+        var fieldGuard: (() -> Bool)?
+        if mode == .drive, targetApp == nil, let f = field {
             if !Self.goesToFocusedField(cmd, held: held.keys) {
-                if case .wait = cmd {} else { fieldPID = nil }
-            } else if frontmostPID() != pid {
-                return ExecOutcome(ok: false, error: Self.keysLeftApp, via: "none")
+                if case .wait = cmd {} else { field = nil }
+            } else {
+                let inApp = { [unowned self] in self.frontmostPID() == f.pid && self.keyboardPID() == f.pid }
+                let still = { [unowned self] in inApp() && self.fieldHasFocus(f) }
+                // The app may still be moving focus there.
+                let until = Date().addingTimeInterval(0.3)
+                while !still() {
+                    guard Date() < until, frontmostPID() == f.pid else {
+                        return ExecOutcome(ok: false, error: Self.keysLeftApp, via: "none")
+                    }
+                    usleep(10_000)
+                }
+                // Suggestions and editors shift focus while text goes in: half
+                // a word is worse, so only the app is checked between letters.
+                if case .type = cmd { fieldGuard = inApp } else { fieldGuard = still }
             }
         }
         if !confirmed, mode == .background || mode == .drive, Self.goesToFocusedField(cmd, held: held.keys), typesIntoSecureField() {
@@ -447,7 +477,14 @@ public final class Executor {
                     keyGuard = { [unowned self] in self.frontmostPID() == app.pid && self.keyboardPID() == app.pid }
                 } else if runningPID(app.path) != app.pid {
                     openedApp = nil  // it quit: nothing to hold keys to
-                    if case .press(let keys) = cmd, confirmed || Self.quitsOrCloses(held.keys + keys) {
+                    var meantForIt = false
+                    switch cmd {
+                    case .press(let keys): meantForIt = confirmed || Self.quitsOrCloses(held.keys + keys)
+                    case .hold: meantForIt = true  // the start of a shortcut for it
+                    default: break
+                    }
+                    if meantForIt {
+                        releaseAll()
                         return ExecOutcome(ok: false, error: Self.quitNotFrontmost, via: "none", planned: planned)
                     }
                 } else if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
@@ -464,6 +501,10 @@ public final class Executor {
             // in front since the first check, so look at its field again.
             if !confirmed, keyGuard != nil, Self.goesToFocusedField(cmd, held: held.keys), typesIntoSecureField() {
                 return Self.secureFieldRefusal
+            }
+            if let fieldGuard {
+                let others = keyGuard
+                keyGuard = { (others?() ?? true) && fieldGuard() }
             }
             if let stillAimed {
                 let others = keyGuard
@@ -777,8 +818,12 @@ public final class Executor {
     }
 
     /// Insert text into the focused text element of the app.
-    func axType(_ text: String, app: AXNode, planned: [OSEvent], confirmed: Bool = false) -> ExecOutcome? {
-        let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
+    func axType(_ text: String, app: AXNode, planned: [OSEvent], confirmed: Bool = false, into wanted: AXNode? = nil) -> ExecOutcome? {
+        let now = app.focused
+        // In Drive the keys go where focus is, not where it was.
+        let candidates = [now, mode == .drive && now != nil ? nil : lastFocused].compactMap { $0 }.filter { n in
+            n.isText && n.pid == app.pid && (wanted.map(n.isRelated(to:)) ?? true)
+        }
         guard let node = candidates.first else { return nil }
         // The focus can be another field than the one asked for.
         if !confirmed, Self.mayBeSecure(node) { return Self.secureFieldRefusal }
@@ -1237,15 +1282,23 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
-        fieldPID = nil
+        field = nil
         let app = AXNode.application(pid: pid)
         let t = clock.now()
 
         func focus() -> Bool {
             guard node.set(kAXFocusedAttribute, kCFBooleanTrue) else { return false }
             lastFocused = node
-            fieldPID = pid
+            field = Field(pid: pid, node: node, readable: app.focused != nil)
             return true
+        }
+        /// A click on a field is a focus. On a button it is a press nobody
+        /// approved, and on a combo box it opens a list.
+        func clickIntoField() -> ExecOutcome {
+            guard AXNode.clickToFocusRoles.contains(node.role) else { return Self.axFocusFailed }
+            let out = atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            if out.ok { field = Field(pid: pid, node: node, readable: app.focused != nil) }
+            return out
         }
         // The pixel path at the element's centre, for elements without the AX action.
         func atCenter(_ c: Command) -> ExecOutcome {
@@ -1276,12 +1329,10 @@ public final class Executor {
                 guard node.perform(kAXPressAction) else { return atCenter(.click(x: 0, y: 0, button: .left, count: 1)) }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
             }
-            return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            return node.isText && node.role != "AXComboBox" ? clickIntoField() : atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
-            // Only a click on a field is a focus: on a button it is a press nobody approved.
-            guard node.isText else { return Self.axFocusFailed }
-            return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            return clickIntoField()
         case .typeElement(_, let text):
             if !confirmed, Self.mayBeSecure(node) { return Self.secureFieldRefusal }
             // A space typed on a button presses it.
@@ -1294,8 +1345,8 @@ public final class Executor {
                 return out
             }
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly, confirmed: confirmed,
-                                      axInsert: { self.axType(text, app: app, planned: [], confirmed: confirmed) },
-                                      clickCenter: { !node.isText ? Self.axFocusFailed : atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
+                                      axInsert: { self.axType(text, app: app, planned: [], confirmed: confirmed, into: node) },
+                                      clickCenter: clickIntoField)
             if out.ok { out.cursor = center }
             return out
         default:

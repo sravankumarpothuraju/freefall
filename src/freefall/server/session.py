@@ -1090,6 +1090,7 @@ class Session:
                 # it (another app in front in Private mode) is unknown.
                 self.state.pop("frontmost_bundle", None)
                 self.state.pop("frontmost_app", None)
+                self.state.pop("frontmost_pid", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:

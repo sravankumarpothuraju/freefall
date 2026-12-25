@@ -309,6 +309,7 @@ class WireGate(SafetyGate):
         if verdict.force and verdict.reason.removeprefix("target is ") != target:
             what += f" ({verdict.reason})"
         front = self.front_name()
+        front_pid = self.s.state.get("frontmost_pid") if front == self.s.state.get("frontmost_app") else None
         closing = verdict.reason.startswith(f"{CLOSE_REASON}: ") and not cmd.quit_app
         if closing and front:
             what += f" in {front}"
@@ -347,6 +348,8 @@ class WireGate(SafetyGate):
         if approved is True and cmd.verb == "press" and front and not cmd.quit_app and not self.s.target_app:
             # The yes was for this app: the client checks it is still in front.
             cmd.args["front"] = front
+            if type(front_pid) is int:
+                cmd.args["front_pid"] = front_pid
         return approved is True
 
     async def finalize(self, cmd, v):
@@ -493,6 +496,8 @@ class WireSink(Executor):
             item["focus"] = focus
         if s.mode == "drive" and (front := cmd.args.get("front")):
             item["front"] = front
+            if pid := cmd.args.get("front_pid"):
+                item["front_pid"] = pid
         decided = s.clock.now()
         await s.label("Working")
         if self.window_focus and cmd.verb == "press" and not self.stopping():

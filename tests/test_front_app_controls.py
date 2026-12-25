@@ -250,10 +250,11 @@ def test_a_yes_names_the_app_it_was_given_for(monkeypatch):
         async with client(monkeypatch) as (ws, s):
             gate = WireGate(s, LocalDecider())
             s.cmd_id, cmd = "c_1", parse_line("press cmd+w")
+            s.state["frontmost_pid"] = 7
             asked = asyncio.create_task(gate.ask(cmd, await gate.assess(cmd, None, "")))
             q = await until(ws, "confirm.request")
-            s.state["frontmost_app"] = "Notes"  # switched while the question was up
+            s.state |= {"frontmost_app": "Notes", "frontmost_pid": 8}  # switched while the question was up
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
-            assert await asked and cmd.args["front"] == IDE
+            assert await asked and (cmd.args["front"], cmd.args["front_pid"]) == (IDE, 7)
 
     asyncio.run(run())

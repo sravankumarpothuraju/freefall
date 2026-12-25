@@ -905,6 +905,7 @@ public final class ClientSession {
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
         // of editor apps it names.
+        if frontName != nil { s.frontmost_pid = front.map { Int($0.processIdentifier) } }
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
@@ -1371,7 +1372,11 @@ public final class ClientSession {
             let front = backend.openedApp == nil ? cmd.front : nil
             let aimed = cmd.focus == nil && front == nil ? nil : { () -> Bool in
                 guard self.generation == ticket else { return false }
-                if let front, Apps.frontmost?.localizedName != front { return false }
+                if let front {
+                    let app = Apps.frontmost
+                    if app?.localizedName != front { return false }
+                    if let pid = cmd.front_pid, app.map({ Int($0.processIdentifier) }) != pid { return false }
+                }
                 guard let want = cmd.focus else { return true }
                 let now = AXSearch.focus(of: AXSearch.app(target: self.config.targetApp, bound: self.capturer?.bound))
                 return now?.role == want.role && now?.title == want.title
