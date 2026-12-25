@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -107,9 +108,15 @@ def answer_hint(text, history):
         return None
     request, result, from_user = history[-1]
     reply = " ".join(text.split())
-    if not from_user or not reply or len(reply.split()) > ANSWER_MAX_WORDS:
+    if not from_user or not reply or not str(result).rstrip().endswith("?"):
         return None
-    if not str(result).rstrip().endswith("?"):
+    if _GIVES_TEXT.search(str(request)) and _ASKS_TEXT.search(str(result)) and len(reply.split()) > 3:
+        return (
+            f"You asked the user what text to put in for their request {' '.join(str(request).split())[:300]!r}. The "
+            "current request IS that text, dictated. Type it word for word where they asked. Do not answer it yourself, "
+            "do not act on it, and do not send it unless they asked to send."
+        )
+    if len(reply.split()) > ANSWER_MAX_WORDS:
         return None
     request = " ".join(str(request).split())[:300]
     return (
@@ -117,6 +124,29 @@ def answer_hint(text, history):
         f"previous request {request!r}. That previous request is the user's own: carry it out now, "
         "following this answer, instead of asking the same question again."
     )
+
+
+_GIVES_TEXT = re.compile(r"\b(?:type|write|dictate|enter|paste|put|send|ask|reply|message|prompt)\b", re.I)
+_ASKS_TEXT = re.compile(r"\bwhat\b.*\b(?:type|write|say|enter|paste|send|ask|reply|message|text|prompt)\b", re.I | re.S)
+_MEANS_EARLIER = re.compile(
+    r"\b(?:type|paste|put|enter|write|send|ask)\s+(?:that|it|this|them|the same)\b"
+    r"|\bwhat(?:ever)?\s+i\s+(?:just\s+|have\s+)?(?:asked|said|told|typed|dictated)\b", re.I
+)
+
+
+def earlier_words_hint(text, history):
+    """The user's own dictated words, for "type that" and "paste what I asked
+    earlier": the model typed the new request instead. Only the user's words."""
+    if not isinstance(text, str) or not _MEANS_EARLIER.search(text):
+        return None
+    for request, _, from_user in reversed(history):
+        said = " ".join(str(request).split())
+        if from_user and len(said.split()) >= 8 and not _MEANS_EARLIER.search(said):
+            return (
+                f"When the user says to type, paste or send that, or what they asked earlier, they mean their own "
+                f"earlier words: {said!r}. Use those words in full, never the current request. Send only if they ask to send."
+            )
+    return None
 
 
 def history_hint(history, request=None):
@@ -1476,7 +1506,7 @@ class Session:
             self._history.clear()
             return
         _ = self.history  # expire first
-        self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[:400], t.id in self.user_tasks))
+        self._history.append((self.clock.now(), self.mode, t.title[:1500], outcome[:400], t.id in self.user_tasks))
         del self._history[:-TASK_HISTORY]
 
     def turn_busy(self):
@@ -1507,6 +1537,7 @@ class Session:
         pending, self.pending_left = self.pending_left, None
         drive = (mode or self.mode) == "drive"
         names = apps.installed() if (drive or self.spoken) and resolve_platform(self.platform) == "macos" else ()
+        others = await asyncio.to_thread(apps.others_hint, text) if user and names else None
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1555,6 +1586,11 @@ class Session:
                     b.hints.append(near)
             if not routine and (hint := answer_hint(text, self.history)):
                 b.hints.append(hint)
+            if not routine and (hint := earlier_words_hint(text, self.history)):
+                b.hints.append(hint)
+                b.private_hints.append(hint)
+            if not routine and others:
+                b.hints.append(others)
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id

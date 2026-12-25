@@ -730,7 +730,7 @@ def split_lines(raw: Any) -> list[str]:
     return out[:MAX_LINES_PER_CALL]
 
 
-def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[str, list[dict]]:
+def build_input(messages: Sequence[Message], images: Sequence[Frame], plain: bool = False) -> tuple[str, list[dict]]:
     """(instructions, turn input). Images go inline as data URLs, never to disk."""
     system = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
     convo = [m for m in messages if m.role != "system" and m.content]
@@ -742,7 +742,7 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[s
     items.append(
         {"type": "text", "text": text or "Look at the screen and choose the next commands.", "text_elements": []}
     )
-    return TOOL_PREAMBLE + system, items
+    return system if plain else TOOL_PREAMBLE + system, items
 
 
 class ChatGPTProvider:
@@ -751,6 +751,8 @@ class ChatGPTProvider:
     supports_images = True
     supports_audio_in = False
     coordinate_space = "pixels"
+    # A question to answer in text (the safety checker): no command lines, no tool.
+    plain = False
 
     def __init__(
         self,
@@ -803,7 +805,7 @@ class ChatGPTProvider:
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
-            "dynamicTools": [TOOL_SPEC],
+            "dynamicTools": [] if self.plain else [TOOL_SPEC],
             "config": {"web_search": "disabled"},
             "serviceName": "freefall",
         }
@@ -825,7 +827,7 @@ class ChatGPTProvider:
     ) -> AsyncIterator[str]:
         self.timing = StreamTiming()
         client = await self._client()
-        instructions, items = build_input(messages, images)
+        instructions, items = build_input(messages, images, plain=self.plain)
         started = await client.request("thread/start", self._thread_params(instructions))
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:

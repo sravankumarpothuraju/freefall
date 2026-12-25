@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 import time
 from functools import lru_cache
@@ -113,6 +114,38 @@ def sounds_like(heard, names) -> str | None:
     return alike.pop() if len(alike) == 1 else None
 
 
+# How speech-to-text writes ChatGPT: "Chargivity", "Chargipati", "charge GPT".
+_CHATGPT = re.compile(r"cha(?:t|d|r|rt|rd|rg|rge)?[gj]e?(?:p|b|pi|bi|ip|ib|ipa|iba|iv|ivi)t[iy]?")
+
+
+def open_now() -> list[str]:
+    """Apps with a window or a Dock icon, by the name macOS shows."""
+    if sys.platform != "darwin":
+        return []
+    try:
+        out = subprocess.run(["/usr/bin/lsappinfo", "list"], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = re.findall(r'^ *\d+\) "([^"\n]{1,60})"(?:(?!^ *\d+\) ).)*?type="Foreground"', out, re.M | re.S)
+    return sorted({n for n in found if n.isprintable() and n not in ("Finder", "Freefall")})
+
+
+_CLOSE_OTHERS = re.compile(
+    r"\b(?:close|quit)\b[^.?!]*\b(?:(?:other|remaining|all|every|rest of (?:the|my))\s+(?:\w+\s+)?(?:apps?|applications?)|everything else)\b", re.I
+)
+
+
+def others_hint(request) -> str | None:
+    """What is open, for "close the other apps": the screen shows only the front."""
+    if not _CLOSE_OTHERS.search(request) or not (names := open_now()):
+        return None
+    return (
+        f"Apps open now: {', '.join(names)}. To close the other apps, keep the ones the user named (and the one in "
+        'front when they named none), then for each of the rest write open "Name" and press cmd+q. Each quit asks the user first. '
+        "Do not ask which apps to close."
+    )
+
+
 def _index(names):
     """A collision blocks both the alias and the spelling fallback."""
     index = {}
@@ -137,6 +170,8 @@ def resolve(heard, names, *, spelling=True, spoken=True) -> str | None:
     index = _index(names)
     if key in index:
         return index[key]
+    if _CHATGPT.fullmatch(key) and index.get("chatgpt"):
+        return index["chatgpt"]
     if not spelling or sum(c.isalpha() for c in key) < 4:
         return None
     limit = 1 if len(key) <= 7 else 2
@@ -173,6 +208,8 @@ def hint(request, names):
             if not re.fullmatch(r"[\w -]{1,60}", heard):
                 continue
             key = _plain(heard)
+            if key not in index and _CHATGPT.fullmatch(key) and index.get("chatgpt"):
+                key = "chatgpt"
             if key in index and key not in _WORDS:
                 name = index[key]
                 folder = i + size < len(words) and words[i + size].lower().rstrip(".,!?") == "folder"
