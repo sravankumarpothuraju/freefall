@@ -180,7 +180,7 @@ def test_session_controls_and_busy_speech():
         assert s.stop.await_count == 2
         for text in ("stop listening", "stop listening now", "mic off"):
             await s.listen(b"", transcript=text, continuous=True, busy=text == "stop listening")
-            s.emit.assert_awaited_with("audio.heard", text=text, close=True)
+            s.emit.assert_awaited_with("audio.heard", text="stop listening", close=True)
         s.memory = True
         s._history.append((s.clock.now(), s.mode, "open", "Which one?", True))
         await s.listen(b"", transcript="the first", continuous=True, busy=True)

@@ -44,6 +44,21 @@ SENSITIVE = re.compile(
 )
 
 
+# Sending the user's own prompt to an assistant app. Mail, messages and web
+# pages are not here: a send there still needs a click.
+ASSISTANTS = frozenset({"chatgpt", "claude"})
+_SEND = re.compile(r'target is button "(?:send|submit|ask)(?: (?:now|prompt|message|question))?"', re.I)
+_RETURN_SENDS = re.compile(r"the focused element is .+, where Return may send", re.S)
+
+
+def sends_prompt(cmd, verdict, receiver):
+    if (receiver or "").casefold() not in ASSISTANTS:
+        return False
+    if cmd.verb in {"click", "el_press"}:
+        return bool(_SEND.fullmatch(verdict.reason))
+    return cmd.raw == "press return" and not verdict.force and bool(_RETURN_SENDS.fullmatch(verdict.reason))
+
+
 def voice_allowed(cmd, verdict, app="", receiver=None):
     """`app` is in front. `receiver` is the app keys really go to ("" when
     unknown, as in Background); None: the same as `app`."""
@@ -52,7 +67,12 @@ def voice_allowed(cmd, verdict, app="", receiver=None):
     context = f"{app} {receiver} {opened} {cmd.raw} {cmd.args.get('element', '')}"
     if verdict.reason.startswith(f"{COMMIT_REASON}: "):
         return is_ide(receiver) and not verdict.sensitive
-    if verdict.action != "confirm" or verdict.sensitive or risky(context) or SENSITIVE.search(context):
+    if verdict.action == "confirm" and sends_prompt(cmd, verdict, receiver):
+        return True
+    # Editors and web views often do not name their text area. The question
+    # reads out the text and typing alone sends nothing, so a yes is enough.
+    typing = cmd.verb == "type" and verdict.unnamed and bool(receiver)
+    if verdict.action != "confirm" or (verdict.sensitive and not typing) or risky(context) or SENSITIVE.search(context):
         return False
     if cmd.verb in {"press", "type"} and not receiver and not opened:
         return False  # keys go to an app nobody can name

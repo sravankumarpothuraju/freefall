@@ -12,6 +12,13 @@ import Testing
         var fixed = false
         var minWidth = 0.0
         init(_ f: CGRect) { frame = f }
+        var isFullScreen = false
+        var leaves = true
+        func leaveFullScreen() {
+            guard leaves else { return }
+            isFullScreen = false
+            fixed = false
+        }
         func move(_ to: CGPoint) { if !fixed { frame?.origin = to } }
         var afterResize: (() -> Void)?
         func resize(_ to: CGSize) {
@@ -88,6 +95,27 @@ import Testing
         for (line, side) in [("press control+fn+up+right", ScreenHalf.topRight), ("press control+fn+down+left", .bottomLeft)] {
             #expect(Keys.parseCombo(String(line.dropFirst(6))).flatMap { ScreenHalf(keys: $0) } == side)
         }
+    }
+
+    @Test func aFullScreenWindowLeavesFullScreenFirst() {
+        let w = FakeWindow(CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        w.isFullScreen = true
+        w.fixed = true
+        let (e, _) = executor(w)
+        #expect(press(e, "right").ok)
+        #expect(w.frame == CGRect(x: 960, y: 30, width: 960, height: 1050))
+    }
+
+    @Test func aWindowThatStaysAsWideAsTheScreenIsAFailure() {
+        let w = FakeWindow(CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        w.fixed = true
+        let (e, _) = executor(w)
+        #expect(press(e, "left").error == "window_not_moved")
+        #expect(press(e, "right").error == "window_not_moved")
+        w.isFullScreen = true
+        w.leaves = false
+        e.fullScreenWait = 0.4
+        #expect(press(e, "right").error == "window_not_moved")
     }
 
     @Test func aWideWindowStaysOnItsEdge() {

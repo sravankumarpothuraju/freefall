@@ -15,7 +15,7 @@ from PIL import Image
 from .. import chrome_tabs, draw, named
 from ..audio.stt import voice_stays_local
 from ..shortcuts import is_ide
-from .spoken import voice_allowed
+from .spoken import sends_prompt, voice_allowed
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
@@ -320,7 +320,7 @@ class WireGate(SafetyGate):
         named = getattr(s, "still_right", None) is not None and verdict.reason.startswith(f"{COMMIT_REASON}: ")
         voice = (
             capable and s.voice_task is s.job and s.job is not None and not s.job.done()
-            and (named or not verdict.force) and s.live is None and voice_stays_local(s.cfg)
+            and (named or not verdict.force or sends_prompt(cmd, verdict, front)) and s.live is None and voice_stays_local(s.cfg)
             and not self.held and not self.reported_held()
             and voice_allowed(cmd, verdict, s.target_app or s.state.get("frontmost_app"), front)
         )
@@ -848,7 +848,7 @@ class SessionBrain(Brain):
         self.confirmed.append(f"type ({len(cmd.args['text'])} characters) (refused: too long for Windows Drive)")
         self.print(f"  REFUSED type of {len(cmd.args['text'])} characters: over {WINDOWS_DRIVE_TYPE_CHARS}")
         self._log("type_too_long", chars=len(cmd.args["text"]))
-        self._refuse(cmd, timing, assessment, "type", "type_too_long", why)
+        self._refuse_turn(cmd, timing, assessment, "type", "type_too_long", why)
         return True
 
     def refuses_help_keys(self, cmd, timing, assessment) -> bool:
@@ -861,14 +861,14 @@ class SessionBrain(Brain):
             return False
         self.confirmed.append(f"{cmd.raw} (refused: it writes a comment in {front})")
         self._log("help_keys_in_ide")
-        self._refuse(
+        self._refuse_turn(
             cmd, timing, assessment, cmd.raw, "comments_code",
             f"{cmd.raw} did not run: in {front} it writes a comment into the code. Nothing was typed. To find an "
             "action there press cmd+shift+a, type its name (such as Recent Projects), check the list, then press return.",
         )
         return True
 
-    def _refuse(self, cmd, timing, assessment, line, code, why) -> None:
+    def _refuse_turn(self, cmd, timing, assessment, line, code, why) -> None:
         """Skip this line and the rest of the turn, and tell the model why. Refused
         too often in a row, the task stops, as for a client refusal."""
         self._not_run(cmd)

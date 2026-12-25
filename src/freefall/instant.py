@@ -89,7 +89,7 @@ _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
 _SPOKEN_PREFIX = re.compile(
-    r"^(?:(?:hey|um|uh|ok(?:ay)?(?:,?\s+so)?|yeah|sorry|my bad|actually|please|freefall|"
+    r"^(?:(?:hey|um|uh|ok(?:ay)?(?:,?\s+so)?|yeah|so(?=,)|no(?=,)|sorry|my bad|actually|please|freefall|"
     r"a|i want (?:you )?to|(?:can|could)\s+you)[,\s]+)+", re.I
 )
 _SPOKEN_SUFFIX = re.compile(r"\s(?:please|for me|now)[.!?]*$", re.I)
