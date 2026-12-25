@@ -223,6 +223,8 @@ public final class Executor {
     /// land there: live, a click meant for Calculator hit the Claude window
     /// behind it, and the next `type` and Return sent a chat message.
     private(set) var openedApp: (path: String, pid: pid_t)?
+    /// The app of the field the last element command focused (whole-screen Drive).
+    var fieldPID: pid_t?
     private var pendingWindowPath: String?
     /// A click since that `open`: it may have picked another window on
     /// purpose, so focus is not pulled back, the keys are refused instead.
@@ -241,7 +243,7 @@ public final class Executor {
     static let keysLeftApp = "target_changed: the opened app lost the keyboard while typing; stopped and released held keys"
 
     /// A new task starts wherever the user is.
-    public func forgetOpenedApp() { openedApp = nil; pendingWindowPath = nil }
+    public func forgetOpenedApp() { openedApp = nil; pendingWindowPath = nil; fieldPID = nil }
 
     /// cmd+tab, cmd+space and the like move the keyboard on purpose.
     static func switchesApp(_ keys: [String]) -> Bool {
@@ -344,6 +346,14 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
+        // After `type #N` or `focus #N`, Return belongs to that app.
+        if mode == .drive, targetApp == nil, let pid = fieldPID {
+            if !Self.goesToFocusedField(cmd, held: held.keys) {
+                if case .wait = cmd {} else { fieldPID = nil }
+            } else if frontmostPID() != pid {
+                return ExecOutcome(ok: false, error: Self.keysLeftApp, via: "none")
+            }
+        }
         if !confirmed, mode == .background || mode == .drive, Self.goesToFocusedField(cmd, held: held.keys), typesIntoSecureField() {
             return Self.secureFieldRefusal
         }
@@ -437,6 +447,9 @@ public final class Executor {
                     keyGuard = { [unowned self] in self.frontmostPID() == app.pid && self.keyboardPID() == app.pid }
                 } else if runningPID(app.path) != app.pid {
                     openedApp = nil  // it quit: nothing to hold keys to
+                    if case .press(let keys) = cmd, confirmed || Self.quitsOrCloses(held.keys + keys) {
+                        return ExecOutcome(ok: false, error: Self.quitNotFrontmost, via: "none", planned: planned)
+                    }
                 } else if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
                     guard openedAppHasKeyboard(app) else {
                         releaseAll()
@@ -1163,7 +1176,8 @@ public final class Executor {
 
     /// The app `pid` is in front and its own window is the top one at `p`.
     func ownWindowOnTop(at p: CGPoint, pid: pid_t) -> Bool {
-        frontmostPID() == pid && stackAround(pid).first { $0.contains(Double(p.x), Double(p.y)) }?.isTarget == true
+        // A session's own app may still be behind: this click brings it forward.
+        (targetApp != nil || frontmostPID() == pid) && stackAround(pid).first { $0.contains(Double(p.x), Double(p.y)) }?.isTarget == true
     }
 
     /// Nothing else of the same app (a dialog) covers `node` at `p`: what is
@@ -1223,12 +1237,14 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
+        fieldPID = nil
         let app = AXNode.application(pid: pid)
         let t = clock.now()
 
         func focus() -> Bool {
             guard node.set(kAXFocusedAttribute, kCFBooleanTrue) else { return false }
             lastFocused = node
+            fieldPID = pid
             return true
         }
         // The pixel path at the element's centre, for elements without the AX action.
@@ -1237,7 +1253,7 @@ public final class Executor {
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }
-            if targetApp == nil {
+            if mode == .drive {
                 // A click lands on whatever window is on top there: only on
                 // this app's own, and only while it is still in front.
                 guard ownWindowOnTop(at: p, pid: pid), onTop(node, at: p, of: app) else { return fail("off_target_element") }
@@ -1263,9 +1279,15 @@ public final class Executor {
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
+            // Only a click on a field is a focus: on a button it is a press nobody approved.
+            guard node.isText else { return Self.axFocusFailed }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
             if !confirmed, Self.mayBeSecure(node) { return Self.secureFieldRefusal }
+            // A space typed on a button presses it.
+            if !node.isText, node.role.isEmpty || AXNode.pressRoles.contains(expected.role) || node.isPressable {
+                return Self.axFocusFailed
+            }
             if let selection {
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
@@ -1273,7 +1295,7 @@ public final class Executor {
             }
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly, confirmed: confirmed,
                                       axInsert: { self.axType(text, app: app, planned: [], confirmed: confirmed) },
-                                      clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
+                                      clickCenter: { !node.isText ? Self.axFocusFailed : atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
             return out
         default:

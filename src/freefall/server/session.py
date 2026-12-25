@@ -12,6 +12,7 @@ import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
+from functools import partial
 from io import BytesIO
 
 from PIL import Image
@@ -20,7 +21,7 @@ from .. import apps, chrome_tabs, draw, instant, named, sounds
 from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
-from ..audio.local_speech import LocalSpeechError, is_local
+from ..audio.local_speech import Hints, LocalSpeechError, LocalTranscription, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, describe_recording, heard_speech, is_stop
@@ -685,7 +686,7 @@ class Session:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = EarlyTranscriber(self.listener(self.cfg.stt), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         started = self.early.stats.started
@@ -698,14 +699,71 @@ class Session:
             if instant.short_pause(text, self.platform):
                 return snapshot
 
-    async def transcribe(self, pcm: bytes) -> str:
+    def listener(self, spec, *, wake=False):
+        """Speech-to-text for a request. A local Whisper also learns which short
+        commands it may be hearing (local_speech.second_look). Never used for a
+        yes or no: a hint must not be able to turn one into the other."""
+        stt = make_stt(spec, self.cfg)
+        if isinstance(stt, LocalTranscription) and self.mode == "drive" and resolve_platform(self.platform) == "macos":
+            front = self.state.get("frontmost_app")
+            history = self.history  # read here: the rest runs on the speech thread
+
+            def part(text):
+                text = clean_transcript(text)
+                return wake_request(text) if wake else text
+
+            stt.hints = Hints(
+                sounds.listen_for(self.target_app or (front if isinstance(front, str) else None)),
+                settled=lambda text: not (said := part(text)) or self.clear_words(said, history),
+                command=lambda text: bool(said := part(text)) and self.is_command(said),
+            )
+        return stt
+
+    def is_command(self, text):
+        """A command that runs at once, and not one that types what was said."""
+        if not self.wake_idle() or self.pending_left or routines.match(self.routines, text):
+            return False
+        intent = self.instant_match(text, spoken=True, drive=True)
+        return intent is not None and intent.kind != "type"
+
+    def clear_words(self, text, history):
+        words = normalized(text)
+        return (
+            not self.wake_idle() or bool(self.pending_left) or is_stop(text) or mic_off(words) or too_late(words)
+            or bool(answer_hint(text, history)) or routines.match(self.routines, text) is not None
+            or named.parse(instant.spoken_request(text)) is not None
+            or self.instant_match(text, spoken=True, drive=True) is not None
+        )
+
+    def instant_match(self, text, *, spoken, drive, names=None, pending=None):
+        if names is None:
+            names = apps.installed() if resolve_platform(self.platform) == "macos" else ()
+        # Browser shortcuts need the app input goes to: the target, else
+        # the app the client reports in front (None when it does not say).
+        front = self.state.get("frontmost_app")
+        return instant.match(
+            text,
+            names=names,
+            spoken=spoken,
+            drive=drive,
+            pending_left=pending[1] if pending and self.clock.now() - pending[0] <= 45 else None,
+            last_scroll=self.last_scroll,
+            now=self.clock.now(),
+            platform=self.platform,
+            app=self.target_app or (front if isinstance(front, str) else None),
+            browser=instant.default_browser,
+            failed=self.failed,
+        )
+
+    async def transcribe(self, pcm: bytes, *, request=False) -> str:
         """The configured speech-to-text. When it cannot transcribe (no key,
         voice kept local, model not ready, or it failed), a speech model
         downloaded on this computer is tried next. If that fails too, the
         error tells the app (`speech_fallback`), which can use Apple's
         on-device speech. Nothing is sent anywhere on the fallback path."""
+        make = partial(make_stt, config=self.cfg)
         try:
-            return await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+            return await (self.listener if request else make)(self.cfg.stt).transcribe(pcm, 24000)
         except AudioTooLong:
             raise
         except Exception as exc:
@@ -716,7 +774,7 @@ class Session:
                 f"push to talk: {self.cfg.stt} could not transcribe ({type(exc).__name__}); using {spec} on this computer"
             )
             try:
-                return await make_stt(spec, self.cfg).transcribe(pcm, 24000)
+                return await (self.listener if request else make)(spec).transcribe(pcm, 24000)
             except Exception:
                 raise exc from None
 
@@ -737,7 +795,7 @@ class Session:
         request = None
         try:
             if self.supports_wake() and self.wake_idle() and heard_speech(pcm, 24000):
-                stt = make_stt(self.cfg.stt, self.cfg)
+                stt = self.listener(self.cfg.stt, wake=True)
                 request = wake_request(await stt.transcribe(pcm, 24000))
         except Exception:
             pass
@@ -758,7 +816,7 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
+                text = await self.transcribe(pcm, request=True) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -1318,23 +1376,7 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if routine is None and key is None and provider is None:
-            # Browser shortcuts need the app input goes to: the target, else
-            # the app the client reports in front (None when it does not say).
-            front = self.state.get("frontmost_app")
-            app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(
-                text,
-                names=names,
-                spoken=self.spoken,
-                drive=drive,
-                pending_left=pending[1] if pending and self.clock.now() - pending[0] <= 45 else None,
-                last_scroll=self.last_scroll,
-                now=self.clock.now(),
-                platform=self.platform,
-                app=app,
-                browser=instant.default_browser,
-                failed=self.failed,
-            )
+            intent = self.instant_match(text, spoken=self.spoken, drive=drive, names=names, pending=pending)
             if intent is not None:
                 if intent.kind == "type":
                     # "type hunter2": the task title holds the value; it is stored as its length.

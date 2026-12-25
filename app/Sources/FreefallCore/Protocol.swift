@@ -569,13 +569,15 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// The user said yes to this line. The client types into a password
     /// field only with it (`secure_field` otherwise).
     public var confirmed: Bool?
-    /// Return or Space after a spoken yes: what must still have focus.
+    /// Return or Space: what must still have focus.
     public struct FocusRef: Codable, Equatable, Sendable {
         public var role: String
         public var title: String
         public init(role: String, title: String) { self.role = role; self.title = title }
     }
     public var focus: FocusRef?
+    /// The app in front when the user said yes to this press.
+    public var front: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil, confirmed: Bool? = nil) {
         self.cmd_id = cmdID

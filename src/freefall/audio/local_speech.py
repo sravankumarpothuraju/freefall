@@ -30,6 +30,8 @@ from typing import Callable, Iterable
 
 import httpx
 
+from .utterance import clean_transcript
+
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
@@ -369,19 +371,81 @@ def token_limit(seconds: float) -> int:
     return min(448, 24 + int(seconds * 20))
 
 
-def limit_decoding(asr, seconds) -> None:
+def limit_decoding(asr, seconds, last=None) -> None:
     """Caps onnx-asr's Whisper decoder at token_limit(seconds()). The library
     (pinned in pyproject.toml) has no option for it; without its `_decoding`
-    nothing changes."""
+    nothing changes. `last` is told what the decoder heard and wrote, so
+    second_look can read the same sound again."""
     inner = getattr(asr, "asr", asr)
     decode = getattr(inner, "_decoding", None)
     if decode is None:
         return
 
     def capped(features, tokens, max_length=448):
-        return decode(features, tokens, min(max_length, token_limit(seconds())))
+        out = decode(features, tokens, min(max_length, token_limit(seconds())))
+        if last is not None and max_length == 448:  # not language detection
+            last[:] = [decode, features, tokens, out]
+        return out
 
     inner._decoding = capped
+
+
+@dataclass(frozen=True)
+class Hints:
+    """Short commands Whisper may be listening to. It mishears one short word
+    ("Fine." for "Find.") that it gets right when it knows what is usual."""
+
+    words: str  # said to Whisper as the text before this recording
+    settled: Callable[[str], bool]  # these words are already clear: no second look
+    command: Callable[[str], bool]  # a command to run at once
+
+
+HINT_WORDS = 8  # longer than this is a sentence, not a misheard command
+HINT_GAP = 8.0  # how much less likely (log) the command may sound than the first text
+_NOT = re.compile(r"\b(?:no|not|never|cannot|without|dont|doesnt|didnt|wont|cant|\w+n['\u2019]t)\b", re.I)
+
+
+def _whisper_ids(inner, text: str) -> list[int]:
+    """`text` as Whisper tokens: the longest known piece first."""
+    to_piece = {byte: piece for piece, byte in inner._byte_decoder.items()}
+    rest, ids = "".join(to_piece[b] for b in text.encode()), []
+    while rest:
+        n = next(n for n in range(len(rest), 0, -1) if rest[:n] in inner._tokens)
+        ids.append(inner._tokens[rest[:n]])
+        rest = rest[n:]
+    return ids
+
+
+def _likelihood(np, inner, features, start, written) -> float:
+    """How well `written` fits the sound, without any hint."""
+    ids = [int(t) for t in written]
+    while len(ids) > 1 and ids[-1] == ids[-2] == inner._eos_token_id:
+        ids.pop()
+    logits, _ = inner._decode(np.array([[*start, *ids]], dtype=np.int64), inner._create_state(), features)
+    scores = logits[0, len(start) - 1 : -1].astype(np.float64)
+    scores -= scores.max(axis=-1, keepdims=True)
+    scores -= np.log(np.exp(scores).sum(axis=-1, keepdims=True))
+    return float(scores[np.arange(len(ids)), ids].sum())
+
+
+def second_look(np, inner, last, text: str, hints: Hints, limit: int) -> str:
+    """`text`, or the command it was misheard from. The same sound is read
+    again with the hint. That answer counts only when it is a command, fits
+    the sound almost as well, and says "not" where the first one did.
+    Anything else keeps the first text, so dictation and questions never change."""
+    if not text or len(text.split()) > HINT_WORDS or not last or hints.settled(text):
+        return text
+    decode, features, tokens, out = last
+    start = [int(t) for t in tokens[0]]
+    ids = [inner._tokens["<|startofprev|>"], *_whisper_ids(inner, hints.words), *start]
+    again = decode(features, np.array([ids], dtype=np.int64), min(448, len(ids) + limit))[0][len(ids) :]
+    found = clean_transcript(inner._decode_tokens(again).text)
+    if 2 * len(found.split()) < len(text.split()):
+        return text  # most of the request was dropped
+    if found == text or bool(_NOT.search(found)) != bool(_NOT.search(clean_transcript(text))) or not hints.command(found):
+        return text
+    first = _likelihood(np, inner, features, start, out[0][len(start) :])
+    return found if first - _likelihood(np, inner, features, start, again) <= HINT_GAP else text
 
 
 def whisper_languages(asr) -> tuple[str, ...]:
@@ -415,12 +479,27 @@ class Model:
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
         self.seconds = 0.0  # length of the recording being transcribed (_run holds the lock)
+        self.last: list = []  # what second_look needs of this recording
         if spec.startswith("whisper:"):
-            limit_decoding(self.asr, lambda: self.seconds)
+            limit_decoding(self.asr, lambda: self.seconds, self.last)
         # Models that must be told the language, and Whisper, which can be.
         self.languages = m.languages or whisper_languages(self.asr)
 
-    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
+    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "", hints: Hints | None = None) -> str:
+        self.last.clear()
+        try:
+            text = self._transcribe(pcm, rate, language_hint)
+            if hints is None or not self.last:
+                return text
+            try:
+                inner = getattr(self.asr, "asr", self.asr)
+                return second_look(self.np, inner, self.last, text, hints, token_limit(self.seconds))
+            except Exception:  # the first text is still good
+                return text
+        finally:
+            self.last.clear()
+
+    def _transcribe(self, pcm: bytes, rate: int, language_hint: str) -> str:
         np = self.np
         wave = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
         if rate != RATE and len(wave):
@@ -446,7 +525,9 @@ _model: Model | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
-def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
+def _run(
+    spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "", hints: Hints | None = None
+) -> str:
     global _model
     with _lock:
         if _model is None or _model.spec != spec:
@@ -454,7 +535,7 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
                 raise LocalSpeechError(why)
             _model = None  # free the other one first
             _model = Model(spec)
-        return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
+        return _model.transcribe(pcm, rate, language_hint, hints) if pcm is not None else ""
 
 
 def preload(spec: str) -> None:
@@ -467,6 +548,7 @@ class LocalTranscription:
     def __init__(self, spec: str, language_hint: str = ""):
         self.name = spec
         self.language_hint = language_hint
+        self.hints: Hints | None = None  # commands to listen for; only Whisper takes them
         self.last_ms = 0.0
 
     async def warm(self) -> None:
@@ -475,6 +557,6 @@ class LocalTranscription:
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint)
+        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint, self.hints)
         self.last_ms = (time.perf_counter() - t0) * 1000
         return text

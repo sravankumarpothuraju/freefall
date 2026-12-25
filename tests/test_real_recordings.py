@@ -223,3 +223,19 @@ def test_a_close_is_a_click_where_the_tab_or_file_has_no_name():
     assert ask("press cmd+w", close, state={"frontmost_app": IDE, "ax_focus": editor}) == (True, True)
     assert ask("press cmd+w", close, state={"frontmost_app": IDE}) == (False, False)
     assert ask("press cmd+w", close, state={"frontmost_app": "Safari", "ax_focus": editor}) == (False, False)
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Open Cloud Chat.", "https://claude.ai/new"),
+    ("Ask Cloud what is Kafka?", "https://claude.ai/new?q=what+is+Kafka"),
+    ("Ask Cloud Code why does this test fail?", "https://claude.ai/code?q=why+does+this+test+fail"),
+    ("Go to cloud and search for Kafka.", "https://claude.ai/new?q=search+for+Kafka"),
+    ("Open Cloud and ask what is Kafka.", "https://claude.ai/new?q=what+is+Kafka"),
+])
+def test_cloud_is_claude(text, want):
+    assert [x.replace("%3F", "") for x in lines(text, WEB) or ()] == [f'open "{want}"']
+
+
+@pytest.mark.parametrize("text", ["Ask cloud support about my bill.", "The cloud chat is down.", "Is cloud code safe?"])
+def test_cloud_is_a_cloud(text):
+    assert lines(text, WEB) is None

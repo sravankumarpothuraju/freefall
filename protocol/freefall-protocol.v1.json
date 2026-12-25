@@ -464,9 +464,11 @@
                     "type": "boolean"},
         "confirmed": {"description": "The user said yes to this line (the brain asked first). A client refuses to type into a password field without it, with `secure_field` and nothing typed; the brain then asks and sends the line again with this flag.",
                       "type": "boolean"},
-        "focus": {"description": "Only with Return or Space after a spoken yes: the control that had focus when the brain asked. If another one has it now, post nothing and refuse the line with `focus_changed`.",
+        "focus": {"description": "Only with Return or Space: the control that had focus when the brain checked the line or asked. If another one has it now, post nothing and refuse the line with `focus_changed`.",
                   "type": "object", "required": ["role", "title"], "additionalProperties": false,
                   "properties": {"role": {"type": "string"}, "title": {"type": "string"}}},
+        "front": {"description": "Only with a press the user said yes to in Drive: the app that was in front when the brain asked. If another one is in front now, post nothing and refuse the line with `focus_changed`. A client that itself holds the keys to an app it just opened ignores it.",
+                  "type": "string"},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}

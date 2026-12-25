@@ -231,15 +231,27 @@ class WireGate(SafetyGate):
     async def assess(self, cmd, *args, **kwargs):
         if cmd.raw in ("press return", "press space"):
             self.assessed[id(cmd)] = self.s.focus_seen()
+            self.pin_focus(cmd, kwargs.get("targets") or ())
         v = await super().assess(cmd, *args, **kwargs)
         if v.action != "deny" and not v.force and (why := self.final(cmd, kwargs.get("targets") or ())):
             v = replace(v, action="confirm", reason=why, force=True)
         return v
 
+    def pin_focus(self, cmd, targets):
+        """Return and Space press what had focus when they were checked: the
+        client looks again and posts nothing when that changed."""
+        focus = self.s.focus_seen()
+        want = {k: str(focus.get(k) or "") for k in ("role", "title")}
+        if self.s.mode == "drive" and want["role"] and any(
+            {k: str(t.get(k) or "") for k in want} == want for t in targets
+        ):
+            cmd.args["focus"] = want
+
     def final(self, cmd, targets):
         """Why pressing this control asks whatever the settings, or "": by its
         name it closes, deletes, sends or commits."""
-        if cmd.verb not in ("click", "double", "el_press") and not presses_focus(cmd):
+        mouse = cmd.verb == "drag" or cmd.verb in ("hold", "release") and cmd.args.get("key") in ("mouse", "all")
+        if cmd.verb not in ("click", "double", "el_press") and not mouse and not presses_focus(cmd):
             return ""
         for el in self._elements(cmd, targets):
             if text_field(el):
@@ -249,7 +261,9 @@ class WireGate(SafetyGate):
                 return f"{COMMIT_REASON}: {element_describe(el)}"
             if any(_FINAL.search(spaced(n)) or risky(n) for n in names):
                 return f"target is {element_describe(el)}"
-            if dialog and not BACKS_OUT.match(element_name(el)) and (_FINAL.search(spaced(dialog)) or risky(dialog)):
+            if dialog and not BACKS_OUT.match(element_name(el)) and (
+                _COMMITS.search(spaced(dialog)) or _FINAL.search(spaced(dialog)) or risky(dialog)
+            ):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 
@@ -330,6 +344,9 @@ class WireGate(SafetyGate):
             return False
         if approved is True and voice and cmd.raw in ("press return", "press space"):
             cmd.args["focus"] = {k: str(aim[1].get(k) or "") for k in ("role", "title")}
+        if approved is True and cmd.verb == "press" and front and not cmd.quit_app and not self.s.target_app:
+            # The yes was for this app: the client checks it is still in front.
+            cmd.args["front"] = front
         return approved is True
 
     async def finalize(self, cmd, v):
@@ -474,6 +491,8 @@ class WireSink(Executor):
             item["confirmed"] = True
         if focus := cmd.args.get("focus"):
             item["focus"] = focus
+        if s.mode == "drive" and (front := cmd.args.get("front")):
+            item["front"] = front
         decided = s.clock.now()
         await s.label("Working")
         if self.window_focus and cmd.verb == "press" and not self.stopping():

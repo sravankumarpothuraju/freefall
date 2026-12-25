@@ -15,6 +15,16 @@ from functools import lru_cache
 
 from . import shortcuts
 
+# Said to a local Whisper before it reads a short request again. No numbers and
+# nothing that closes: on plain noise it can repeat a phrase from here.
+_LISTEN_IDE = (
+    " Open IntelliJ. Open VS Code. Open Claude. Next tab. Previous tab. Run the app. Debug. Find usages. Step over. "
+    "Step into. Step out. Commit. Push. Undo. Redo. Rename. Save. Add a breakpoint. Open a class."
+)
+_LISTEN = (
+    " Open Chrome. Open IntelliJ. Open Claude chat. Open YouTube. Open Gmail. Open WhatsApp. New tab. Next tab. "
+    "Previous tab. Last tab. Third tab. Reopen the last tab. Scroll down. Paste. Undo. Redo. Save. Mute. Unmute."
+)
 RUN, HINT, LEAD = 0.80, 0.62, 0.05
 # Heard almost right is not enough for these.
 _EXACT = re.compile(r"\b(?:close|quit|cut|commit|push|delete|remove|stop|replace|print|save|minimi[sz]e|hide|paste|mute|resume|run|debug)\b")
@@ -107,3 +117,8 @@ def hint(request: str, app: str | None, browser: bool) -> str | None:
     if not found or found[1] < HINT:
         return None
     return f'If the request makes no sense as written, speech-to-text may have misheard the command "{found[0]}".'
+
+
+def listen_for(app: str | None) -> str:
+    """The commands to have in mind while listening in this app."""
+    return _LISTEN_IDE if app and shortcuts.is_ide(app) else _LISTEN

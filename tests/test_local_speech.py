@@ -309,6 +309,7 @@ def whisper(replies, tokens=("<|en|>", "<|hi|>", "<|transcribe|>")):
 
     m = object.__new__(local_speech.Model)
     m.np, m.spec, m.options, m.seconds = np, "whisper:small", {}, 0.0
+    m.last = []
     m.asr = SimpleNamespace(recognize=recognize, asr=SimpleNamespace(_tokens=dict.fromkeys(tokens, 1)))
     m.languages = local_speech.whisper_languages(m.asr)
     return m, asked
@@ -332,3 +333,77 @@ def test_a_stuck_transcript_is_tried_once_in_the_users_language(monkeypatch):
     m, asked = whisper({None: LOOP, "en": LOOP})
     assert m.transcribe(second, 16000) == "" and asked == [None, "en"]
     assert m.transcribe(second, 16000, "en") == "" and asked == [None, "en", "en"]  # told already: no retry
+
+
+class Ear:
+    """A fake Whisper decoder: writes `plain`, or `hinted` once it was told the commands."""
+
+    _eos_token_id = 0
+
+    def __init__(self, plain, hinted, gap=0.0):
+        self.words, self.gap, self.asked = [plain, hinted], gap, 0
+        self._tokens = {"<|startofprev|>": 9, "x": 8}
+        self._byte_decoder = {"x": ord("x")}
+
+    def _decoding(self, features, tokens, max_length=448):
+        import numpy as np
+
+        self.asked += 1
+        return np.array([[*tokens[0], 1 if tokens[0][0] != 9 else 2, 0]])
+
+    def _decode_tokens(self, tokens):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(text=self.words[int(tokens[0]) - 1])
+
+    def _create_state(self):
+        return {}
+
+    def _decode(self, tokens, state, features):
+        import numpy as np
+
+        logits = np.zeros((1, tokens.shape[1], 10), dtype=np.float32)
+        logits[..., 1] = self.gap
+        return logits, state
+
+
+COMMANDS = {"Find.", "Save.", "Don't save.", "Add a breakpoint."}
+
+
+def look(plain, hinted, gap=0.0, settled=lambda text: text in COMMANDS):
+    np = pytest.importorskip("numpy")
+    ear, last = Ear(plain, hinted, gap), []
+    local_speech.limit_decoding(ear, lambda: 1.0, last)
+    ear._decoding(None, np.array([[5, 6]]))
+    hints = local_speech.Hints("x", settled=settled, command=COMMANDS.__contains__)
+    return local_speech.second_look(np, ear, last, plain, hints, 44), ear.asked
+
+
+def test_a_misheard_command_is_read_again_with_the_hint():
+    assert look("Fine.", "Find.") == ("Find.", 2)
+
+
+@pytest.mark.parametrize("plain, hinted, gap, why", [
+    ("Hello.", "Hello there.", 0.0, "not a command"),
+    ("Thank you.", "Save.", 30.0, "does not sound like it"),
+    ("Don't save it.", "Save.", 0.0, "lost the not"),
+    ("Save us.", "Don't save.", 0.0, "gained a not"),
+    ("Can you find it for me?", "Find.", 0.0, "dropped most of it"),
+    ("Don't save it.", "[no] Save.", 0.0, "a tag is no not"),
+    ("Don't add a breakpoint now.", "Add a breakpoint.", 0.0, "a word ending in nt is no not"),
+])
+def test_the_first_text_stays(plain, hinted, gap, why):
+    assert look(plain, hinted, gap)[0] == plain, why
+
+
+@pytest.mark.parametrize("plain", ["Save.", "", "I will find the report and send it to you on Monday."])
+def test_clear_empty_and_long_text_is_not_read_again(plain):
+    assert look(plain, "Find.") == (plain, 1)
+
+
+def test_a_failing_second_look_keeps_the_first_text():
+    m, _ = whisper({None: "Fine."})
+    m._transcribe = lambda *a: m.last.append("broken") or "Fine."
+    hints = local_speech.Hints("x", settled=lambda text: False, command=lambda text: True)
+    assert m.transcribe(b"", 16000, hints=hints) == "Fine."
+    assert m.last == []  # nothing of the recording is kept

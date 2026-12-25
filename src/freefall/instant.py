@@ -382,9 +382,9 @@ def ask_claude(
 
 
 CLAUDE_CODE = "https://claude.ai/code"  # the Mac app opens it as claude://code/new
-_CLAUDE_NAME = r"(?:claude|claud|clawed|clawd|clod)"
+_CLAUDE_NAME = r"(?:claude|claud|clawed|clawd|clod|cloud)"  # as speech-to-text writes it
 _CLAUDE_OPEN = re.compile(
-    rf"(?:open|start|launch|go to|switch to|take me to) (?:a )?(?:new )?{_CLAUDE_NAME} (code|chat)(?: chat| session)?",
+    rf"(?:open|start|launch|go to|switch to|take me to) (?:a )?(?:new )?(?!cloud code){_CLAUDE_NAME} (code|chat)(?: chat| session)?",
     re.I,
 )
 _CLAUDE_VOICE = re.compile(
@@ -394,6 +394,7 @@ _CLAUDE_VOICE = re.compile(
 _CLAUDE_TELL = re.compile(
     rf"(?:tell {_CLAUDE_NAME}( code)?(?: to)?"
     rf"|ask {_CLAUDE_NAME}( code)(?: to)?"
+    r"|ask cloud(?: to)?(?= (?:what|how|why|who|when|where|explain)\b)"
     rf"|(?:open|go to|switch to) {_CLAUDE_NAME}( code)?(?: chat)? and (?:ask|tell)(?: it| {_CLAUDE_NAME})?(?: to)?"
     rf"|(?:open|go to|switch to) {_CLAUDE_NAME}( code)?(?: chat)? and(?= (?:search|look up|explain|find)\b)"
     rf"|search {_CLAUDE_NAME}( code)? for) (?P<q>.+)", re.I,

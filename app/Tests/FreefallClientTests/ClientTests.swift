@@ -368,6 +368,36 @@ import Testing
         #expect(poster.log.contains { $0.0.kind == .unicode })
     }
 
+    @Test func returnAfterAFieldStaysInItsApp() {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, targetApp: nil, poster: poster)
+        e.typesIntoSecureField = { false }
+        var front: pid_t = 42
+        e.frontmostPID = { front }
+        e.fieldPID = 42
+        #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
+        front = 999
+        let posted = poster.log.count
+        let out = e.execute(.press(keys: ["return"]), mapping: nil)
+        #expect(!out.ok && out.error == Executor.keysLeftApp && poster.log.count == posted)
+        // Any other key means the task moved on.
+        #expect(e.execute(.press(keys: ["cmd", "l"]), mapping: nil).ok && e.fieldPID == nil)
+        #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
+    }
+
+    @Test func whatCannotBeReadCountsAsAPasswordField() {
+        // No such process: role and value both fail to read.
+        let gone = AXNode.application(pid: 999_999)
+        #expect(gone.role.isEmpty && gone.isSecure)
+        #expect(gone.summary["value"] == nil)
+    }
+
+    @Test func aPressCarriesTheAppItWasApprovedFor() throws {
+        let json = #"{"cmd_id":"c_1","line":"press cmd+w","front":"Notes","focus":{"role":"AXTextArea","title":"Body"}}"#
+        let cmd = try JSONDecoder().decode(WireCommand.self, from: Data(json.utf8))
+        #expect(cmd.front == "Notes" && cmd.focus?.title == "Body")
+    }
+
     @Test func fastPathLineNeverFallsBackToAClickAtTheCentre() {
         // `ax_only` (the brain's fast safety path): a field that refuses AX
         // focus is refused, with nothing clicked or typed, in every mode.
