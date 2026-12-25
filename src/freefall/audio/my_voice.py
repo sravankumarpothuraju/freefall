@@ -199,13 +199,21 @@ def verdict(value: float, seconds: float) -> str:
 
 
 def check(pcm: bytes, rate: int) -> str:
+    return measure(pcm, rate)[0]
+
+
+def measure(pcm: bytes, rate: int) -> tuple[str, str]:
+    """The verdict, and how close and how long it was, for the log. These two
+    numbers say nothing about the voice itself or what was said."""
     rows = _profile()
     wave = speech(pcm, rate)
+    seconds = len(wave) / RATE
     if len(wave) < FRAME * 4:
-        return "unsure"
+        return "unsure", f"{seconds:.1f} s of speech"
     with _lock:
         vector = _embed(wave)
-    return verdict(score(rows, vector), len(wave) / RATE)
+    value = score(rows, vector)
+    return verdict(value, seconds), f"match {value:.2f}, {seconds:.1f} s of speech"
 
 
 def learn(pcm: bytes, rate: int) -> None:

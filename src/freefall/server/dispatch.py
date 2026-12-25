@@ -14,6 +14,7 @@ from io import BytesIO
 from PIL import Image
 from .. import chrome_tabs, draw, named
 from ..audio.stt import voice_stays_local
+from ..shortcuts import is_ide
 from .spoken import voice_allowed
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
@@ -768,6 +769,8 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
+        if self.refuses_help_keys(cmd, timing, assessment):
+            return  # a comment in an IDE, not the Help menu: what follows would be typed into the code
         if not s.local:
             sync_held(self.executor.held, s.state.get("held", []))
         s.serial += 1
@@ -842,15 +845,38 @@ class SessionBrain(Brain):
         why = type_too_long(cmd, s.mode, s.platform)
         if why is None:
             return False
+        self.confirmed.append(f"type ({len(cmd.args['text'])} characters) (refused: too long for Windows Drive)")
+        self.print(f"  REFUSED type of {len(cmd.args['text'])} characters: over {WINDOWS_DRIVE_TYPE_CHARS}")
+        self._log("type_too_long", chars=len(cmd.args["text"]))
+        self._refuse(cmd, timing, assessment, "type", "type_too_long", why)
+        return True
+
+    def refuses_help_keys(self, cmd, timing, assessment) -> bool:
+        """macOS searches the Help menu with cmd+shift+/. In a JetBrains IDE the
+        same keys put a block comment in the code, and the menu name typed next
+        lands inside it. The rest of the turn is skipped."""
+        s = self.executor.s
+        front = s.target_app or s.state.get("frontmost_app")
+        if cmd.verb != "press" or set(cmd.args["keys"]) != {"cmd", "shift", "/"} or not is_ide(front):
+            return False
+        self.confirmed.append(f"{cmd.raw} (refused: it writes a comment in {front})")
+        self._log("help_keys_in_ide")
+        self._refuse(
+            cmd, timing, assessment, cmd.raw, "comments_code",
+            f"{cmd.raw} did not run: in {front} it writes a comment into the code. Nothing was typed. To find an "
+            "action there press cmd+shift+a, type its name (such as Recent Projects), check the list, then press return.",
+        )
+        return True
+
+    def _refuse(self, cmd, timing, assessment, line, code, why) -> None:
+        """Skip this line and the rest of the turn, and tell the model why. Refused
+        too often in a row, the task stops, as for a client refusal."""
         self._not_run(cmd)
         if assessment is not None:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
-        timing.extra["type_too_long"] = True
-        self.confirmed.append(f"type ({len(cmd.args['text'])} characters) (refused: too long for Windows Drive)")
-        self.print(f"  REFUSED type of {len(cmd.args['text'])} characters: over {WINDOWS_DRIVE_TYPE_CHARS}")
-        self._log("type_too_long", chars=len(cmd.args["text"]))
+        timing.extra[code] = True
         self._finish_timing(timing)
         self._done_summary = None
         self._refused_turn = True
@@ -859,8 +885,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger(stop_reason("type", "type_too_long", {}))
-        return True
+            self.killswitch.trigger(stop_reason(line, code, {}))
 
     async def report(self, timing):
         cmd_id = timing.extra.get("cmd_id")

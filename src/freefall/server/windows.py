@@ -8,6 +8,7 @@ from ..act.focus import MacFrontApp
 from ..side_by_side import LEFT, NEXT, RIGHT, is_freefall
 
 FOCUS_WAIT = 5  # a cold start takes seconds
+EDITIONS = {"ultimate", "ce", "community edition", "professional", "professional edition", "edu"}
 LAYOUT_WAIT = 20  # an IDE that was not open yet
 
 
@@ -34,6 +35,14 @@ def front_window(pair):
     return name, ids[0] if ids else None, tuple(roles)
 
 
+def same_app(shown, wanted):
+    """An app can show a shorter name than its file: "IntelliJ IDEA Ultimate.app"
+    calls itself "IntelliJ IDEA". Only editions count, so "Code" is not "Code Notes"."""
+    shown, wanted = shown.casefold(), wanted.casefold()
+    rest = wanted.removeprefix(shown + " ")
+    return shown == wanted or (rest != wanted and rest in EDITIONS)
+
+
 class WindowFocus:
     def __init__(self, intent, front, previous):
         self.action = intent.text
@@ -48,7 +57,7 @@ class WindowFocus:
         self.message = None
 
     def matches(self, name):
-        return name and not is_freefall(name) and (not self.app or name.casefold() == self.app.casefold())
+        return name and not is_freefall(name) and (not self.app or same_app(name, self.app))
 
     async def check(self):
         # Recheck after the gate, just before the command leaves the brain.

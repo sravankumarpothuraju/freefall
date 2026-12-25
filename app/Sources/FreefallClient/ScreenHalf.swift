@@ -46,6 +46,9 @@ protocol PlacedWindow {
     var frame: CGRect? { get }
     func move(_ to: CGPoint)
     func resize(_ to: CGSize)
+    /// In full screen (its own space), where nothing can move it.
+    var isFullScreen: Bool { get }
+    func leaveFullScreen()
 }
 
 /// Moves Freefall's own window to an edge of its screen, keeping its size.
@@ -85,6 +88,9 @@ extension AXNode: PlacedWindow {
             && attr("AXFullScreen") as? Bool == false && attr(kAXMinimizedAttribute) as? Bool != true
             && attr(kAXModalAttribute) as? Bool != true && !children.contains { $0.role == kAXSheetRole }
     }
+
+    var isFullScreen: Bool { attr("AXFullScreen") as? Bool == true }
+    func leaveFullScreen() { set("AXFullScreen", kCFBooleanFalse) }
 
     func move(_ to: CGPoint) {
         var p = to
