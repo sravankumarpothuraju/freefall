@@ -65,7 +65,7 @@ public final class BuddyModel: ObservableObject {
         var held = false
 
         func acceptsVoice(at time: Double) -> Bool {
-            voice && time - start >= BuddyModel.approveSettle && time - start < 15 && remaining(at: time) > 0
+            voice && time - start >= BuddyModel.approveSettle && remaining(at: time) > 0
         }
 
         public var pausedFor: Double = 0

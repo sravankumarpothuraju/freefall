@@ -156,7 +156,7 @@ def test_stop_works_from_any_voice_and_without_a_profile(text):
             s = session(text)
             await say(s, OTHER)
             assert s.stop.await_count == (text != "mic off")
-            assert text != "mic off" or s.sent == [("audio.heard", {"text": "mic off", "close": True})]
+            assert text != "mic off" or s.sent == [("audio.heard", {"text": "stop listening", "close": True})]
             s.start.assert_not_awaited()
 
     asyncio.run(run())
@@ -223,7 +223,10 @@ def test_only_my_yes_approves(said, pcm, verdict):
         s.pending["pill"] = asyncio.get_running_loop().create_future()
         s.voice_confirm = "pill"
         await s.answer_audio("pill", "r", pcm)
-        assert s.sent == [("confirm.heard", {"confirm_id": "pill", "verdict": verdict, "recording": "r"})]
+        assert s.sent[0] == ("confirm.heard", {"confirm_id": "pill", "verdict": verdict, "recording": "r"})
+        told = [d["text"] for kind, d in s.sent[1:] if kind == "say"]
+        assert len(s.sent) == 1 + len(told) and len(told) == (verdict == "unclear")
+        assert not any("yes" in t.lower() for t in told)  # read aloud beside an open microphone
 
     asyncio.run(run())
 

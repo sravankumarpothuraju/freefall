@@ -844,7 +844,7 @@ class Session:
         if not self.only_my_voice:
             return "me"
         try:
-            whose = await asyncio.to_thread(my_voice.check, pcm, 24000)
+            whose, how = await asyncio.to_thread(my_voice.measure, pcm, 24000)
         except Exception as exc:
             log(f"only my voice: could not check ({type(exc).__name__})")
             if self.clock.now() - self.voice_told > VOICE_TOLD_S:
@@ -853,7 +853,7 @@ class Session:
                 await self.emit("say", text=f"{why} Or turn off Only my voice.")
             return "unknown"
         if whose != "me":
-            log(f"only my voice: {'another voice' if whose == 'other' else 'not sure who spoke'}, nothing started")
+            log(f"only my voice: {'another voice' if whose == 'other' else 'not sure who spoke'}, nothing started ({how})")
         return whose
 
     def ask_who(self, text):
@@ -944,11 +944,10 @@ class Session:
                     else:
                         await self.emit("say", text="This one needs a click on Approve.")
                     return
-                if mic_off(words):
-                    await self.emit("audio.heard", text="mic off", close=True)
-                    return
-                if words == "stop listening" or (not running and words in {"stop listening now", "mic off"}):
-                    await self.emit("audio.heard", text=text, close=True)
+                if mic_off(words) or words == "stop listening" or (not running and words == "stop listening now"):
+                    # "Hey Freefall" opens it again. "mic off" on the wire closes
+                    # that too, until a click (talking to Claude).
+                    await self.emit("audio.heard", text="stop listening", close=True)
                     return
                 if words in {"stop", "cancel"}:
                     await self.stop()
@@ -1053,18 +1052,21 @@ class Session:
                 and "confirm.voice" in self.capabilities and self.live is None and voice_stays_local(self.cfg))
 
     async def answer_audio(self, key, recording, pcm):
-        verdict = "unclear"
+        verdict, unsure = "unclear", False
         if heard_speech(pcm, 24000):
             try:
                 verdict = answer_verdict(await self.transcribe(pcm))
                 # A "no" counts from anyone. A "yes" that may be someone
                 # else's leaves the question open for a click.
                 if verdict == "yes" and await self.whose(pcm) != "me":
-                    verdict = "unclear"
+                    verdict, unsure = "unclear", True
             except Exception:
                 pass  # Unavailable local speech leaves the pill clickable.
         if self.can_answer(key):
             await self.emit("confirm.heard", confirm_id=key, verdict=verdict, recording=recording)
+            if unsure:
+                # Never the words of an answer: this is read aloud beside an open microphone.
+                await self.emit("say", text="Not sure that was you. Please answer again, or click Approve.")
 
     async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay

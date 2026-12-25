@@ -1106,6 +1106,18 @@ public final class Executor {
         }
         guard let area = visibleAreas.max(by: { $0.overlap(old) < $1.overlap(old) }),
               stop.wait(timeout: .now()) == .timedOut else { return fail(Self.windowNotMoved) }
+        if window.isFullScreen {
+            // macOS animates the way out, about a second, and ignores moves until it ends.
+            window.leaveFullScreen()
+            let until = DispatchTime.now() + fullScreenWait
+            var last: CGRect?
+            while true {
+                guard DispatchTime.now() < until, stop.wait(timeout: .now() + .milliseconds(150)) == .timedOut
+                else { return fail(Self.windowNotMoved) }
+                if !window.isFullScreen, let now = window.frame, now == last { break }
+                last = window.frame
+            }
+        }
         let want = side.frame(in: area)
         let t = clock.now()
         window.move(want.origin)
@@ -1144,7 +1156,7 @@ public final class Executor {
         }
         // Not where asked, on its own edge: it is full screen or fixed.
         guard let now = window.frame, abs((side == .left ? now.minX - want.minX : now.maxX - want.maxX)) <= 20,
-              abs(now.width - want.width) <= 20 || now.width > want.width else { return fail(Self.windowNotMoved) }
+              abs(now.width - want.width) <= 20 || (now.width > want.width && now.width < area.width - 20) else { return fail(Self.windowNotMoved) }
         if let node = window as? AXNode { placed[side] = node }
         return ExecOutcome(ok: true, via: "ax-window", postedAt: t,
                            observed: now.width > want.width ? ["window_width": "wider_than_half"] : [:], planned: planned)
@@ -1152,6 +1164,8 @@ public final class Executor {
 
     static let windowNotMoved = "window_not_moved"
 
+    /// How long a window may take to leave full screen.
+    var fullScreenWait = 4.0
     /// How long an app that was just opened may take to show a window.
     var windowWait = 6.0
     /// How long a cold start may take to come to the front.

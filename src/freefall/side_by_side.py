@@ -158,6 +158,8 @@ def is_freefall(name):
 def window_app(name, names):
     if not re.fullmatch(r"[\w &+-]+", name) or _NOT_A_NAME.search(name) or name.lower() in apps.FOLDERS:
         return None
+    if name.lower() in ("claude code", "cloud code", "clawed code") and not apps.resolve(name, names, spoken=False):
+        name = "cloud"  # Claude Code lives in the Claude app
     if name.lower() in ("cloud", "clawed", "claw"):
         exact = apps.resolve(name, names, spoken=False)
         if exact or apps.resolve("Cloud", names, spoken=False):
@@ -190,6 +192,8 @@ def _said(request):
     if m := re.fullmatch(r"make this (bigger|smaller|wider|narrower)", s):
         if len(s) < len(" ".join(request.split()).rstrip(" .!")):  # "... a little"
             return f"make this window {m[1]}"
+    if m := re.fullmatch(r"i (?:want|need) (?:an? |the |my )?(.+?) (?:to be )?(?:on|at) (?:the |my )?(left|right)(?: hand)?(?: side)?", s):
+        return f"put {m[1]} on the {m[2]}"
     if m := re.fullmatch(r"(?:give|let) (.+?) (?:have |take |use )?(?:the |a )?(left|right|top|bottom)( half| side)?(?: of the (?:screen|desktop))?", s):
         return f"put {m[1]} on the {m[2]}{(m[3] or '').replace(' side', ' half')}"
     if re.fullmatch(r"(?:make |let |have )?(?:it|this|this window|the window)? ?(?:fill|take up) (?:up )?(?:the |my )?(?:whole |entire |full )?(?:desktop|screen|display)(?: with (?:it|this|this window))?", s):

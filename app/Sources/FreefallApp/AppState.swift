@@ -195,12 +195,12 @@ final class AppState: ObservableObject {
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     @Published var countdown: Int {
         didSet {
-            let clamped = min(10, max(1, countdown))
+            let clamped = min(60, max(5, countdown))
             if clamped != countdown {
                 countdown = clamped
                 return
             }
-            defaults.set(countdown, forKey: "countdown")
+            defaults.set(countdown, forKey: "approvalWait")
             session?.confirmCountdown = Double(countdown)
         }
     }
@@ -582,8 +582,9 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
-        countdown = min(10, max(1, storedCountdown))
+        // 10 s was once the most, too short to read a question and answer it aloud.
+        // Saved under a new name, so a later choice of 10 stays.
+        countdown = min(60, max(5, d.object(forKey: "approvalWait") as? Int ?? 30))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5

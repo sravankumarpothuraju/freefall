@@ -2277,6 +2277,7 @@ class Verdict:
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
     sensitive: bool = False  # A target floor applies even when the score alone asks.
+    unnamed: bool = False  # sensitive only because nothing named the target
     # Asks even with confirmations off: credentials, signatures and payments
     # (SafetyGate.always_ask), and the brain's own check that a later turn is
     # about to send a message again (public #95).
@@ -2806,8 +2807,9 @@ class SafetyGate:
                 if presses_focus(cmd) and els:
                     named = all(element_name(el) for el in els)
                 unclear = (cmd.verb in {"click", "el_press", "type", "el_type"} or presses_focus(cmd)) and not named
-                sensitive = bool(floor) or unclear or any(not fast_name_ok(name) for name in names)
-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend, sensitive=sensitive)
+                known = bool(floor) or any(not fast_name_ok(name) for name in names)
+                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend,
+                            sensitive=known or unclear, unnamed=unclear and not known)
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
                 # same press on button "Delete selected" scored 0.93, 0.70 and
