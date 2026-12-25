@@ -133,6 +133,83 @@ def test_windows(text, want):
     assert phrases.run(text, IDE) == want
 
 
+TOP_RIGHT, BOTTOM_RIGHT = "press control+fn+up+right", "press control+fn+down+right"
+CLAUDE, LEETCODE = 'open "Claude"', 'open "https://leetcode.com"'
+PRACTICE = [CLAUDE, BOTTOM_RIGHT, CHROME, TOP_RIGHT, LEETCODE, IJ, LEFT]
+INTERVIEW = [CLAUDE, "press cmd+h", CHROME, RIGHT, LEETCODE, IJ, LEFT]
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    ("Start practice.", PRACTICE), ("Start my practice.", PRACTICE), ("Start practise.", PRACTICE), ("Practice mode.", PRACTICE),
+    ("Let's start practice.", PRACTICE), ("Start coding practice.", PRACTICE),
+    ("Start interview practice.", INTERVIEW), ("Start practice without Claude.", INTERVIEW), ("Interview mode.", INTERVIEW),
+    ("Start practice without cloud.", INTERVIEW),
+    ("Practice.", None), ("Start coding.", None), ("I start practice tomorrow.", None), ("Start practicing Java.", None),
+    ("My practice session.", None), ("My practice mode.", None), ("Chrome is on the top and Terminal is on the bottom.", None),
+    ("Do not start practice.", None), ("How do I start practice?", None), ("Start the interview.", None),
+    ("IntelliJ on the left, Chrome top right and Claude bottom right.", [IJ, LEFT, CHROME, TOP_RIGHT, CLAUDE, BOTTOM_RIGHT]),
+    ("Chrome on top and Terminal on the bottom.", [CHROME, "press control+fn+up", 'open "Terminal"', "press control+fn+down"]),
+    ("Put Chrome in the top right corner.", [CHROME, TOP_RIGHT]),
+    ("Give Chrome the bottom left corner.", [CHROME, "press control+fn+down+left"]),
+    ("Snap Chrome to the upper left.", [CHROME, "press control+fn+up+left"]),
+    ("Send this window to the lower right.", [BOTTOM_RIGHT]), ("Top right corner.", [TOP_RIGHT]),
+    ("Foot Chrome in the top left corner.", [CHROME, "press control+fn+up+left"]),
+    ("Put IntelliJ on the left, half Chrome top right and Claude bottom right.", [IJ, LEFT, CHROME, TOP_RIGHT, CLAUDE, BOTTOM_RIGHT]),
+    ("Good job on the right side.", None), ("Highlight the important line.", None),
+    ("Put this in the top right corner.", [TOP_RIGHT]),
+    ("Put this in the top right.", None), ("Click the top right corner.", None), ("What is in the top right corner?", None),
+    ("Chrome left, Notes top left.", None), ("Chrome top right and Chrome bottom right.", None),
+    ("Put the button in the top right corner.", None),
+])
+def test_corners_and_practice(text, want):
+    assert phrases.run(text, IDE) == want
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    ("Type camel case customer account service.", "customerAccountService"),
+    ("Type camel case, customer account service.", "customerAccountService"),
+    ("Type customer account service in camel case.", "customerAccountService"),
+    ("Type Pascal case order service.", "OrderService"), ("Type snake case customer id please.", "customer_id"),
+    ("Type constant case max retry count.", "MAX_RETRY_COUNT"), ("Right camel case order id.", "orderId"),
+    ("Camel case order id.", "orderId"), ("Type camel case is active.", "isActive"), ("Type camel case HTTP client.", "httpClient"),
+    ("Type camel case CustomerAccountService.", "customerAccountService"), ("Type camel case address line 2.", "addressLine2"),
+    ("Type camel case convert to json.", "convertToJson"),
+    # Without a case the words stay as spoken
+    ("Type customer account service.", "customer account service"), ("Type camel case.", "camel case"),
+    ("Type the words camel case customer.", "camel case customer"), ('Type "camel case order id".', "orderId"),  # Whisper adds the quotes
+    ('Type Pascal Case Binary Search "Tree"', "BinarySearchTree"), ("Type fascal case binary search tree.", "BinarySearchTree"),
+    ("Type camel cases valid palindrome.", "isValidPalindrome"), ("Put total order amount in camel case.", "totalOrderAmount"),
+    ("Type in sufficient funds exception in Pascal case.", "InsufficientFundsException"),
+    ("Type the words order id in camel case.", "order id in camel case"), ('Type "turn right, half way".', "turn right, half way"),
+    ("In camel case we use capitals.", None), ("Camel case we use for variables.", None),
+    ("Type camel case order id in Notes for me.", None),
+    ("Camel case is better.", None), ("What is camel case?", None), ("Do not type camel case order id.", None),
+    ("Type camel case order id in Notes.", None), ("Type camel case order id, then go to the next line.", None),
+])
+def test_names_in_code(text, want):
+    assert phrases.run(text, IDE) == (want and [f'type "{want}"'])
+    if want and text.startswith("Type"):
+        assert phrases.run(text, NOTES) in ([f'type "{want}"'], None)
+
+
+def test_a_name_and_enter():
+    assert phrases.run("Type camel case find by id and press enter.", IDE) == ['type "findById"', "press return"]
+    assert phrases.run("Camel case order id.", NOTES) is None
+
+
+@pytest.mark.parametrize(("text", "keys", "times"), [
+    ("Select previous word.", "option+shift+left", 1), ("Select the next word.", "option+shift+right", 1),
+    ("Select the last three words.", "option+shift+left", 3), ("Select the next 2 words.", "option+shift+right", 2),
+    ("Highlight the last two words.", "option+shift+left", 2), ("Select four words back.", "option+shift+left", 4),
+    ("Highlight two words forward.", "option+shift+right", 2), ("Highlight back to the beginning of this line.", "cmd+shift+left", 1),
+    ("Select to the start of the line.", "cmd+shift+left", 1), ("Select to the end of the line.", "cmd+shift+right", 1),
+])
+def test_selecting(text, keys, times):
+    for app in (IDE, NOTES, WEB):
+        assert phrases.run(text, app) == key(keys) * times
+    assert phrases.run(text, phrases.TERM) is None
+
+
 def test_every_other_way_leads_to_a_command():
     from freefall import other_words
 

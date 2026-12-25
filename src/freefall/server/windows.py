@@ -8,6 +8,7 @@ from ..act.focus import MacFrontApp
 from ..side_by_side import LEFT, NEXT, RIGHT, is_freefall
 
 FOCUS_WAIT = 5  # a cold start takes seconds
+LAYOUT_WAIT = 20  # an IDE that was not open yet
 
 
 def front_window(pair):
@@ -38,6 +39,7 @@ class WindowFocus:
         self.action = intent.text
         self.app = intent.keys[0] if intent.keys else front
         self.targets = iter(intent.keys)
+        self.wait = LAYOUT_WAIT if intent.kind == "layout" else FOCUS_WAIT
         self.pair = self.action in ("both", "chat", "code", "swap")
         self.previous = previous
         self.first = self.current = None
@@ -64,7 +66,7 @@ class WindowFocus:
             return line
         # The plan starts with left, next, right. Reverse both halves together.
         second = self.pair and line == RIGHT
-        deadline = time.monotonic() + FOCUS_WAIT
+        deadline = time.monotonic() + self.wait
         while not stopping():
             name, window, roles = await asyncio.to_thread(front_window, self.pair)
             switched = second and window and window[0] == self.first[0] and window != self.first

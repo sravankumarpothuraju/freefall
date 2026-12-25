@@ -62,7 +62,7 @@ from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
 from .side_by_side import (
     HIDE_OTHERS, LEFT, NEXT, POSITIONS, RIGHT, is_freefall, match_side_by_side, missing_right,
-    window_app, window_request, window_size,
+    arrangement, practice, window_app, window_request, window_size,
 )
 from .sums import match_sum
 
@@ -200,6 +200,7 @@ _SITES = {
     "netflix": "https://www.netflix.com", "amazon": "https://www.amazon.com",
 }
 GMAIL = _SITES["gmail"]
+PRACTICE = "https://leetcode.com"
 UNREAD = GMAIL + "/mail/u/0/#search/is%3Aunread"
 # Requests as shortcuts.words() writes them.
 _PLACES = {
@@ -471,9 +472,9 @@ class InstantError(ValueError):
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open | pair | quit | hide | sequence | ask | scroll | press | click | type | repeat | sum | tile | window | resize
-    # | tabs | talk | line | named
+    # | tabs | talk | line | named | layout
     text: str = ""  # open: the name; type: the text; sum: the keys
-    keys: tuple[str, ...] = ()  # press: the chord; tile: the left and the right app
+    keys: tuple[str, ...] = ()  # press: the chord; tile: the left and the right app; layout: its apps
     dx: int = 0
     dy: int = 0
     button: str = "left"
@@ -689,6 +690,13 @@ def _spoken_match(request, names, app, clause):
 def _said_match(request, names, app, clause):
     request = re.sub(r"^type, ", "type ", request, flags=re.I)
     request = re.sub(r"^((?:just )?type )in[- ]valid\b", r"\1invalid", request, flags=re.I)
+    request = re.sub(r"^highlight (?=.*\b(?:words?|line)\b)", "select ", request, flags=re.I)
+    if re.match(r"select [\"“][^\"“”]+[\"”][.!]?$", request, re.I):
+        request = re.sub(r"[\"“”]", "", request)
+    # "Put" as speech-to-text writes it.
+    request = re.sub(r"^(?:foot|good) (?=.+ (?:left|right|top|bottom|corner|case)\b)", "put ", request, flags=re.I)
+    if not _LITERAL.match(request):
+        request = re.sub(r"\b(left|right), half (?=\w)", r"\1 half, ", request, flags=re.I)
     terminal = shortcuts.is_terminal(app)
     if terminal or shortcuts.is_ide(app):
         request = _MAVEN.sub(r"\1mvn \2", request)
@@ -699,11 +707,14 @@ def _said_match(request, names, app, clause):
         # An app named anywhere after "in" is somewhere else to type.
         if any(apps.resolve(name, names, spelling=False) for name in re.findall(r"\b(?:in|on|to|into) (?:the )?(\w+)", m[1], re.I)):
             return None
-        typed = clause(re.sub(r"^type, ", "type ", m[1], flags=re.I), app=app)
+        cased = _cased(m[1], app, names)
+        typed = cased or clause(re.sub(r"^type, ", "type ", m[1], flags=re.I), app=app)
         if not typed or typed.kind != "type" or m["sep"] == " " or re.search(r"\b(?:when|if|once|i|you|later|not|never|without|dont|no|but|before|until)\b|n['’]t\b", request, re.I):
             return None
         # Both steps are for the app the user was in; the session looks again before each.
         return Intent("sequence", parts=(replace(typed, app=app or ""), Intent("press", keys=("return",), app=app or "")))
+    if cased := _cased(request, app, names):
+        return cased
     if (m := _WRITE.fullmatch(request)) and (m["plain"] or not _WRITTEN.search(m["text"])):
         literal = re.search(r" the (?:text|words?)[,:]? ", request[:m.start("text")], re.I) and '"' not in m["text"]
         typed = clause(f'type "{m["text"].rstrip(".")}"' if literal else "type " + m["text"], app=app)
@@ -828,9 +839,54 @@ _MARKS = {
     "double equals": "==", "not equals": "!=", "plus sign": "+", "minus sign": "-", "underscore": "_",
     "quote": '"', "double quote": '"', "single quote": "'", "at sign": "@", "slash": "/", "arrow": "->",
 }
+# Whisper writes Pascal as "fascal" and "case is valid" as "cases valid".
+_CASE = r"(?P<case>(?:camel|campbell|kamel|[pf]as[ck]h?al|pascal's|(?:upper |screaming )?snake|constant)[ -]?(?:cased?|caste|cases(?= \w)))"
+_CASED = re.compile(
+    r"(?P<verb>(?:(?:just )?(?:type|write|right|enter|insert|dictate|put)(?: in| out)?[,:]? )?)(?:(?:in|a|the) )?"
+    + _CASE + r"[,:.]? (?P<name>.+)", re.I
+)
+_CASED_AFTER = re.compile(
+    r"(?P<verb>(?:type|write|right|enter|insert|dictate|put)(?: out)?[,:]? )(?P<name>.+?),? (?:in|as) (?:a )?" + _CASE, re.I
+)
+
+
+def _cased(request, app, names):
+    """'Type camel case customer account service' -> customerAccountService. Only
+    when the case is said: every other "Type ..." stays as spoken."""
+    if re.match(r"\w+(?: in| out)? the (?:text|words?)\b", request, re.I):
+        return None  # "type the words ..." is always literal
+    s = re.sub(r",? please$", "", " ".join(re.sub(r"[\"“”]", "", request.replace("’", "'")).split()).rstrip(" .!?,"), flags=re.I)
+    m = _CASED.fullmatch(s) or _CASED_AFTER.fullmatch(s)
+    if not m or not re.fullmatch(r"[A-Za-z][\w' .-]*", m["name"]) or re.search(r"\.\s", m["name"]):
+        return None
+    spoken = re.sub(r"^in (?=(?:valid|sufficient|active|complete|correct|eligible|consistent)\b)", "in", m["name"], flags=re.I)
+    if m["case"].lower().endswith("cases"):
+        spoken = "is " + spoken
+    said = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|[ ._-]+", " ", spoken.replace("'", "")).split()
+    if not 1 <= len(said) <= 10 or "then" in map(str.lower, said):
+        return None
+    if not m["verb"] and re.match(r"(?:in|a|the)\b", s, re.I):
+        return None
+    if not m["verb"] and (not shortcuts.is_ide(app) or re.match(r"(?:is|are|was|or|and|vs|versus|names?|naming|style|means|variables?|we|you|they|for|because|when|has|should)$", said[0], re.I)):
+        return None  # "camel case is better"
+    if (to := re.search(r"\b(?:in|on|to|into) (?:the )?([\w ]{2,30})$", re.sub(r"(?: for me| now)+$", "", m["name"], flags=re.I), re.I)) and apps.resolve(to[1], names, spelling=False):
+        return None  # somewhere else to type
+    low, case = [w.lower() for w in said], m["case"].lower()
+    if "snake" in case or "constant" in case:
+        name = "_".join(low)
+        return Intent("type", text=name if case.startswith("snake") else name.upper())
+    name = "".join(w[:1].upper() + w[1:] for w in low)
+    return Intent("type", text=name if case[:3] in ("pas", "fas") else name[:1].lower() + name[1:])
+
+
 _MARK = re.compile(rf"type (?:an? |the )?({'|'.join(sorted(map(re.escape, _MARKS), key=len, reverse=True))})", re.I)
 _TIMES_N = {"once": 1, "twice": 2, "two times": 2, "three times": 3, "four times": 4, "five times": 5}
 _TIMES_KEYS = {"backspace": "delete"}
+_HOW_MANY = r"(?P<n{}>two|three|tree|four|five|[2-9])"
+_SELECT_WORDS = re.compile(
+    rf"select (?:the )?(?:(?P<way>previous|last|next) {_HOW_MANY.format(1)} words?"
+    rf"|{_HOW_MANY.format(2)} words? (?:to the )?(?P<side>back|backwards?|before|left|forwards?|ahead|after|right))", re.I
+)
 _TIMES = re.compile(
     rf"press (?:the )?(up|down|left|right|tab|delete|backspace)(?: arrow)?(?: key)?(?: ({'|'.join(k for k in _TIMES_N)}))?", re.I
 )
@@ -871,6 +927,10 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
         if times := _TIMES.fullmatch(request.rstrip(" .!")):
             return Intent("press", keys=(_TIMES_KEYS.get(times[1].lower(), times[1].lower()),),
                           count=_TIMES_N.get((times[2] or "once").lower()) or int(times[2]))
+        if (chosen := _SELECT_WORDS.fullmatch(request.rstrip(" .!"))) and not shortcuts.is_terminal(app):
+            way, n = (chosen["way"] or chosen["side"]).lower(), (chosen["n1"] or chosen["n2"]).lower().replace("tree", "three")
+            return Intent("press", keys=("option", "shift", "right" if way[:3] in ("nex", "for", "ahe", "aft", "rig") else "left"),
+                          count=_NUM.get(n) or int(n))
         if keys := shortcuts.match(request, app, is_browser(app)):
             return Intent("press", keys=keys[0], app=app if keys[1] else "")
         if tab := chrome_tabs.parse(request.rstrip(" .!?")):
@@ -884,10 +944,17 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
     if everyday and len(request) <= 160:
         if (not app or not is_freefall(app)) and (size := window_size(request)):
             return Intent("resize", text=size)
+        if (kind := practice(request)) and all(at := [window_app(n, names) for n in ("claude", "chrome", "intellij")]):
+            # The editor comes last, so it is in front and ready to type in.
+            if kind == "interview":
+                return Intent("layout", text="hide,right,link,left", keys=(*at[:2], PRACTICE, at[2]))
+            return Intent("layout", text="bottom right,top right,link,left", keys=(*at[:2], PRACTICE, at[2]))
         if window := window_request(request, names, app):
             return Intent("window", text=window[0], keys=window[1])
     if mac and (pair := match_side_by_side(request, names if spoken else (), strict=everyday)):
         return Intent("tile", keys=pair)
+    if everyday and (placed := arrangement(request, names)):
+        return Intent("layout", text=",".join(p for _, p in placed), keys=tuple(a for a, _ in placed))
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -982,7 +1049,7 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
             code = everyday and shortcuts.is_ide(app)  # "new", "if" and "for" are what code is made of
             if (_CODE_TASK if code else _TASKY).search(body) or (
                 _ARTICLE.match(body) and not (code and re.match(r"new\s+\w", body, re.I))
-            ) or (code and (to := re.search(r"\b(?:in|on|to|into|for|with|from) (?:the )?([\w ]{2,30})$", body.rstrip(" ."), re.I))
+            ) or (code and (to := re.search(r"\b(?:in|on|to|into|for|with|from) (?:the )?([\w ]{2,30})$", re.sub(r"(?: for me)?[ .]*$", "", body, flags=re.I), re.I))
                   and apps.resolve(to[1], names, spelling=False)):
                 return None
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
@@ -1095,9 +1162,19 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
     return None
 
 
+# Whole commands that nothing follows and that are easy to take back. Not
+# "click", "type", "press", "go back" (to the inbox), "start practice" (without Claude) or anything that asks first.
+_COMPLETE = re.compile(
+    r"(?:please )?(?:(?:scroll|page) (?:up|down)|scroll (?:up|down) a (?:little|bit|little bit|lot|page)|zoom (?:in|out)"
+    r"|(?:go to (?:the )?)?(?:next|previous) tab|step (?:over|out)|(?:go to (?:the )?)?(?:next|previous) error)(?: please)?[.!]?", re.I
+)
+
+
 def short_pause(text: str, platform: str | None = None) -> bool:
-    """Only plain app names. Searches, links and Ask Claude also plan an open."""
+    """Plain app names and short whole commands. Searches, links and Ask Claude also plan an open."""
     text = text.strip()
+    if _COMPLETE.fullmatch(text) and resolve_platform(platform) == "macos":
+        return True
     if re.search(
         r"[?…]|\.\.|\.\s|^(?:is|are|do|does|will|why|what|how)\b"
         r"|\b(?:can|could|would|should|or|but|because|press|type|send|delete|search)\b",
@@ -1174,6 +1251,13 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "tile":
         left, right = intent.keys
         return ["open " + quote(left), LEFT, "open " + quote(right), RIGHT]
+    if k == "layout":
+        lines = []
+        for name, place in zip(intent.keys, intent.text.split(","), strict=True):
+            lines.append("open " + quote(name))
+            if place != "link":
+                lines.append("press cmd+h" if place == "hide" else POSITIONS[place])
+        return lines
     if k in ("open", "talk"):
         if error := link_error(intent.text):
             raise InstantError(error)

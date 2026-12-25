@@ -63,6 +63,33 @@ import Testing
         #expect(press(e, "down").error == "window_not_moved")
     }
 
+    func corner(_ e: Executor, _ v: String, _ h: String) -> ExecOutcome { e.execute(.press(keys: ["control", "fn", v, h]), mapping: nil) }
+
+    @Test func aWindowTakesACornerOfItsOwnScreen() {
+        let w = FakeWindow(CGRect(x: 100, y: 100, width: 600, height: 400))
+        let (e, poster) = executor(w)
+        for (v, h, x, y) in [("up", "left", 0.0, 30.0), ("up", "right", 960, 30), ("down", "right", 960, 555), ("down", "left", 0, 555)] {
+            #expect(corner(e, v, h).ok)
+            #expect(w.frame == CGRect(x: x, y: y, width: 960, height: 525))
+        }
+        #expect(poster.log.isEmpty)
+        w.minWidth = 1200  // keeps its smallest width, in the corner
+        #expect(corner(e, "up", "right").ok && w.frame?.maxX == 1920 && w.frame?.minY == 30)
+        w.minWidth = 0
+        w.fixed = true
+        w.frame = CGRect(x: 0, y: 30, width: 1920, height: 1050)  // full screen, or one that cannot move
+        #expect(corner(e, "up", "right").error == "window_not_moved")
+        w.frame = CGRect(x: 300, y: 300, width: 600, height: 400)
+        #expect(corner(e, "down", "left").error == "window_not_moved")
+        #expect(ScreenHalf(keys: ["control", "fn", "up", "down"]) == nil)
+    }
+
+    @Test func theBrainsCornerLineIsRead() {
+        for (line, side) in [("press control+fn+up+right", ScreenHalf.topRight), ("press control+fn+down+left", .bottomLeft)] {
+            #expect(Keys.parseCombo(String(line.dropFirst(6))).flatMap { ScreenHalf(keys: $0) } == side)
+        }
+    }
+
     @Test func aWideWindowStaysOnItsEdge() {
         let w = FakeWindow(CGRect(x: 100, y: 100, width: 1200, height: 400))
         w.minWidth = 1100

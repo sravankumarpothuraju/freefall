@@ -79,12 +79,16 @@ def _sound(text: str) -> str:
 def alike(a: str, b: str, least: float = 0.0) -> float:
     """0 to 1; 0.0 at once when it cannot reach `least`."""
     spelling = SequenceMatcher(None, _letters(a), _letters(b))
-    if 0.55 * spelling.quick_ratio() + 0.45 < least:
+    # Cheap upper bounds first; the full comparison is only for what is close.
+    if 0.55 * spelling.real_quick_ratio() + 0.45 < least or 0.55 * (most := spelling.quick_ratio()) + 0.45 < least:
+        return 0.0
+    sound = SequenceMatcher(None, _sound(a), _sound(b))
+    if 0.55 * most + 0.45 * sound.quick_ratio() < least:
         return 0.0
     spelled = spelling.ratio()
     if 0.55 * spelled + 0.45 < least:
         return 0.0
-    return 0.55 * spelled + 0.45 * SequenceMatcher(None, _sound(a), _sound(b)).ratio()
+    return 0.55 * spelled + 0.45 * sound.ratio()
 
 
 def closest(request: str, app: str | None, browser: bool) -> tuple[str, float, bool] | None:

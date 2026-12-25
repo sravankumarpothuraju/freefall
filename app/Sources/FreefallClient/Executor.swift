@@ -1110,6 +1110,20 @@ public final class Executor {
         let t = clock.now()
         window.move(want.origin)
         window.resize(want.size)
+        if side.isCorner {
+            // An app may keep a larger smallest size: stay in the corner.
+            if let now = window.frame {
+                window.move(CGPoint(x: side.atRight ? max(area.minX, area.maxX - now.width) : area.minX,
+                                    y: side.atBottom ? max(area.minY, area.maxY - now.height) : area.minY))
+            }
+            // Done when it touches both edges and is no longer as large as the screen.
+            guard let now = window.frame, abs(side.atRight ? now.maxX - area.maxX : now.minX - area.minX) <= 20,
+                  abs(side.atBottom ? now.maxY - area.maxY : now.minY - area.minY) <= 20,
+                  now.width >= want.width - 20, now.height >= want.height - 20,
+                  now.width < area.width - 20, now.height < area.height - 20 else { return fail(Self.windowNotMoved) }
+            if let node = window as? AXNode { placed = placed.filter { !CFEqual($0.value.element, node.element) } }
+            return ExecOutcome(ok: true, via: "ax-window", postedAt: t, planned: planned)
+        }
         // An app may keep a larger smallest size: stay on the screen edge.
         if side == .right, let now = window.frame, now.width > want.width {
             window.move(CGPoint(x: max(area.minX, area.maxX - now.width), y: want.minY))

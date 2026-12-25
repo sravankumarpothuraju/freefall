@@ -83,9 +83,72 @@ NEXT = "press cmd+grave"  # A trailing backtick is stripped as Markdown.
 HIDE_OTHERS = "press cmd+option+h"
 POSITIONS = {
     "left": LEFT, "right": RIGHT, "top": "press control+fn+up", "bottom": "press control+fn+down",
+    **{f"{v} {h}": f"press control+fn+{k}+{h}" for v, k in (("top", "up"), ("bottom", "down")) for h in ("left", "right")},
     "full": "press control+cmd+f", "fill": "press control+fn+f",
     "center": "press control+fn+c", "restore": "press control+fn+r",
 }
+
+
+_CORNER = r"(?P<v>top|upper|bottom|lower)[ -](?:hand )?(?P<h>left|right)(?:[ -]hand)?"
+_IN_CORNER = re.compile(
+    rf"(?:(?P<app>.+?) (?:up |down |over )?(?:(?:to|on|onto|in|into|at) )?(?:the |my )?)?{_CORNER}"
+    r"(?: side)?(?P<c> corner| quarter)?(?: of (?:the|my) (?:screen|desktop))?"
+)
+_PLACE = re.compile(
+    rf"(?P<app>.+?) (?:goes )?(?:(?:to|on|in|at) )?(?:the |my )?(?:{_CORNER}(?: corner| quarter)?"
+    r"|(?P<one>left|right|top|bottom)(?:[ -]hand)?(?:[ -]half)?)(?: side)?(?: of (?:the|my) screen)?"
+)
+_CELLS = {"left": {0, 2}, "right": {1, 3}, "top": {0, 1}, "bottom": {2, 3},
+          "top left": {0}, "top right": {1}, "bottom left": {2}, "bottom right": {3}}
+
+
+def _corner(m):
+    return {"upper": "top", "lower": "bottom"}.get(m["v"], m["v"]) + " " + m["h"]
+
+
+def arrangement(request, names):
+    """Two or three named apps, each with its own part of the screen:
+    "IntelliJ on the left, Chrome top right and Claude bottom right"."""
+    s = " ".join(request.lower().split()).rstrip(" .!")
+    if len(s) > 160:
+        return None
+    s = s[_START.match(s).end():]
+    parts = re.split(r"\s*,\s*(?:and |with )?|\s+(?:and|with)\s+", s)
+    if len(parts) not in (2, 3):
+        return None
+    found, used = [], set()
+    for part in parts:
+        if not (m := _PLACE.fullmatch(part)):
+            return None
+        place = _corner(m) if m["v"] else m["one"]
+        app = window_app(re.sub(r"^(?:put|move|place) |^(?:the|my) | (?:app|window)$", "", m["app"]), names)
+        if not app or used & _CELLS[place] or any(app == other for other, _ in found):
+            return None
+        used |= _CELLS[place]
+        found.append((app, place))
+    # Two halves are a pair, with rules of its own (match_side_by_side).
+    return found if any(place not in ("left", "right") for _, place in found) else None
+
+
+_PRACTICE = re.compile(
+    r"(?:(?:start|begin|open|set up|setup|get|go to|switch to) )?(?:the |my |a |an |some )?"
+    r"(?P<what>(?:coding |java |leet ?code |interview |mock interview )*practi[cs]e|mock interview|interview|coding)"
+    r"(?P<mode> (?:mode|layout|setup|session|screen))?(?: ready)?"
+    r"(?P<without> without claude| with claude hidden| and hide claude|,? hide claude| with no claude| no claude)?"
+)
+
+
+def practice(request):
+    """"practice" (Claude in the corner), "interview" (Claude hidden) or None."""
+    s = " ".join(request.lower().split()).rstrip(" .!")
+    s = re.sub(r"\b(?:cloud|clawed)\b", "claude", s)
+    m = _PRACTICE.fullmatch(s)
+    verb = re.match(r"(?:start|begin|set ?up)\b", s)
+    if not m or not (verb or m["mode"] in (" mode", " layout") and not re.match(r"(?:my|a|an|the|some)\b", s)):
+        return None  # "open practice" can be a file, "practice" anything
+    if m["what"] in ("interview", "coding") and not m["mode"]:
+        return None  # "start coding"
+    return "interview" if m["without"] or "interview" in m["what"] else "practice"
 
 
 def is_freefall(name):
@@ -95,7 +158,7 @@ def is_freefall(name):
 def window_app(name, names):
     if not re.fullmatch(r"[\w &+-]+", name) or _NOT_A_NAME.search(name) or name.lower() in apps.FOLDERS:
         return None
-    if name.lower() in ("cloud", "clawed"):
+    if name.lower() in ("cloud", "clawed", "claw"):
         exact = apps.resolve(name, names, spoken=False)
         if exact or apps.resolve("Cloud", names, spoken=False):
             return exact
@@ -118,6 +181,8 @@ def _said(request):
     s = re.sub(r"\b(?:the )?(?:current|active|front) window\b|\bthis app\b", "this window", s)
     s = re.sub(r"(?<=^make this )(?:a )?(?:little|bit|little bit|slightly) (?=bigger|smaller|wider|narrower)", "", s)
     s = re.sub(r"(?: a (?:little|bit|little bit)| slightly| some more| more)$", "", s)
+    if re.search(r"\b(?:top|upper|bottom|lower)[ -](?:left|right)\b", s):
+        return re.sub(r"^(?:give|let) (.+?) (?:have |take |use )?(?=(?:the )?(?:top|upper|bottom|lower)\b)", r"put \1 in ", s)
     if m := re.fullmatch(r"(?:shrink|reduce|narrow|decrease) (this|it|this window|the window)(?: size| width)?", s):
         return "make this window smaller"
     if m := re.fullmatch(r"(?:grow|enlarge|widen|increase) (this|it|this window|the window)(?: size| width)?", s):
@@ -193,6 +258,16 @@ def window_request(request, names, front):
             break
 
     subject = "this"
+    if (m := _IN_CORNER.fullmatch(re.sub(r"^(?:move|put|snap|tile|place|open|show me|show|bring up|send|shift|slide|dock|stick|throw|push|drag|park|keep) (?!to the )|^(?:move|snap|tile|send) (?:to the )", "", s))):
+        named = m["app"] or ""
+        if named not in ("this window", "the window"):
+            named = named.removeprefix("the ").removeprefix("my ").removesuffix(" window")
+        if named in ("", "this", "it", "this window", "the window"):
+            if named in ("this", "it") and not m["c"] or front and is_freefall(front):
+                return None  # "put this in the top right" may be about a page
+            return _corner(m), ()
+        target = window_app(named, names)
+        return (_corner(m), (target,)) if target else None
     if m := re.fullmatch(r"(?:(?:make|put|show|open) )?(.+?) (?:in |to )?(?:a )?full ?screen", s):
         target = window_app(m[1].removeprefix("the ").removesuffix(" window"), names)
         return ("full", (target,)) if target else None

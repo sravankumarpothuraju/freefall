@@ -30,6 +30,12 @@ _TABLE = (
     (ANY, "cmd+c", "copy selection|copy text|copy selected text"),
     (ANY, "cmd+v", "paste here|paste text"),
     (ANY, "cmd+a", "select everything|select all text"),
+    (ANY, "option+shift+left", "select previous word|select word before|select word to left|select one word back"),
+    (ANY, "option+shift+right", "select next word|select word after|select word to right|select one word forward"),
+    (ANY, "cmd+shift+left", "select to start of line|select start of line|select back to beginning of line|select everything to start of line|select to beginning of line|select back to start of line"
+     "|select from here to start of line|select everything before cursor on line"),
+    (ANY, "cmd+shift+right", "select to end of line|select end of line|select everything to end of line|select until end of line|select rest of line|select till end of line"
+     "|select from here to end of line"),
     (ANY, "return", "hit enter|enter|hit return"),
     (ANY, "escape", "escape|hit escape"),
     (ANY, "cmd+f", "find|open find"),
@@ -247,8 +253,8 @@ def match(request: str, app: str | None, browser: bool) -> tuple[tuple[str, ...]
     where = _where(name, app, browser)
     if keys := _ROWS.get((where, said)):
         return keys, True
-    if keys := _ROWS.get((ANY, said)):
-        return keys, False
+    if (keys := _ROWS.get((ANY, said))) and not (where == TERMINAL and "shift" in keys and said.startswith("select ")):
+        return keys, False  # a terminal has no selection by keys
     return None
 
 

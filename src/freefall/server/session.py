@@ -1678,7 +1678,10 @@ class Session:
                     # Only one of them listens: this closes the microphone and
                     # pauses "Hey Freefall" until the mic button is clicked.
                     await self.emit("audio.heard", text="mic off", close=True)
-                if intent.kind == "window" or (spoken and self.mode == "drive" and intent.kind == "tile"):
+                if intent.kind == "layout" and intent.text.startswith("hide,") and not apps.running(intent.keys[0]):
+                    # Nothing to hide: do not start it.
+                    intent = replace(intent, keys=intent.keys[1:], text=intent.text.removeprefix("hide,"))
+                if intent.kind in ("window", "layout") or (spoken and self.mode == "drive" and intent.kind == "tile"):
                     front = self.target_app or self.state.get("frontmost_app")
                     if intent.text == "swap":
                         if self.window_pair:
