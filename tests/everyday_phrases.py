@@ -17,6 +17,10 @@ def key(chord):
     return ["press " + chord]
 
 
+def box(chord, name):
+    return ["press " + chord, "wait 500", f'type "{name}"', "wait 900", "press return"]
+
+
 def go(name):
     return [f'open "{name}"']
 
@@ -53,7 +57,7 @@ DEVELOPER = [
     ("Build the project.", IDE, key("cmd+f9")),
     # Find your way in the code
     ("Go to line 42.", IDE, ["press cmd+l", "wait 400", 'type "42"', "press return"]),
-    ("Go to line one hundred.", IDE, MODEL),
+    ("Go to line one hundred.", IDE, ["press cmd+l", "wait 400", 'type "100"', "press return"]),
     ("Go to line.", IDE, key("cmd+l")),
     ("Find usages.", IDE, key("option+f7")),
     ("Find usages of this method.", IDE, key("option+f7")),
@@ -101,14 +105,14 @@ DEVELOPER = [
     ("Clear the terminal.", TERM, key("control+l")),
     ("New tab.", TERM, key("cmd+t")),
     # For the model
-    ("Open OrderService class.", IDE, MODEL),
-    ("Open the order service file.", IDE, MODEL),
+    ("Open OrderService class.", IDE, box("cmd+o", "OrderService")),
+    ("Open the order service file.", IDE, box("cmd+shift+o", "OrderService")),
     ("Open order service.", IDE, MODEL),
     ("Git status.", TERM, MODEL),
     ("Why does this test fail?", IDE, MODEL),
     ("Write a unit test for this class.", IDE, MODEL),
     ("Explain this error.", IDE, MODEL),
-    ("Run the tests in this file.", IDE, MODEL),
+    ("Run the tests in this file.", IDE, key("control+shift+r")),
     ("Commit and push.", IDE, MODEL),
     ("Rename this to order id.", IDE, MODEL),
 ]

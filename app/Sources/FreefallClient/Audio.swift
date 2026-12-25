@@ -279,10 +279,20 @@ public struct TalkPause: Equatable, Sendable {
     private var startedAt: TimeInterval?
     private var last: TimeInterval?
     /// Starts at a normal room, so someone who talks at once is not the noise.
-    private var floor = 0.25
+    private var slow = 0.25
+    /// The quietest moments of the last three seconds, once there are three.
+    private var room = 0.0
+    private var floor: Double { max(slow, room) }
     /// How loud the speaker is. Climbs over a syllable, so a knock barely moves it.
     private var loudness = 0.0
     private var spoken: TimeInterval = 0
+    /// The last seconds, to find a noise that started later: between words a
+    /// voice drops to the room, a fan or a hum never does.
+    private struct Reading: Equatable { let at: TimeInterval, level: Double, dt: TimeInterval, seq: UInt32, counted: Bool }
+    private var recent: [Reading] = []
+    static let window: TimeInterval = 3
+    /// The noise found this way stays under clear speech, so nobody has to shout.
+    static let loudestNoise = 0.35  // -32 dBFS
     private var lastSpeech: TimeInterval?
     private var speechSeq: UInt32 = 0
     public var hasSpeech: Bool { spoken >= needed }
@@ -291,6 +301,14 @@ public struct TalkPause: Equatable, Sendable {
 
     public init() {}
 
+    /// For the next request on the same open microphone: the room it learned
+    /// stays, so a fan is not taken for a voice again.
+    public func next() -> TalkPause {
+        var next = TalkPause()
+        next.slow = min(max(floor, next.slow), Self.loudestNoise)
+        return next
+    }
+
     /// One level reading. True when the request is over.
     public mutating func ends(level: Double, now: TimeInterval, seq: UInt32 = 0) -> Bool {
         let start = startedAt ?? now
@@ -298,19 +316,47 @@ public struct TalkPause: Equatable, Sendable {
         let dt = min(max(now - (last ?? now), 0), 0.2)
         last = now
         // Follows quiet at once and noise that starts later slowly.
-        if now - start >= Self.warmUp { floor = min(level, floor + 0.005 * dt) }
+        if now - start >= Self.warmUp { slow = min(level, slow + 0.005 * dt) }
         loudness = max(loudness, min(level, loudness + 2 * dt))
-        if level > max(floor + Self.overNoise, Self.quietest, loudness - Self.underSpeech) {
+        let counted = level > max(floor + Self.overNoise, Self.quietest, loudness - Self.underSpeech)
+        if counted {
             spoken += dt
             lastSpeech = now
         }
         // Even a softer continuation cancels the shortcut. The level arrives
         // before the chunks for this microphone buffer.
         if level > max(floor + Self.overNoise, Self.quietest) { speechSeq = seq }
+        learnRoom(Reading(at: now, level: level, dt: dt, seq: seq, counted: counted), from: start + Self.warmUp)
         guard spoken >= needed, let heard = lastSpeech else { return now - start >= Self.giveUp }
         // A delayed hint must cover the most recent speech in this recording.
         let short = shortPauseSeq.map { $0 > speechSeq && $0 <= seq } ?? false
         return now - heard >= (short || answer ? 0.5 : Self.pause)
+    }
+
+    /// The quietest moments of the last three seconds are the room. When they
+    /// are louder than it was, what counted as speech is judged again.
+    private mutating func learnRoom(_ reading: Reading, from settled: TimeInterval) {
+        recent.append(reading)
+        guard let first = recent.first, reading.at - first.at >= Self.window else { return }
+        recent.removeFirst(recent.firstIndex { reading.at - $0.at <= Self.window } ?? 0)
+        let levels = recent.filter { $0.at >= settled }.map(\.level).sorted()
+        guard !levels.isEmpty else { return }
+        let before = floor
+        room = min(levels[levels.count / 20], Self.loudestNoise)
+        guard floor > before else { return }
+        let bar = max(floor + Self.overNoise, Self.quietest)
+        let noise = recent.filter { $0.counted && $0.level <= bar }
+        guard !noise.isEmpty else { return }
+        recent = recent.map { Reading(at: $0.at, level: $0.level, dt: $0.dt, seq: $0.seq, counted: $0.counted && $0.level > bar) }
+        spoken = max(0, spoken - noise.reduce(0) { $0 + $1.dt })
+        // The last word may be from before these seconds.
+        if let last = recent.last(where: \.counted) {
+            lastSpeech = last.at
+            speechSeq = recent.last { $0.level > bar }?.seq ?? last.seq
+        } else if let first = recent.first {
+            lastSpeech = spoken >= needed ? first.at : nil
+            speechSeq = min(speechSeq, first.seq)
+        }
     }
 }
 

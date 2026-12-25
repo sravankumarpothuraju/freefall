@@ -182,7 +182,7 @@ extension AppState {
             session?.endAudio(end)
         }
         // The first chunk after a boundary can straddle it.
-        utterance = MicUtterance(after: audioClock() + 0.04)
+        utterance = MicUtterance(pause: utterance.pause.next(), after: audioClock() + 0.04)
     }
 
     private func playbackMuted(for delay: Double) -> Bool {
@@ -253,12 +253,13 @@ extension AppState {
             // Over at the pause, or when nothing followed the phrase.
             if end || (!utterance.pause.speechStarted && time - since > 0.8) {
                 tailSince = nil
-                utterance = MicUtterance()
+                utterance = MicUtterance(pause: utterance.pause.next())
             }
             return
         }
         guard utterance.pause.hasSpeech else {
-            if end { utterance.pause = TalkPause() }
+            // What was sent turned out to be the room, not a voice: drop it.
+            if utterance.streaming { resetUtterance() } else if end { utterance.pause = utterance.pause.next() }
             return
         }
         var recording = AudioEnd()
@@ -277,7 +278,7 @@ extension AppState {
             // As after the mic button: the pointer drifting must not cancel it.
             if recording.hands_free == true && recording.busy != true { session?.sentFromMicButton() }
             session?.endAudio(recording)
-            utterance = MicUtterance()
+            utterance = MicUtterance(pause: utterance.pause.next())
         }
     }
 }

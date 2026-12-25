@@ -400,6 +400,51 @@ private func endOf(_ spans: [(Double, TimeInterval)]) -> TimeInterval? {
     #expect(try #require(endOf([(0.2, 0.5), (1, 0.05), (0.2, 0.3), (0.45, 2), (0.2, 20)])) > 2.8)
 }
 
+/// Speech as the meter shows it: loud vowels, and the room between words.
+private func talk(_ seconds: TimeInterval, loud: Double, room: Double) -> [(Double, TimeInterval)] {
+    (0..<Int((seconds / 0.5).rounded())).flatMap { _ in [(loud, 0.3), (loud - 0.15, 0.1), (room, 0.1)] }
+}
+
+@Test func aFanOrAHumThatStartsMidRequestDoesNotKeepTheMicOpen() throws {
+    for noise in [0.2, 0.3, 0.34] {  // the fan, then a hum as loud as soft speech
+        let end = try #require(endOf([(0.02, 0.5)] + talk(2, loud: 0.5, room: 0.02) + talk(1, loud: 0.5, room: noise) + [(noise, 20)]))
+        #expect(end >= 3.5 + TalkPause.pause - 0.15 && end < 6, "noise \(noise) ended at \(end)")
+    }
+    // The fan starts just as the last word ends.
+    let end = try #require(endOf([(0.02, 0.5)] + talk(2, loud: 0.5, room: 0.02) + [(0.3, 20)]))
+    #expect(end < 6)
+}
+
+@Test func quietSpeechIsStillHeardAndLongSpeechIsNeverCutOff() throws {
+    // Soft speech in a quiet room, longer than the window that learns the room.
+    let soft = try #require(endOf([(0.02, 0.5)] + talk(6, loud: 0.24, room: 0.02) + [(0.02, 5)]))
+    #expect(abs(soft - (6.4 + TalkPause.pause)) < 0.2)
+    // One loud word first, then softly for a long time.
+    #expect(endOf([(0.02, 0.5)] + talk(1, loud: 0.48, room: 0.02) + talk(8, loud: 0.26, room: 0.02)) == nil)
+    // The same over a low fan, and a long request over a louder one.
+    #expect(endOf([(0.1, 0.5)] + talk(8, loud: 0.3, room: 0.1)) == nil)
+    #expect(endOf([(0.3, 0.5)] + talk(20, loud: 0.55, room: 0.3)) == nil)
+}
+
+@Test func aFanAloneIsNotARequestAndIsRemembered() throws {
+    func feed(_ p: inout TalkPause, _ level: Double, from: Double, seconds: Double) -> TimeInterval? {
+        for i in 0..<Int(seconds / 0.05) where p.ends(level: level, now: from + Double(i) * 0.05) { return from + Double(i) * 0.05 }
+        return nil
+    }
+    var pause = TalkPause()
+    let gaveUp = try #require(feed(&pause, 0.42, from: 0, seconds: 20))
+    #expect(!pause.hasSpeech && !pause.speechStarted && abs(gaveUp - TalkPause.giveUp) < 0.15)
+    var next = pause.next()
+    _ = feed(&next, 0.42, from: 0, seconds: 2)
+    #expect(!next.speechStarted, "the next request does not start on the fan again")
+    _ = feed(&next, 0.6, from: 2, seconds: 1)
+    #expect(next.hasSpeech)
+    var quiet = pause.next()
+    _ = feed(&quiet, 0.02, from: 0, seconds: 0.5)
+    _ = feed(&quiet, 0.24, from: 0.5, seconds: 1)
+    #expect(quiet.hasSpeech, "the fan stopped: soft speech counts at once")
+}
+
 @Test func silenceOrAKnockGivesUpInsteadOfSending() throws {
     for spans in [[(0.0, 20.0)], [(0.3, 20.0)], [(0, 1), (0.8, 0.1), (0, 20)]] {
         #expect(abs(try #require(endOf(spans)) - TalkPause.giveUp) < 0.15)

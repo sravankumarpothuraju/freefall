@@ -368,6 +368,58 @@ import Testing
         #expect(poster.log.contains { $0.0.kind == .unicode })
     }
 
+    @Test func returnAfterAFieldStaysInItsApp() {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, targetApp: nil, poster: poster)
+        e.typesIntoSecureField = { false }
+        var front: pid_t = 42
+        e.frontmostPID = { front }
+        e.keyboardPID = { front }
+        var there = true
+        e.fieldHasFocus = { _ in there }
+        e.field = .init(pid: 42, node: nil)
+        #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
+        there = false
+        #expect(e.execute(.type(text: "x"), mapping: nil).error == Executor.keysLeftApp)
+        there = true
+        front = 999
+        let posted = poster.log.count
+        let out = e.execute(.press(keys: ["return"]), mapping: nil)
+        #expect(!out.ok && out.error == Executor.keysLeftApp && poster.log.count == posted)
+        // Any other key means the task moved on.
+        #expect(e.execute(.press(keys: ["cmd", "l"]), mapping: nil).ok && e.field == nil)
+        #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
+    }
+
+    @Test func nothingIsTypedWhenFocusStayedOnAButton() {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, targetApp: nil, poster: poster)
+        e.frontmostPID = { 42 }
+        let out = e.typeIntoElement(" ", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+                                    clickCenter: { ExecOutcome(ok: true, via: "x") }, stillThere: { false })
+        #expect(!out.ok && poster.log.isEmpty)
+    }
+
+    @Test func anotherFieldOrButtonTakesTheKeysASuggestionListDoesNot() {
+        #expect(Executor.focusLeft(to: "AXTextArea", related: false) && Executor.focusLeft(to: "AXButton", related: false))
+        #expect(!Executor.focusLeft(to: "AXTextArea", related: true) && !Executor.focusLeft(to: "AXStaticText", related: false))
+        #expect(!Executor.focusLeft(to: "AXMenuItem", related: false))
+        #expect(!AXNode.clickToFocusRoles.contains("AXComboBox") && AXNode.textRoles.contains("AXComboBox"))
+    }
+
+    @Test func whatCannotBeReadCountsAsAPasswordField() {
+        // No such process: role and value both fail to read.
+        let gone = AXNode.application(pid: 999_999)
+        #expect(gone.role.isEmpty && gone.isSecure)
+        #expect(gone.summary["value"] == nil)
+    }
+
+    @Test func aPressCarriesTheAppItWasApprovedFor() throws {
+        let json = #"{"cmd_id":"c_1","line":"press cmd+w","front":"Notes","focus":{"role":"AXTextArea","title":"Body"}}"#
+        let cmd = try JSONDecoder().decode(WireCommand.self, from: Data(json.utf8))
+        #expect(cmd.front == "Notes" && cmd.focus?.title == "Body")
+    }
+
     @Test func fastPathLineNeverFallsBackToAClickAtTheCentre() {
         // `ax_only` (the brain's fast safety path): a field that refuses AX
         // focus is refused, with nothing clicked or typed, in every mode.

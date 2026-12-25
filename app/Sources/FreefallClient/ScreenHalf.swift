@@ -3,20 +3,38 @@ import ApplicationServices
 import CoreGraphics
 import FreefallCore
 
-/// `press control+fn+left` and `press control+fn+right`: macOS's shortcuts
-/// that give the front window half of the screen.
+/// `press control+fn+left`, right, up and down: macOS's shortcuts that give the front window half of the screen.
+/// An up or down arrow with a side arrow, `press control+fn+up+right`, is Freefall's own: a corner.
 enum ScreenHalf: Hashable {
-    case left, right
+    case left, right, top, bottom, topLeft, topRight, bottomLeft, bottomRight
 
     init?(keys: [String]) {
         switch Set(keys.map { Keys.normalize($0) ?? $0.lowercased() }) {
         case ["control", "fn", "left"]: self = .left
         case ["control", "fn", "right"]: self = .right
+        case ["control", "fn", "up"]: self = .top
+        case ["control", "fn", "down"]: self = .bottom
+        case ["control", "fn", "up", "left"]: self = .topLeft
+        case ["control", "fn", "up", "right"]: self = .topRight
+        case ["control", "fn", "down", "left"]: self = .bottomLeft
+        case ["control", "fn", "down", "right"]: self = .bottomRight
         default: return nil
         }
     }
 
+    var isCorner: Bool { [.topLeft, .topRight, .bottomLeft, .bottomRight].contains(self) }
+    var atRight: Bool { [.right, .topRight, .bottomRight].contains(self) }
+    var atBottom: Bool { [.bottom, .bottomLeft, .bottomRight].contains(self) }
+
     func frame(in area: CGRect) -> CGRect {
+        if isCorner {
+            let w = (area.width / 2).rounded(.down), h = (area.height / 2).rounded(.down)
+            return CGRect(x: atRight ? area.maxX - w : area.minX, y: atBottom ? area.maxY - h : area.minY, width: w, height: h)
+        }
+        if self == .top || self == .bottom {
+            let half = (area.height / 2).rounded(.down)
+            return CGRect(x: area.minX, y: self == .top ? area.minY : area.maxY - half, width: area.width, height: half)
+        }
         let half = (area.width / 2).rounded(.down)
         return CGRect(x: self == .left ? area.minX : area.maxX - half, y: area.minY, width: half, height: area.height)
     }
@@ -50,7 +68,7 @@ enum OwnWindow {
             let shown = NSApp?.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) } ?? []
             guard let w = shown.first(where: { $0.isKeyWindow || $0.isMainWindow }) ?? shown.first,
                   let area = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
-            w.setFrameTopLeftPoint(CGPoint(x: side == .right ? area.maxX - w.frame.width : area.minX, y: area.maxY))
+            w.setFrameTopLeftPoint(CGPoint(x: side.atRight ? area.maxX - w.frame.width : area.minX, y: side.atBottom ? area.minY + w.frame.height : area.maxY))
             once.moved = true
         }
         _ = once.done.wait(timeout: .now() + 0.5)

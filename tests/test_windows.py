@@ -323,3 +323,52 @@ def test_other_requests_are_not_window_sizes(words):
     from freefall.side_by_side import window_size
 
     assert window_size(words) is None
+
+
+@pytest.mark.parametrize("text, open_now, want", [
+    ("Start practice", True, ['open "Claude"', "press control+fn+down+right", 'open "Google Chrome"', "press control+fn+up+right",
+                              'open "https://leetcode.com"', 'open "IntelliJ IDEA Ultimate"', "press control+fn+left"]),
+    ("Start interview practice", True, ['open "Claude"', "press cmd+h", 'open "Google Chrome"', "press control+fn+right",
+                                        'open "https://leetcode.com"', 'open "IntelliJ IDEA Ultimate"', "press control+fn+left"]),
+    # Claude is not running: it is not started only to be hidden.
+    ("Start interview practice", False, ['open "Google Chrome"', "press control+fn+right",
+                                         'open "https://leetcode.com"', 'open "IntelliJ IDEA Ultimate"', "press control+fn+left"]),
+])
+def test_practice_session(monkeypatch, text, open_now, want):
+    async def run():
+        events = []
+        s = session(monkeypatch, events)
+        monkeypatch.setattr(apps, "installed", lambda: (*NAMES, "IntelliJ IDEA Ultimate"))
+        monkeypatch.setattr(apps, "running", lambda name: open_now or name != "Claude")
+        s.state["frontmost_app"] = "Notes"
+
+        def front(pair):
+            last = next((e for e in reversed(events) if e.startswith("open ")), 'open "Notes"')[6:-1]
+            return "Google Chrome" if last.startswith("https:") else last, None, ()
+
+        monkeypatch.setattr(windows, "front_window", front)
+        try:
+            await s.heard(text)
+            await s.job
+            assert events == want  # and nothing asked: no window or page here changes anything
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_practice_stops_when_an_app_does_not_come_forward(monkeypatch):
+    async def run():
+        events = []
+        s = session(monkeypatch, events)
+        monkeypatch.setattr(apps, "installed", lambda: (*NAMES, "IntelliJ IDEA Ultimate"))
+        monkeypatch.setattr(windows, "LAYOUT_WAIT", 0)
+        monkeypatch.setattr(windows, "front_window", lambda pair: ("Notes", None, ()))
+        try:
+            await s.heard("Start practice")
+            await s.job
+            assert events == ['open "Claude"', 'say "Claude did not come forward."']  # Notes is never moved
+        finally:
+            await s.close()
+
+    asyncio.run(run())

@@ -187,6 +187,7 @@ public final class ClientSession {
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
+    var lastFocusPID: pid_t?  // the app `lastFocus` was read from
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
@@ -890,18 +891,21 @@ public final class ClientSession {
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
                     self?.lastFocus = f
+                    self?.lastFocusPID = app?.processIdentifier
                     self?.lastFocusAfter = after
                     self?.readingFocus = false
                 }
             }
         }
-        let focus = lastFocus
+        // A read from the app that was in front before says nothing about this one.
+        let focus = lastFocusPID == AXSearch.app(target: config.targetApp, bound: capturer?.bound)?.processIdentifier ? lastFocus : nil
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
                             focusAfterCmd: lastFocusAfter)
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
         // of editor apps it names.
+        if frontName != nil { s.frontmost_pid = front.map { Int($0.processIdentifier) } }
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
@@ -1362,12 +1366,21 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            // A spoken yes was for the control that had focus then.
-            // Read again before each key, with any Stop pressed meanwhile.
-            let aimed = cmd.focus.map { want in { () -> Bool in
+            // The check, or the user's yes, was for the app and the control that
+            // had focus then. Read again before each key, with any Stop pressed meanwhile.
+            // An app this Mac just opened has a check of its own in the executor.
+            let front = backend.openedApp == nil ? cmd.front : nil
+            let aimed = cmd.focus == nil && front == nil ? nil : { () -> Bool in
+                guard self.generation == ticket else { return false }
+                if let front {
+                    let app = Apps.frontmost
+                    if app?.localizedName != front { return false }
+                    if let pid = cmd.front_pid, app.map({ Int($0.processIdentifier) }) != pid { return false }
+                }
+                guard let want = cmd.focus else { return true }
                 let now = AXSearch.focus(of: AXSearch.app(target: self.config.targetApp, bound: self.capturer?.bound))
-                return self.generation == ticket && now?.role == want.role && now?.title == want.title
-            } }
+                return now?.role == want.role && now?.title == want.title
+            }
             let moved = aimed.map { !$0() } ?? false
             guard self.generation == ticket else { return }
             let out = moved ? ExecOutcome(ok: false, error: "focus_changed", via: "none")

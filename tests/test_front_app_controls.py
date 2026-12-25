@@ -207,3 +207,54 @@ def test_never_the_opposite_or_wider_control(said, button_name):
 ])
 def test_only_harmless_lines_skip_the_screen(line, plain):
     assert bool(PLAIN.fullmatch(line)) is plain
+
+
+@pytest.mark.parametrize("line, el, asks", [
+    ("click 10 15", dict(title="OK", dialog="Commit changes?"), True),
+    ("click 10 15", dict(title="Confirm", dialog="Push changes?"), True),
+    ("click 10 15", dict(title="Cancel", dialog="Commit changes?"), False),
+    ("hold mouse", dict(title="Commit"), True),
+    ("release mouse", dict(title="Commit"), True),
+    ("release all", dict(title="Send"), True),
+    ("drag 10 15 11 15", dict(title="Commit"), True),
+    ("hold mouse", dict(title="Run"), False),
+])
+def test_no_way_around_the_question(monkeypatch, line, el, asks):
+    async def run():
+        async with client(monkeypatch) as (ws, s):
+            gate = WireGate(s, LocalDecider())
+            cmd = parse_line(line, width=W, height=H)
+            assert bool(gate.final(cmd, [dict(RUN, **el)])) is asks
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode, seen, pinned", [
+    ("drive", dict(role="AXTextField", title="Search"), True),
+    ("drive", dict(role="AXTextArea", title="Message"), False),  # not what was checked
+    ("background", dict(role="AXTextField", title="Search"), False),
+])
+def test_return_names_the_field_it_was_checked_for(monkeypatch, mode, seen, pinned):
+    async def run():
+        async with client(monkeypatch) as (ws, s):
+            s.mode, s.state["ax_focus"] = mode, dict(seen, after_cmd="c_1")
+            cmd = parse_line("press return")
+            await WireGate(s, LocalDecider()).assess(cmd, None, "", targets=[dict(role="AXTextField", title="Search")])
+            assert cmd.args.get("focus") == (dict(role="AXTextField", title="Search") if pinned else None)
+
+    asyncio.run(run())
+
+
+def test_a_yes_names_the_app_it_was_given_for(monkeypatch):
+    async def run():
+        async with client(monkeypatch) as (ws, s):
+            gate = WireGate(s, LocalDecider())
+            s.cmd_id, cmd = "c_1", parse_line("press cmd+w")
+            s.state["frontmost_pid"] = 7
+            asked = asyncio.create_task(gate.ask(cmd, await gate.assess(cmd, None, "")))
+            q = await until(ws, "confirm.request")
+            s.state |= {"frontmost_app": "Notes", "frontmost_pid": 8}  # switched while the question was up
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            assert await asked and (cmd.args["front"], cmd.args["front_pid"]) == (IDE, 7)
+
+    asyncio.run(run())
