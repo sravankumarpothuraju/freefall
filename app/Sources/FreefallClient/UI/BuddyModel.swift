@@ -58,6 +58,7 @@ public final class BuddyModel: ObservableObject {
         public var total: Double
         public var start: Double
         public var voice = false
+        public var who = false  // "Was that you?", not an action
         public var listening = false
         public var recording: String?
         var holdStart: Double?
@@ -209,11 +210,11 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double, voice: Bool = false) {
+    public func requestConfirm(id: String, summary: String, countdown: Double, voice: Bool = false, who: Bool = false) {
         if confirm != nil { answerConfirm(false) }
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), voice: voice && canHearAnswer())
+        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), voice: voice && canHearAnswer(), who: who)
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce(who ? "Was that you? \(summary)" : "Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
     }
 
     public func disableVoice() {
@@ -240,6 +241,7 @@ public final class BuddyModel: ObservableObject {
 
     func heard(_ h: ConfirmHeard) {
         let now = clock()
+        if let c = confirm, c.who, c.id == h.confirm_id, h.verdict == "no" { return answerConfirm(false) }
         guard var c = confirm, c.id == h.confirm_id, c.recording != nil, c.recording == h.recording,
               c.acceptsVoice(at: now), canHearAnswer() else { return }
         if let start = c.holdStart { c.pausedFor += min(3, now - start) }

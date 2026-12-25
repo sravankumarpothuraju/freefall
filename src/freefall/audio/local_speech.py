@@ -184,6 +184,29 @@ MODELS = {
 }
 DEFAULT = "parakeet:v3"
 
+# Not speech-to-text: tells voices apart for "Only my voice" (audio/my_voice.py).
+# WeSpeaker ResNet34, trained on VoxCeleb (CC BY 4.0); the repo is Apache-2.0.
+OTHERS = {
+    "my-voice": LocalModel(
+        "wespeaker-voxceleb-resnet34",
+        "Wespeaker/wespeaker-voxceleb-resnet34",
+        "ff1ac5bca8ef11e90662b879aa923979e0bd277b",
+        {
+            "voxceleb_resnet34.onnx": (
+                "voxceleb_resnet34.onnx",
+                26534127,
+                "9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1",
+            ),
+        },
+        "wespeaker",
+        "",
+    ),
+}
+
+
+def model(spec: str) -> LocalModel:
+    return MODELS.get(spec) or OTHERS[spec]
+
 
 def is_local(spec: str) -> bool:
     return spec in MODELS
@@ -199,7 +222,7 @@ def models_root() -> Path:
 
 
 def model_dir(spec: str) -> Path:
-    return models_root() / MODELS[spec].folder
+    return models_root() / model(spec).folder
 
 
 def other_copies() -> list[Path]:
@@ -248,7 +271,7 @@ def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
     folder = model_dir(spec)
     return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
+        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in model(spec).files.items()
     )
 
 
@@ -261,17 +284,17 @@ def install(
 ) -> Path:
     """Copy or download the model. A file appears under its name only after
     its hash matched, so a stopped download never looks installed."""
-    model = MODELS[spec]
+    chosen = model(spec)
     folder = model_dir(spec)
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
-    total = sum(size for _, size, _ in model.files.values())
+    total = sum(size for _, size, _ in chosen.files.values())
     done = 0
     client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
     try:
-        for name, (remote, size, sha) in model.files.items():
+        for name, (remote, size, sha) in chosen.files.items():
             target = folder / name
 
             # The helper runs within this iteration with these file values.
@@ -300,14 +323,14 @@ def install(
                     while chunk := f.read(CHUNK):
                         yield chunk
 
-            sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
+            sources = [target, *(d / chosen.folder / remote for d in (other_copies() if copies is None else copies))]
             gone = 0
-            revisions = (model.revision, *model.older)
+            revisions = (chosen.revision, *chosen.older)
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
                 for revision in () if ok else revisions:
                     with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote}"
+                        "GET", f"https://huggingface.co/{chosen.repo}/resolve/{revision}/{remote}"
                     ) as resp:
                         if resp.status_code == 404:
                             gone += 1

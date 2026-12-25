@@ -20,7 +20,7 @@ from PIL import Image
 from .. import apps, chrome_tabs, draw, instant, named, sounds
 from ..act.events import sync_held
 from ..app_notes import AppNotes
-from ..audio import local_speech
+from ..audio import local_speech, my_voice
 from ..audio.local_speech import Hints, LocalSpeechError, LocalTranscription, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
@@ -305,6 +305,9 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+WHO_WAIT_S = 15  # how long "Was that you?" stays
+VOICE_TOLD_S = 30  # why a voice cannot be checked is not repeated sooner
+MAX_VOICE_SAMPLE = 6_000_000  # base64 of about 90 s of 24 kHz PCM16
 
 
 class Session:
@@ -438,6 +441,10 @@ class Session:
         self.voice_confirm = None
         self.click_confirm = None  # an open question that only a click may approve
         self.audio_confirm = None
+        self.only_my_voice = False  # my_voice.set: hands-free acts only on the user's own voice
+        self.who = None  # (confirm id, task) of an open "Was that you?"
+        self.voice_told = -math.inf  # when it last said why a voice cannot be checked
+        self.voice_setup = None  # the voice profile being made
         self.spoken = False  # the request being started came from push to talk
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
@@ -570,7 +577,11 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             **({"wake": True} if self.supports_wake() else {}),
             voice_local=voice_stays_local(self.cfg),
-            **({"hands_free": True} if "audio.session" in self.capabilities and voice_stays_local(self.cfg) else {}),
+            **(
+                {"hands_free": True, "my_voice": True}
+                if "audio.session" in self.capabilities and voice_stays_local(self.cfg)
+                else {}
+            ),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -806,19 +817,106 @@ class Session:
 
     async def check_wake(self, recording, pcm):
         # Never use early transcription, push-to-talk retries or error reporting here.
-        request = None
+        request, whose = None, "me"
         try:
             if self.supports_wake() and self.wake_idle() and heard_speech(pcm, 24000):
                 stt = self.listener(self.cfg.stt, wake=True)
                 request = wake_request(await stt.transcribe(pcm, 24000))
+                if request is not None:
+                    whose = await self.whose(pcm)
         except Exception:
             pass
+        held = ""
+        if whose != "me" and request is not None:
+            # Unsure: the microphone opens, which does nothing by itself, and
+            # what was asked for waits for "Was that you?".
+            request, held = ("", request) if whose == "unsure" else (None, "")
         if request is not None and self.wake_idle() and self.supports_wake():
             await self.emit("audio.wake", recording=recording, request=request)
+            if held:
+                self.ask_who(held)
         else:
             await self.emit("audio.wake", recording=recording)
 
+    async def whose(self, pcm):
+        """"me", "other" or "unsure"; "unknown" when the voice cannot be checked,
+        which is said on screen: nothing is started, and nothing fails silently."""
+        if not self.only_my_voice:
+            return "me"
+        try:
+            whose = await asyncio.to_thread(my_voice.check, pcm, 24000)
+        except Exception as exc:
+            log(f"only my voice: could not check ({type(exc).__name__})")
+            if self.clock.now() - self.voice_told > VOICE_TOLD_S:
+                self.voice_told = self.clock.now()
+                why = str(exc) if isinstance(exc, my_voice.MyVoiceError) else "Your voice could not be checked."
+                await self.emit("say", text=f"{why} Or turn off Only my voice.")
+            return "unknown"
+        if whose != "me":
+            log(f"only my voice: {'another voice' if whose == 'other' else 'not sure who spoke'}, nothing started")
+        return whose
+
+    def ask_who(self, text):
+        """Hold what an unsure voice asked for until the user clicks."""
+        self.drop_who()
+        key = uuid.uuid4().hex
+
+        async def ask():
+            approved = await self.request(
+                key, "confirm.request", WHO_WAIT_S, confirm_id=key, summary=text, countdown_s=WHO_WAIT_S, who=True
+            )
+            if self.who and self.who[0] == key:
+                self.who = None
+            await self.emit("confirm.heard", confirm_id=key, verdict="no")  # takes the pill away if it is still up
+            busy = self.transcription and not self.transcription.done()
+            if approved is True and not busy and not self.turn_busy():
+                # As if heard now. Its own questions are still asked.
+                self.transcription = asyncio.create_task(self.listen(b"", transcript=text, continuous=True))
+
+        self.who = (key, asyncio.create_task(ask()))
+
+    def drop_who(self):
+        """Take back an open "Was that you?": something newer was said."""
+        who, self.who = self.who, None
+        if who:
+            self.resolve(who[0], False)
+
+    async def set_my_voice(self, d):
+        """my_voice.set: turn the check on or off here, make the profile or delete it."""
+        on, sample, delete = d.get("on"), d.get("learn"), d.get("forget") is True
+        if on is not None and not isinstance(on, bool):
+            raise ValueError("invalid my_voice")
+        if sample is not None and (not isinstance(sample, str) or len(sample) > MAX_VOICE_SAMPLE):
+            raise ValueError("invalid voice sample")
+        if on is not None:
+            self.only_my_voice = on
+            self.voice_told = -math.inf
+        if (sample or delete) and not self.owner:
+            raise ValueError("only the app that started the brain can change the voice profile")
+        if self.voice_setup and not self.voice_setup.done():
+            return
+        self.voice_setup = asyncio.create_task(self.change_my_voice(sample, delete))
+
+    async def change_my_voice(self, sample, delete):
+        failed = None
+        try:
+            if delete:
+                await asyncio.to_thread(my_voice.forget)
+            elif sample:
+                await asyncio.to_thread(my_voice.learn, base64.b64decode(sample, validate=True), 24000)
+            self.voice_told = -math.inf
+        except my_voice.MyVoiceError as exc:
+            failed = str(exc)
+        except Exception as exc:
+            log(f"voice profile: {type(exc).__name__}")
+            failed = "That did not work. Please try again."
+        state = await asyncio.to_thread(my_voice.state)
+        await self.emit("my_voice.state", on=self.only_my_voice, **state, **({"failed": failed} if failed else {}))
+
     async def listen(self, pcm, early=None, transcript: str | None = None, *, continuous=False, busy=False):
+        # Checked beside the transcription, so it adds little time. Only what
+        # hands-free heard: held talk keys already say who is talking.
+        checking = asyncio.create_task(self.whose(pcm)) if continuous and pcm and self.only_my_voice else None
         try:
             failure = None
             text = transcript
@@ -855,6 +953,16 @@ class Session:
                 if words in {"stop", "cancel"}:
                     await self.stop()
                     return
+                if self.who and answer_verdict(text) == "no":
+                    self.drop_who()  # "Was that you?" "No."
+                    return
+                whose = await checking if checking else "me"
+                if whose in {"other", "unknown"}:
+                    return
+                if self.who and answer_verdict(text) == "yes":
+                    if whose == "me":
+                        self.resolve(self.who[0], True)
+                    return
                 # A task can finish while its answer is being transcribed.
                 # Never queue a second task behind one still acting.
                 if running and self.turn_busy():
@@ -863,6 +971,11 @@ class Session:
                 # or "yes" was about that task, which is over.
                 if running and too_late(words) and not (self.pending_left or answer_hint(text, self.history)):
                     return
+                if whose == "unsure":
+                    if not running and not self.turn_busy() and not too_late(words):
+                        self.ask_who(text)
+                    return
+                self.drop_who()
                 await self.emit("audio.heard", text=text, close=False)
             if not text:
                 if transcript is None:
@@ -926,6 +1039,9 @@ class Session:
                 f"{type(exc).__name__}: {exc}"[:300],
                 fallback=failure is None,  # only when transcription itself failed
             )
+        finally:
+            if checking and not checking.done():
+                checking.cancel()
 
     def asking_for_click(self):
         """A question is on screen that a spoken yes may not answer."""
@@ -941,6 +1057,10 @@ class Session:
         if heard_speech(pcm, 24000):
             try:
                 verdict = answer_verdict(await self.transcribe(pcm))
+                # A "no" counts from anyone. A "yes" that may be someone
+                # else's leaves the question open for a click.
+                if verdict == "yes" and await self.whose(pcm) != "me":
+                    verdict = "unclear"
             except Exception:
                 pass  # Unavailable local speech leaves the pill clickable.
         if self.can_answer(key):
@@ -1137,6 +1257,8 @@ class Session:
                 self.memory = text.strip()
                 if not self.memory:  # Memory turned off or cleared: forget the earlier tasks too
                     self._history.clear()
+            case "my_voice.set":
+                await self.set_my_voice(d)
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
             case "draw.event":
@@ -2169,6 +2291,7 @@ class Session:
     async def stop(self, notify=True):
         self.pending_left = None
         self.stopping = True
+        self.drop_who()
         try:
             cancelled = []
             tools = []

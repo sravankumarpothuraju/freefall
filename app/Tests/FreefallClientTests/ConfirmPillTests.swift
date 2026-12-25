@@ -40,6 +40,35 @@ import FreefallCore
         #expect(m.confirm == nil && b.answers.count == 1 && b.answers[0] == ("c1", true))
     }
 
+    /// "Was that you?": only a click says yes; the brain can take it back.
+    @Test func whoPillTakesAClickAndCanBeWithdrawn() throws {
+        func ask() -> (BuddyModel, Box) {
+            let (m, b) = model()
+            b.answers = []
+            m.requestConfirm(id: "w", summary: "save", countdown: 15, who: true)
+            b.answers = []
+            b.t += 1
+            return (m, b)
+        }
+        func heard(_ id: String, _ verdict: String) throws -> ConfirmHeard {
+            try JSONDecoder().decode(ConfirmHeard.self, from: JSONEncoder().encode(["confirm_id": id, "verdict": verdict]))
+        }
+        let (m, b) = ask()
+        #expect(m.confirm?.who == true && m.confirm?.voice == false)
+        m.heard(try heard("w", "yes"))
+        m.heard(try heard("other", "no"))
+        #expect(m.confirm != nil && b.answers.isEmpty)
+        m.answerConfirm(true, source: .click)
+        #expect(b.answers.count == 1 && b.answers[0] == ("w", true))
+        let (n, c) = ask()
+        n.heard(try heard("w", "no"))
+        #expect(n.confirm == nil && c.answers.count == 1 && c.answers[0] == ("w", false))
+        // An approval is never withdrawn that way.
+        let (a, d) = model()
+        a.heard(try heard("c1", "no"))
+        #expect(a.confirm != nil && d.answers.isEmpty)
+    }
+
     @Test func inputFreefallPostedNeverApproves() {
         for reason in ["the event was posted by Freefall", "Freefall was posting input"] {
             let (m, b) = model()

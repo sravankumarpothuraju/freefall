@@ -20,6 +20,8 @@ public enum EventType {
     public static let axElements = "ax.elements"
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
+    /// Only my voice: turn the check on or off, make or delete the voice profile.
+    public static let myVoiceSet = "my_voice.set"
     public static let routinesSet = "routines.set"
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
@@ -28,6 +30,7 @@ public enum EventType {
     // brain -> client
     public static let confirmHeard = "confirm.heard"
     public static let audioWake = "audio.wake"
+    public static let myVoiceState = "my_voice.state"
     public static let audioHeard = "audio.heard"
     public static let shortPause = "audio.short_pause"
     public static let liveState = "live.state"
@@ -173,13 +176,18 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
               note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
     ]
 
+    /// Tells voices apart for "Only my voice". Never offered for speech to text.
+    public static let myVoice = LocalSpeechModel(
+        id: "my-voice", name: "Voice model (WeSpeaker ResNet34)", size: "27 MB",
+        note: "From Hugging Face, by WeSpeaker. Trained on VoxCeleb (CC BY 4.0). Runs on this Mac.")
+
     /// The saved choice, or nil (cloud) when it names no model here.
     public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
 
     /// `speech-model status` lines: "<spec> ready" or "<spec> missing".
     public static func status(line: String) -> (id: String, state: SpeechModelState)? {
         let parts = line.split(separator: " ").map(String.init)
-        guard parts.count == 2, named(parts[0]) != nil, let s = SpeechModelState(line: parts[1]) else { return nil }
+        guard parts.count == 2, named(parts[0]) != nil || parts[0] == myVoice.id, let s = SpeechModelState(line: parts[1]) else { return nil }
         return (parts[0], s)
     }
 }
@@ -504,6 +512,7 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var stt: String? = nil
     public var wake: Bool?
     public var hands_free: Bool?
+    public var my_voice: Bool?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
@@ -623,6 +632,33 @@ public struct AudioWake: Codable, Equatable, Sendable {
     public var request: String?
 }
 
+public struct MyVoiceSet: Codable, Equatable, Sendable {
+    public var on: Bool?
+    /// Base64 24 kHz mono PCM16. The brain keeps numbers made from it, never the recording.
+    public var learn: String?
+    public var forget: Bool?
+    public init(on: Bool? = nil, learn: String? = nil, forget: Bool? = nil) {
+        self.on = on
+        self.learn = learn
+        self.forget = forget
+    }
+}
+
+public struct MyVoiceState: Codable, Equatable, Sendable {
+    public var on: Bool
+    public var model: Bool
+    public var profile: Bool
+    public var problem: String?
+    public var failed: String?
+    public init(on: Bool, model: Bool, profile: Bool, problem: String? = nil, failed: String? = nil) {
+        self.on = on
+        self.model = model
+        self.profile = profile
+        self.problem = problem
+        self.failed = failed
+    }
+}
+
 public struct AudioHeard: Codable, Equatable, Sendable {
     public var text: String
     public var close: Bool
@@ -652,6 +688,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var voice: Bool?
+    /// "Was that you?" about what was heard, not an action.
+    public var who: Bool?
     public var countdown_s: Double
     public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
         self.confirm_id = confirmID

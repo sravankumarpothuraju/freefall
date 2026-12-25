@@ -1,0 +1,291 @@
+"""Only my voice: the profile, the check, and what hands-free does with it.
+The voice model is a fake: no download, microphone or planner."""
+
+import asyncio
+import base64
+import json
+import stat
+from unittest.mock import AsyncMock
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from freefall.audio import local_speech, my_voice  # noqa: E402
+from freefall.config import Config  # noqa: E402
+from freefall.server.session import Session  # noqa: E402
+from test_early_stt import HEADER, quiet, tone, voiced  # noqa: E402
+
+RATE = 24000
+
+
+@pytest.fixture(autouse=True)
+def rig(tmp_path, monkeypatch):
+    """A "voice" is the pitch of a tone: 200 Hz is the user, 1000 Hz is not."""
+    monkeypatch.setenv("FREEFALL_MY_VOICE", str(tmp_path / "my-voice.json"))
+    monkeypatch.setattr(my_voice, "model_problem", lambda: None)
+
+    def fake(wave):
+        power = np.abs(np.fft.rfft(wave[:16000], 16000))
+        me, other = power[150:250].max(), power[950:1050].max()
+        if 0.5 < me / max(other, 1e-9) < 2:
+            return np.array([0.4, 0.0, 0.917], np.float32)  # near both, sure of neither
+        out = np.array([me, other, 0.0], np.float32)
+        return out / np.linalg.norm(out)
+
+    monkeypatch.setattr(my_voice, "_embedder", fake)
+
+
+ME, OTHER = tone(3000, -20), tone(3000, -20, hz=1000)
+BOTH = b"".join(  # as loud as each other
+    ((a := int.from_bytes(ME[i : i + 2], "little", signed=True)) // 2 + int.from_bytes(OTHER[i : i + 2], "little", signed=True) // 2)
+    .to_bytes(2, "little", signed=True) for i in range(0, len(ME), 2)
+)
+
+
+def learned():
+    my_voice.learn(ME * 10, RATE)
+
+
+def test_learn_check_and_forget():
+    with pytest.raises(my_voice.MyVoiceError, match="does not know your voice"):
+        my_voice.check(ME, RATE)
+    learned()
+    assert my_voice.check(ME, RATE) == "me"
+    assert my_voice.check(OTHER, RATE) == "other"
+    assert my_voice.check(ME[: RATE // 2], RATE) == "unsure"  # a quarter second says nothing
+    assert my_voice.check(quiet(1000), RATE) == "unsure"
+    my_voice.forget()
+    my_voice.forget()
+    assert not my_voice.path().exists()
+
+
+def test_the_file_is_private_and_holds_no_recording():
+    learned()
+    assert stat.S_IMODE(my_voice.path().stat().st_mode) == 0o600
+    saved = json.loads(my_voice.path().read_text())
+    assert set(saved) == {"version", "model", "size", "voice"} and len(saved["voice"]) < 1000
+    assert [p.name for p in my_voice.path().parent.iterdir()] == ["my-voice.json"]
+
+
+def test_a_bad_recording_keeps_the_old_profile():
+    learned()
+    before = my_voice.path().read_bytes()
+    with pytest.raises(my_voice.MyVoiceError, match="Only 3 s"):
+        my_voice.learn(ME + quiet(30000), RATE)
+    with pytest.raises(my_voice.MyVoiceError, match="more than one voice"):
+        my_voice.learn((ME * 5 + OTHER * 5), RATE)
+    assert my_voice.path().read_bytes() == before
+
+
+@pytest.mark.parametrize("damage", ["{", "[]", '{"version": 1}', "old model"])
+def test_a_damaged_or_old_profile_says_so(damage):
+    learned()
+    if damage == "old model":
+        damage = json.dumps(json.loads(my_voice.path().read_text()) | {"model": "x"})
+    my_voice.path().write_text(damage)
+    with pytest.raises(my_voice.MyVoiceError, match="Record it again"):
+        my_voice.check(ME, RATE)
+    assert "Record it again" in my_voice.state()["problem"]
+
+
+def test_state_and_missing_model(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_speech, "installed", lambda spec: True)
+    assert my_voice.state() == {"model": True, "profile": False, "problem": my_voice.NO_PROFILE}
+    learned()
+    assert my_voice.state() == {"model": True, "profile": True}
+    monkeypatch.undo()
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    assert my_voice.model_problem() == my_voice.NO_MODEL
+
+
+def test_the_voice_model_is_never_used_for_speech():
+    assert my_voice.MODEL not in local_speech.MODELS and not local_speech.is_local(my_voice.MODEL)
+    assert local_speech.model_dir(my_voice.MODEL).name == "wespeaker-voxceleb-resnet34"
+
+
+# ------------------------------------------------------------------ in a session
+def session(text, on=True):
+    s = Session(Config(stt="whisper-local", stt_early="off"))
+    s.capabilities = {"confirm.voice", "audio.session", "audio.wake"}
+    s.sent = []
+
+    async def emit(kind, **data):
+        s.sent.append((kind, data))
+
+    s.emit = emit
+    s.start = AsyncMock()
+    s.stop = AsyncMock()
+    s.transcribe = AsyncMock(return_value=text)
+    s.only_my_voice = on
+    return s
+
+
+async def say(s, pcm, **end):
+    await s.receive(HEADER.pack(2, 0, 1) + pcm)
+    await s.receive(json.dumps({"type": "input.audio.end", "data": {"hands_free": True, **end}}))
+    await s.transcription
+
+
+def kinds(s):
+    return [k for k, _ in s.sent]
+
+
+@pytest.mark.parametrize("pcm,on,starts", [(ME, True, True), (OTHER, True, False), (OTHER, False, True)])
+def test_only_my_voice_starts_something(pcm, on, starts):
+    learned()
+
+    async def run():
+        s = session("open Notes", on)
+        await say(s, pcm)
+        assert s.start.await_count == starts
+        assert ("audio.heard" in kinds(s)) is starts
+        assert starts or not s.sent  # another voice changes nothing on screen
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["stop", "cancel", "mic off"])
+def test_stop_works_from_any_voice_and_without_a_profile(text):
+    async def run():
+        for ready in (False, True):
+            if ready:
+                learned()
+            s = session(text)
+            await say(s, OTHER)
+            assert s.stop.await_count == (text != "mic off")
+            assert text != "mic off" or s.sent == [("audio.heard", {"text": "mic off", "close": True})]
+            s.start.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_held_talk_keys_are_not_checked():
+    async def run():
+        s = session("open Notes")
+        await say(s, OTHER, hands_free=False)
+        s.start.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_no_profile_is_said_once_and_starts_nothing():
+    async def run():
+        s = session("open Notes")
+        await say(s, ME)
+        await say(s, ME)
+        s.start.assert_not_awaited()
+        assert kinds(s) == ["say"] and "Record it in Settings" in s.sent[0][1]["text"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer", ["click", "cancel", "my yes", "another yes", "any no", "newer"])
+def test_unsure_asks_and_waits(answer):
+    learned()
+
+    async def run():
+        s = session("save")
+        await say(s, BOTH)
+        await asyncio.sleep(0)
+        s.start.assert_not_awaited()
+        kind, asked = s.sent[-1]
+        assert kind == "confirm.request" and asked["who"] is True and asked["summary"] == "save"
+        assert "voice" not in asked
+        key = asked["confirm_id"]
+        if answer in ("click", "cancel"):
+            await s.receive(json.dumps({"type": "confirm.reply", "data": {"confirm_id": key, "approved": answer == "click"}}))
+        else:
+            s.transcribe.return_value = {"any no": "no", "newer": "open Notes"}.get(answer, "yes")
+            await say(s, OTHER if answer in ("another yes", "any no") else ME)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await s.transcription
+        started = [c.args[0] for c in s.start.await_args_list]
+        assert started == {"click": ["save"], "my yes": ["save"], "newer": ["open Notes"]}.get(answer, [])
+        assert (s.who is None) is (answer != "another yes")
+        s.drop_who()
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("said,pcm,verdict", [
+    ("yes", ME, "yes"), ("yes", OTHER, "unclear"), ("yes", BOTH, "unclear"), ("no", OTHER, "no"),
+])
+def test_only_my_yes_approves(said, pcm, verdict):
+    learned()
+
+    async def run():
+        s = session(said)
+        s.pending["pill"] = asyncio.get_running_loop().create_future()
+        s.voice_confirm = "pill"
+        await s.answer_audio("pill", "r", pcm)
+        assert s.sent == [("confirm.heard", {"confirm_id": "pill", "verdict": verdict, "recording": "r"})]
+
+    asyncio.run(run())
+
+
+def test_unsure_yes_goes_through_the_same_start():
+    """"Was that you?" only says who spoke: start() still asks its own questions."""
+    learned()
+
+    async def run():
+        s = session("quit Notes")
+        s.ask_who("quit Notes")
+        await asyncio.sleep(0)
+        s.resolve(s.who[0], True)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await s.transcription
+        s.start.assert_awaited_once_with("quit Notes", user=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("pcm,said,request_", [
+    (ME, "Hey Freefall, open Notes", "open Notes"), (OTHER, "Hey Freefall, open Notes", None),
+    (BOTH, "Hey Freefall, open Notes", ""), (BOTH, "Hey Freefall", ""),
+])
+def test_wake_phrase(pcm, said, request_):
+    learned()
+
+    async def run():
+        s = session("")
+        s.listener = lambda *a, **k: type("STT", (), {"transcribe": AsyncMock(return_value=said)})()
+        await s.check_wake("r", pcm)
+        await asyncio.sleep(0)
+        assert s.sent[0] == ("audio.wake", {"recording": "r", **({} if request_ is None else {"request": request_})})
+        assert ("confirm.request" in kinds(s)) is (pcm is BOTH and "open" in said)
+        s.drop_who()
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+
+
+def test_settings_events():
+    async def run():
+        s = session("", on=False)
+        sample = base64.b64encode(ME * 10).decode()
+
+        async def send(**data):
+            await s.receive(json.dumps({"type": "my_voice.set", "data": data}))
+            await s.voice_setup
+            return s.sent[-1][1]
+
+        with pytest.raises(ValueError, match="only the app"):
+            await send(learn=sample)
+        for bad in ({"on": 1}, {"learn": 3}, {"learn": "A" * 6_000_001}):
+            with pytest.raises(ValueError):
+                await send(**bad)
+        s.owner = True
+        assert (await send(learn=base64.b64encode(ME).decode()))["failed"].startswith("Only 3 s")
+        got = await send(learn=sample)
+        assert got["profile"] and "failed" not in got and got["on"] is False
+        assert (await send(on=True))["on"] and s.only_my_voice
+        assert not (await send(forget=True))["profile"]
+        assert sample[:200] not in json.dumps(s.sent)
+
+    asyncio.run(run())
