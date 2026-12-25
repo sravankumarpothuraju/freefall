@@ -379,6 +379,7 @@ public final class Executor {
                     }
                     usleep(10_000)
                 }
+                if !f.readable, f.node != nil, AXNode.application(pid: f.pid).focused != nil { field?.readable = true }
                 // Suggestions and editors shift focus while text goes in: half
                 // a word is worse, so only the app is checked between letters.
                 if case .type = cmd { fieldGuard = inApp } else { fieldGuard = still }
@@ -1346,7 +1347,7 @@ public final class Executor {
             }
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly, confirmed: confirmed,
                                       axInsert: { self.axType(text, app: app, planned: [], confirmed: confirmed, into: node) },
-                                      clickCenter: clickIntoField)
+                                      clickCenter: clickIntoField, stillThere: { self.fieldHasFocus(Field(pid: pid, node: node)) })
             if out.ok { out.cursor = center }
             return out
         default:
@@ -1453,7 +1454,8 @@ public final class Executor {
                                            observed: ["detail": "the field refused AX focus; nothing was clicked or typed"])
 
     func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false, confirmed: Bool = false,
-                         axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
+                         axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome,
+                         stillThere: () -> Bool = { true }) -> ExecOutcome {
         var clicked = false
         if !focus() {
             if axOnly { return Self.axFocusFailed }
@@ -1473,10 +1475,21 @@ public final class Executor {
                                    observed: ["detail": "target app is not frontmost; keys would reach another app"])
             }
         }
+        // The app may have taken the focus request and kept focus on a button.
+        guard mode != .drive || settles(stillThere) else { return Self.axFocusFailed }
         let prevPreferAX = preferAX
         preferAX = false
         defer { preferAX = prevPreferAX }
         return execute(.type(text: text), mapping: mapping, confirmed: confirmed)  // keys to the focused field
+    }
+
+    private func settles(_ check: () -> Bool) -> Bool {
+        let until = Date().addingTimeInterval(0.3)
+        while !check() {
+            guard Date() < until else { return false }
+            usleep(10_000)
+        }
+        return true
     }
 
     func waitFrontmost(_ pid: pid_t, atLeast: Double = 0) -> Bool {

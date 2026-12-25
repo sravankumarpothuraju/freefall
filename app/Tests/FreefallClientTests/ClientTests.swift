@@ -391,6 +391,15 @@ import Testing
         #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
     }
 
+    @Test func nothingIsTypedWhenFocusStayedOnAButton() {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, targetApp: nil, poster: poster)
+        e.frontmostPID = { 42 }
+        let out = e.typeIntoElement(" ", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+                                    clickCenter: { ExecOutcome(ok: true, via: "x") }, stillThere: { false })
+        #expect(!out.ok && poster.log.isEmpty)
+    }
+
     @Test func anotherFieldOrButtonTakesTheKeysASuggestionListDoesNot() {
         #expect(Executor.focusLeft(to: "AXTextArea", related: false) && Executor.focusLeft(to: "AXButton", related: false))
         #expect(!Executor.focusLeft(to: "AXTextArea", related: true) && !Executor.focusLeft(to: "AXStaticText", related: false))
