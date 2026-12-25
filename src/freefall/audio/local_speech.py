@@ -425,6 +425,8 @@ class Hints:
     # and whether it may be taken on its sound alone.
     near: Callable[[str], list[tuple[str, object, bool]]] | None = None
     request: Callable[[str], str | None] = clean_transcript  # without a wake phrase
+    # Ways to write the wake phrase, when `request` needs one: see wake_by_sound.
+    wake: tuple[str, ...] = ()
 
 
 HINT_WORDS = 8  # longer than this is a sentence, not a misheard command
@@ -462,6 +464,36 @@ def _likelihood(np, inner, features, start, written) -> float:
 # Text Whisper was sure of (a high score of its own) needs a closer match:
 # "New chat." is not "New tab."
 SOUND_GAP, SOUND_GAP_SURE, SOUND_SURE, SOUND_LEAD = 8.0, 5.0, -3.0, 3.0
+
+
+# How much less likely (log) the wake phrase may sound than what Whisper wrote.
+# Measured on Indian English, Telugu and Hindi voices, clean and in noise: the
+# phrase itself stays within 6, other talk ("Every fall is dangerous.") starts at 10.
+WAKE_GAP = 7.0
+
+
+def wake_by_sound(np, inner, last, text: str, hints: Hints, limit: int) -> str:
+    """`text`, or the same sound written with the wake phrase in front.
+    Whisper does not know the name and writes "Here if we fall" or "If we
+    call" for it, a new way for each voice. So the sound is weighed, not the
+    spelling. Leaves `last` as if Whisper had written the answer itself."""
+    if not text or not last or not hints.wake or hints.request(text) is not None:
+        return text
+    decode, features, tokens, out = last
+    start = [int(t) for t in tokens[0]]
+    fits = lambda ids: _likelihood(np, inner, features, start, ids)
+    first = fits(out[0][len(start) :])
+    fit, ids = max((fits(ids), ids) for ids in (_whisper_ids(inner, " " + w) for w in hints.wake))
+    if first - fit > 2 * WAKE_GAP:  # far off: most talk ends here, before the slow part
+        return text
+    again = decode(features, np.array([[*start, *ids]], dtype=np.int64), min(448, len(start) + limit))
+    if first - fits(again[0][len(start) :]) > WAKE_GAP:
+        return text
+    found = clean_transcript(inner._decode_tokens(again[0][len(start) :]).text)
+    if looped(found) or hints.request(found) is None:
+        return text
+    last[3] = again
+    return found
 
 
 def drops(hints: Hints, text: str, found: str) -> bool:
@@ -572,6 +604,7 @@ class Model:
                 return text
             try:
                 inner = getattr(self.asr, "asr", self.asr)
+                text = wake_by_sound(self.np, inner, self.last, text, hints, token_limit(self.seconds))
                 return second_look(self.np, inner, self.last, text, hints, token_limit(self.seconds))
             except Exception:  # the first text is still good
                 return text
