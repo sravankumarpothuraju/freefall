@@ -73,10 +73,10 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "my_voice.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "audio.short_pause", "audio.heard", "audio.wake", "confirm.heard"
+          "live.state", "live.transcript", "live.activity", "ax.query", "audio.short_pause", "audio.heard", "audio.wake", "confirm.heard", "my_voice.state"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -98,6 +98,7 @@
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
+        {"if": {"properties": {"type": {"const": "my_voice.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MyVoiceSet"}}}},
         {"if": {"properties": {"type": {"const": "routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutinesSet"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
         {"if": {"properties": {"type": {"const": "draw.event"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DrawEvent"}}}},
@@ -106,6 +107,7 @@
         {"if": {"properties": {"type": {"const": "audio.short_pause"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ShortPause"}}}},
         {"if": {"properties": {"type": {"const": "confirm.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmHeard"}}}},
         {"if": {"properties": {"type": {"const": "audio.wake"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioWake"}}}},
+        {"if": {"properties": {"type": {"const": "my_voice.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MyVoiceState"}}}},
         {"if": {"properties": {"type": {"const": "audio.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioHeard"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
         {"if": {"properties": {"type": {"enum": ["computer.safety.started", "computer.safety.finished"]}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SafetyEvent"}}}},
@@ -228,6 +230,33 @@
         }}
       },
       "examples": [{"routines": []}, {"routines": [{"name": "weekly report", "plan": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "AXButton", "label": "Export"}]}}]}]
+    },
+    "MyVoiceSet": {
+      "x-events": ["my_voice.set"], "x-direction": "client-to-brain", "x-swift": "MyVoiceSet",
+      "description": "Only my voice: hands-free acts only on the user's own voice. `on` counts for this session. `learn` is base64 24 kHz mono PCM16 (about a minute of the user's speech): the brain keeps numbers made from it in one local file, never the recording. `forget` deletes that file. An empty event asks for the state. Only the app that started the brain may learn or forget.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {"type": "boolean"},
+        "learn": {"type": "string", "maxLength": 6000000},
+        "forget": {"type": "boolean"}
+      },
+      "examples": [{}, {"on": true}, {"learn": "AAAA"}, {"forget": true}]
+    },
+    "MyVoiceState": {
+      "x-events": ["my_voice.state"], "x-direction": "brain-to-client", "x-swift": "MyVoiceState",
+      "description": "Answers my_voice.set. `problem`: why a voice cannot be checked now. `failed`: why the change just asked for did not work.",
+      "type": "object",
+      "required": ["on", "model", "profile"],
+      "additionalProperties": false,
+      "properties": {
+        "on": {"type": "boolean"},
+        "model": {"type": "boolean"},
+        "profile": {"type": "boolean"},
+        "problem": {"type": "string"},
+        "failed": {"type": "string"}
+      },
+      "examples": [{"on": false, "model": true, "profile": false, "problem": "Freefall does not know your voice yet."}]
     },
     "MemorySet": {
       "x-events": ["memory.set"], "x-direction": "client-to-brain",
@@ -400,6 +429,7 @@
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "wake": {"type": "boolean", "description": "Accepts audio.wake bursts for local speech."},
         "hands_free": {"type": "boolean", "description": "Accepts local hands-free recordings for audio.session clients."},
+        "my_voice": {"type": "boolean", "description": "Accepts my_voice.set for hands-free recordings."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
@@ -506,6 +536,7 @@
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
         "voice": {"type": "boolean", "default": false},
+        "who": {"type": "boolean", "description": "Not an action: asks whether the user said `summary` (Only my voice was unsure). A yes starts it as a new request, with its own questions."},
         "countdown_s": {"type": "number"}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]

@@ -35,7 +35,7 @@ public struct SpeechInstall: Equatable, Sendable {
     /// downloading, for an unknown model, or for one already here.
     @discardableResult
     public mutating func begin(_ id: String) -> Bool {
-        guard working == nil, LocalSpeechModel.named(id) != nil, states[id] != .ready else { return false }
+        guard working == nil, LocalSpeechModel.named(id) != nil || id == LocalSpeechModel.myVoice.id, states[id] != .ready else { return false }
         working = id
         states[id] = .downloading(0)
         return true

@@ -107,6 +107,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var myVoice: (MyVoiceState) -> Void = { _ in }
     public var audioWake: (AudioWake) -> Void = { _ in }
     public var audioHeard: (AudioHeard) -> Void = { _ in }
     public var escape: () -> Void = {}
@@ -626,6 +627,11 @@ public final class ClientSession {
         send(EventType.memorySet, ["text": text.prefixScalars(WireLimits.memoryChars)])  // the brain refuses longer
     }
 
+    /// Only my voice: the switch, a recording to learn from, or delete.
+    public func setMyVoice(_ change: MyVoiceSet) {
+        send(EventType.myVoiceSet, change)
+    }
+
     /// Ask the brain to type `text` into the focused field. It runs as a
     /// `type` command through the safety gate in the session's mode, and
     /// comes back down as a normal command. False when there is nothing to type.
@@ -939,6 +945,8 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        case EventType.myVoiceState:
+            if let state = try? env.payload(MyVoiceState.self) { events.myVoice(state) }
         case EventType.audioWake:
             if let wake = try? env.payload(AudioWake.self) { events.audioWake(wake) }
         case EventType.audioHeard:
@@ -1087,7 +1095,8 @@ public final class ClientSession {
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
-                                   voice: r.voice == true && voiceRequest && live == nil && !stopped)
+                                   voice: r.voice == true && voiceRequest && live == nil && !stopped,
+                                   who: r.who == true)
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")

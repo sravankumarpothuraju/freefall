@@ -379,6 +379,17 @@ final class AppState: ObservableObject {
             else { stopWaiting() }
         }
     }
+    /// Hands-free acts only on the user's own voice (MyVoice.swift).
+    @Published var onlyMyVoice = false {
+        didSet {
+            defaults.set(onlyMyVoice, forKey: "onlyMyVoice")
+            session?.setMyVoice(MyVoiceSet(on: onlyMyVoice))
+        }
+    }
+    @Published var myVoice: MyVoiceState?  // nil until the brain answers, or it cannot check voices
+    @Published var voiceSample: Double?  // seconds recorded so far, while the user reads aloud
+    @Published var learningVoice = false
+    var samplePCM = Data()
     @Published var waitingForWake = false
     @Published var supportsWake = false
     var wakePaused = false
@@ -488,6 +499,8 @@ final class AppState: ObservableObject {
                 endVoiceCapture()
                 supportsHandsFree = false
                 supportsWake = false
+                myVoice = nil
+                learningVoice = false
             }
         }
     }
@@ -522,6 +535,7 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         wakeEnabled = store.bool(forKey: "wakeEnabled")
+        onlyMyVoice = store.bool(forKey: "onlyMyVoice")
         keepListening = store.object(forKey: "keepListening") as? Bool ?? true
         sayYes = store.object(forKey: "sayYes") as? Bool ?? true
         let d = store
@@ -1031,6 +1045,8 @@ final class AppState: ObservableObject {
             self.supportsHandsFree = created.hands_free == true && created.voice_local == true
                 && Disclosure.isLoopback(host: s.config.brainURL.host ?? "")
             self.supportsWake = created.wake == true && self.supportsHandsFree
+            // Before the microphone can open, so nothing is heard unchecked.
+            if created.my_voice == true && self.supportsHandsFree { s.setMyVoice(MyVoiceSet(on: self.onlyMyVoice)) }
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
@@ -1460,6 +1476,7 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
+        stopVoiceSample(keep: false)
         stopWaiting()
         if listening { stopListening(resumeWake: false) }
         mic.deviceID = chosenMicrophone
@@ -1494,7 +1511,7 @@ final class AppState: ObservableObject {
         if overlay.model.confirm?.voice == true { return }
         if session?.speaker?.isSpeaking == true { lastPlayback = audioClock() }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !listening, !live, voiceSample == nil else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
         if let problem = checkReadiness(for: .spoken) {

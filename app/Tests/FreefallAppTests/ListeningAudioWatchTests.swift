@@ -809,3 +809,72 @@ private func talk(_ seconds: TimeInterval, loud: Double, room: Double) -> [(Doub
     #expect(client.connection.sentFrames > 0 && client.connection.sentEvents == sent + 1)
     s.wakeEnabled = false
 }
+
+// MARK: - Only my voice
+
+private func chunks(_ s: AppState, _ seconds: Double) {
+    for _ in 0..<Int(seconds) { s.addVoiceSample(Data(count: 48000)) }
+}
+
+@MainActor @Test func voiceSampleIsSentOnceThenDropped() {
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    let client = s.session!
+    #expect(!s.onlyMyVoice)  // off until the user turns it on
+    s.startVoiceSample()
+    #expect(s.voiceSample == nil && mic.starts == 0)  // the brain has not said it can
+    client.events.myVoice(MyVoiceState(on: false, model: false, profile: false))
+    #expect(s.canRecordVoice == "Download the voice model first.")
+    client.events.myVoice(MyVoiceState(on: false, model: true, profile: false))
+    s.wakeEnabled = true
+    s.startVoiceSample()
+    #expect(s.voiceSample == 0 && !s.waitingForWake && mic.starts == 2)
+    s.startListening()  // the talk keys wait
+    s.startWaiting()
+    #expect(!s.listening && !s.waitingForWake)
+    let before = client.connection.sentEvents
+    chunks(s, 59)
+    #expect(s.voiceSample == 59 && client.connection.sentEvents == before)
+    chunks(s, 3)
+    #expect(s.voiceSample == nil && s.samplePCM.isEmpty && s.learningVoice && mic.onChunk == nil)
+    #expect(client.connection.sentEvents == before + 1 && client.connection.sentFrames == 0)
+    client.events.myVoice(MyVoiceState(on: false, model: true, profile: true))
+    #expect(!s.learningVoice && s.myVoice?.profile == true)
+    s.wakeEnabled = false
+}
+
+@MainActor @Test func cancelledVoiceSampleIsNeverSent() {
+    for reason in ["cancel", "escape", "locked", "session"] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        let client = s.session!
+        client.events.myVoice(MyVoiceState(on: false, model: true, profile: false))
+        s.startVoiceSample()
+        chunks(s, 30)
+        let before = client.connection.sentEvents
+        switch reason {
+        case "cancel": s.stopVoiceSample(keep: false)
+        case "session": s.session = nil
+        case "escape": s.session?.events.escape()
+        default: s.endVoiceCapture()  // what sleep, lock and an unplugged mic call
+        }
+        #expect(s.voiceSample == nil && s.samplePCM.isEmpty && !s.learningVoice && mic.stops == 1)
+        #expect(client.connection.sentEvents == before)
+    }
+}
+
+@MainActor @Test func theVoiceCheckIsSetBeforeTheMicrophoneOpens() throws {
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    s.onlyMyVoice = true
+    s.wakeEnabled = true
+    s.stopWaiting()
+    let client = s.session!, before = client.connection.sentEvents
+    let json = #"{"session":"s","hands_free":true,"voice_local":true,"wake":true,"my_voice":true}"#
+    let starts = mic.starts
+    client.events.connected(try JSONDecoder().decode(SessionCreated.self, from: Data(json.utf8)))
+    #expect(s.waitingForWake && mic.starts == starts + 1 && client.connection.sentEvents > before)
+    s.forgetVoice()
+    #expect(!s.onlyMyVoice)
+    s.wakeEnabled = false
+}

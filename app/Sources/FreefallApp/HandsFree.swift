@@ -72,9 +72,14 @@ extension AppState {
                 self.stopListening()
             } else { self.overlay.model.transcript(heard.text) }
         }
+        client.events.myVoice = { [weak self, weak client] state in
+            guard let self, self.session === client else { return }
+            self.myVoice = state
+            self.learningVoice = false
+        }
         overlay.model.canHearAnswer = { [weak self] in
             guard let self else { return false }
-            return self.sayYes && self.supportsHandsFree && !self.live && self.micAllowed()
+            return self.sayYes && self.supportsHandsFree && !self.live && self.voiceSample == nil && self.micAllowed()
                 && (!self.listening || self.handsFree)
         }
         overlay.model.replyMuted = { [weak self] in
@@ -102,7 +107,7 @@ extension AppState {
     }
 
     func startWaiting() {
-        guard wakeEnabled, !wakePaused, wakeBlocks.isEmpty, !waitingForWake, !listening,
+        guard wakeEnabled, !wakePaused, wakeBlocks.isEmpty, !waitingForWake, !listening, voiceSample == nil,
               answerID == nil, !quietSessions, !firstLook, status == .connected, session != nil,
               wakeUnavailable == nil, disclosureAccepted else { return }
         waitingForWake = true
@@ -153,6 +158,7 @@ extension AppState {
     }
 
     func endVoiceCapture() {
+        stopVoiceSample(keep: false)
         stopWaiting()
         overlay.model.answerConfirm(false)
         guard handsFree else { return }
@@ -165,7 +171,7 @@ extension AppState {
         micSound(false)
     }
 
-    private func releaseMic() {
+    func releaseMic() {
         if !wakeEnabled {
             observers.removeAll()
             wakeBlocks.removeAll()
