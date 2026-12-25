@@ -672,14 +672,29 @@ def _other_words(request, names, app, clause):
     return None
 
 
+# Said around a command without changing it: "let me rename this", "run it once".
+_AROUND = re.compile(r"^(?:(?:just|let me|let us|let['’]?s|now|quickly|i want to|i need to) )+|(?: (?:once|for(?: now)?|for a moment|quickly|for me|right now))+(?=[ .!]*$)", re.I)
+
+
 def _spoken_match(request, names, app, clause):
+    if item := _said_match(request, names, app, clause):
+        return item
+    bare = _AROUND.sub("", request).strip()
+    if bare == request or len(bare.split()) < 2 or other_words.states(request) or _LITERAL.match(request) or _LITERAL.match(bare):
+        return None  # typed words stay as said, and "I need to type ..." is not an order
+    item = _said_match(bare, names, app, clause)
+    return None if item and any(i.kind == "type" for i in (item, *item.parts)) else item
+
+
+def _said_match(request, names, app, clause):
     request = re.sub(r"^type, ", "type ", request, flags=re.I)
+    request = re.sub(r"^((?:just )?type )in[- ]valid\b", r"\1invalid", request, flags=re.I)
     terminal = shortcuts.is_terminal(app)
     if terminal or shortcuts.is_ide(app):
         request = _MAVEN.sub(r"\1mvn \2", request)
         # "Type get status" in code can be a name; with Enter it is a command.
         if terminal or _TYPE_ENTER.fullmatch(request):
-            request = _GIT.sub(r"\1git \2", request)
+            request = _GIT.sub(lambda m: f"{m[1]}git {'pull' if m[2].lower() == 'pool' else m[2]}", request)
     if (m := _TYPE_ENTER.fullmatch(request)) and not re.search(r'"[^"]*"[^"]*"[^"]*"', request):
         # An app named anywhere after "in" is somewhere else to type.
         if any(apps.resolve(name, names, spelling=False) for name in re.findall(r"\b(?:in|on|to|into) (?:the )?(\w+)", m[1], re.I)):
@@ -690,7 +705,8 @@ def _spoken_match(request, names, app, clause):
         # Both steps are for the app the user was in; the session looks again before each.
         return Intent("sequence", parts=(replace(typed, app=app or ""), Intent("press", keys=("return",), app=app or "")))
     if (m := _WRITE.fullmatch(request)) and (m["plain"] or not _WRITTEN.search(m["text"])):
-        typed = clause("type " + m["text"], app=app)
+        literal = re.search(r" the (?:text|words?)[,:]? ", request[:m.start("text")], re.I) and '"' not in m["text"]
+        typed = clause(f'type "{m["text"].rstrip(".")}"' if literal else "type " + m["text"], app=app)
         return typed if typed and typed.kind == "type" else None
     request = _misheard(sounds.joined(request), names, app)
     if item := _other_words(request, names, app, clause):
@@ -823,16 +839,16 @@ _WRITE = re.compile(
     r"(?:(?P<plain>(?:type|write|enter|insert|dictate)(?: in)? the (?:text|words?)|type out|type in)|(?:put in|write out)(?= \w+ \w))[,:]? (?P<text>.+)", re.I
 )
 _WRITTEN = re.compile(
-    r"^(?:an?|the|my|me|some|this|that|it|down|up|back|new|another|more|unit|down)\b|\b(?:tests?|method|class|function|code|"
+    r"^(?:what|how|why|an?|the|my|me|some|this|that|it|down|up|back|new|another|more|unit|down)\b|\b(?:tests?|method|class|function|code|"
     r"program|query|comments?|emails?|message|letter|reply|note|script|getters?|setters?|constructor|documentation|docs?|"
-    r"summary|report|essay|story|poem|loop|interface|readme|to|for|about)\b", re.I
+    r"summary|report|essay|story|poem|loop|interface|readme|notes|to|for|about)\b", re.I
 )
 # Dictated commands that speech-to-text writes as other words.
 _GIT = re.compile(
-    r"^((?:type|write),? )(?:get|grid|geat|kit|gate|git) (status|pull|push|commit|add|log|diff|stash|checkout|branch|merge|fetch|rebase|clone)\b", re.I
+    r"^((?:type|write),? )(?:get|grid|geat|geet|kit|gate|git) ?(status|pull|pool|push|commit|add|log|diff|stash|checkout|branch|merge|fetch|rebase|clone)\b", re.I
 )
 _MAVEN = re.compile(r"^((?:type|write),? )(?:m\.?v\.?n\.?|m ?v and|mv ?en|maven) ?(test|clean|install|package|verify|compile|spring)\b", re.I)
-_TYPE_ENTER = re.compile(r"(type .+?)(?P<sep>[,.] (?:and )?(?:then )?| and (?:then )?| then | )(?:press|hit) (?:the )?(?:enter|return|center)(?: key)?[ .!]*", re.I)
+_TYPE_ENTER = re.compile(r"(type .+?)(?P<sep>[,.] (?:and )?(?:then )?| and (?:then )?| then | )(?:press|hit|give) (?:the |an? )?(?:enter|return|center)(?: key)?[ .!]*", re.I)
 
 
 def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, browser, failed,

@@ -187,7 +187,7 @@ _ROWS = {(where, phrase): tuple(keys.split("+")) for where, keys, said in _TABLE
 _NOT_FIREFOX = {p: tuple(k.split("+")) for k, said in _NOT_FIREFOX.items() for p in said.split("|")}
 _CHROMIUM = {p: tuple(k.split("+")) for k, said in _CHROMIUM.items() for p in said.split("|")}
 
-_SMALL = frozenset("the a an this that it my current".split())
+_SMALL = frozenset("the a an this that these it my current".split())
 _NUMBER = {w: str(n) for n, w in enumerate("one two three four five six seven eight".split(), 1)}
 _IDES = re.compile(
     r"^(?:intellij|pycharm|webstorm|goland|clion|rider|rubymine|phpstorm|datagrip|rustrover|android studio"
@@ -309,7 +309,7 @@ _LEAD = re.compile(
 _FILLER = re.compile(
     r"\b(?:for me|of here|from here|in here|out here|right here|over here|one more time|once more|by name|a little|a bit|"
     r"for class|for method|for file|for project|in file|in class|in editor|in intellij|of code|"
-    r"here|again|now|just|one|please|quickly|local|separate|built in|builtin|entire|whole|quick|code|menu|popup|pop up|dialog|execution|there|all)\b"
+    r"(?<=up )one|(?<=down )one|here|again|now|just|please|quickly|local|separate|built in|builtin|entire|whole|quick|code|menu|popup|pop up|dialog|execution|there|all)\b"
 )
 _KEEP_ALL = re.compile(r"\b(?:collapse|expand|fold|unfold|hide|save|stop|close|replace)\b")
 _SAME = (
@@ -377,7 +377,14 @@ _TENS = {w: 10 * n for n, w in enumerate("twenty thirty forty fifty sixty sevent
 
 def _digits(said: str) -> str:
     """"line one hundred and five" -> "line 105"."""
+    ones, teens = "one|two|three|four|five|six|seven|eight|nine", "|".join([*_ONES][10:])
+    small = rf"(?:(?:{'|'.join(_TENS)})(?: (?:{ones}))?|{teens}|{ones})"
+    hundreds = rf"(?:(?:{ones}) hundred(?: (?:and )?{small})?|{small})"
+    grammar = re.compile(rf"{small}|{hundreds}|(?:{hundreds}) thousand(?: (?:and )?{hundreds})?|hundred|thousand")
+
     def number(m):
+        if not grammar.fullmatch(m[0]):
+            return m[0]  # "one twenty three": which line is unclear
         total = part = 0
         for w in m[0].split():
             if w == "hundred":

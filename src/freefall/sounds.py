@@ -106,6 +106,8 @@ def command(request: str, app: str | None, browser: bool) -> str | None:
     if not found or not found[2] or found[1] < RUN or _EXACT.search(found[0]) or len(found[0].split()) < 2:
         return None
     said, want = shortcuts.words(request).split(), found[0].split()
+    if re.search(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b", " ".join(set(said) - set(want))):
+        return None  # "comment out line one" is not "comment out line"
     if len(said) < len(want) and set(said) < set(want):
         return None  # "move the line" does not say which way
     if len(said) == len(want):

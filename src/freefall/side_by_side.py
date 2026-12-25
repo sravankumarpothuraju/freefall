@@ -116,18 +116,22 @@ def _said(request):
     """Other ways to say the same placement, in the words the rules below use."""
     s = " ".join(request.lower().split()).rstrip(" .!")
     s = re.sub(r"\b(?:the )?(?:current|active|front) window\b|\bthis app\b", "this window", s)
+    s = re.sub(r"(?<=^make this )(?:a )?(?:little|bit|little bit|slightly) (?=bigger|smaller|wider|narrower)", "", s)
     s = re.sub(r"(?: a (?:little|bit|little bit)| slightly| some more| more)$", "", s)
-    if m := re.fullmatch(r"(?:shrink|reduce|narrow) (this|it|this window|the window)", s):
+    if m := re.fullmatch(r"(?:shrink|reduce|narrow|decrease) (this|it|this window|the window)(?: size| width)?", s):
         return "make this window smaller"
-    if m := re.fullmatch(r"(?:grow|enlarge|widen) (this|it|this window|the window)", s):
+    if m := re.fullmatch(r"(?:grow|enlarge|widen|increase) (this|it|this window|the window)(?: size| width)?", s):
         return "make this window bigger"
+    if m := re.fullmatch(r"make this (bigger|smaller|wider|narrower)", s):
+        if len(s) < len(" ".join(request.split()).rstrip(" .!")):  # "... a little"
+            return f"make this window {m[1]}"
     if m := re.fullmatch(r"(?:give|let) (.+?) (?:have |take |use )?(?:the |a )?(left|right|top|bottom)( half| side)?(?: of the (?:screen|desktop))?", s):
         return f"put {m[1]} on the {m[2]}{(m[3] or '').replace(' side', ' half')}"
-    if re.fullmatch(r"(?:make |let |have )?(?:it|this|this window|the window)? ?(?:fill|take up) (?:up )?(?:the |my )?(?:whole |entire |full )?(?:desktop|screen|display)", s):
+    if re.fullmatch(r"(?:make |let |have )?(?:it|this|this window|the window)? ?(?:fill|take up) (?:up )?(?:the |my )?(?:whole |entire |full )?(?:desktop|screen|display)(?: with (?:it|this|this window))?", s):
         return "fill the screen"
-    if re.fullmatch(r"(?:put|move|bring|set) (?:it|this|this window|the window) back(?: (?:to|where) (?:its|the|it|where|how)\b.{1,30})?|(?:restore|reset) (?:the |this )?window(?:s)? (?:size|position|place|size and position)|undo the resize", s):
+    if re.fullmatch(r"(?:put|move|bring|set) (?:it|this|this window|the window) back(?: (?:to|where|how|the way) (?:(?:its|the) (?:original|previous|old|earlier|last|normal) (?:size|place|position|spot|size and position)|(?:where |how )?it was(?: before)?))?|(?:restore|reset) (?:the |this )?window(?:s)? (?:size|position|place|size and position)|undo the resize", s):
         return "put it back"
-    if m := re.fullmatch(r"(?:send|shift|slide|dock|stick|throw|push|drag|park|bring up|set up|snap|move|put) (.+?) (?:over |up |down )?(?:to|on|onto|in|at) (?:the )?(left|right|top|bottom)(?: hand)?( half)?(?: side)?(?: of the screen)?", s):
+    if m := re.fullmatch(r"(?:send|shift|slide|dock|stick|throw|push|drag|park|keep|have|bring up|set up|snap|move|put) (.+?) (?:over |up |down )?(?:to|on|onto|in|at) (?:the )?(left|right|top|bottom)(?: hand)?( half)?(?: side)?(?: of the screen)?", s):
         return f"put {m[1]} on the {m[2]}{m[3] or ''}"
     return s
 
@@ -193,7 +197,7 @@ def window_request(request, names, front):
         target = window_app(m[1].removeprefix("the ").removesuffix(" window"), names)
         return ("full", (target,)) if target else None
     if m := re.fullmatch(
-        r"(?:(?:move|put|snap|tile|place) (.+?) (?:to |on |in |at )?(?:the )?)?"
+        r"(?:(?:move|put|snap|tile|place|open|show|show me|bring up) (.+?) (?:to |on |in |at )?(?:the )?)?"
         r"(top|bottom)( half)?(?: of the screen)?", s,
     ):
         if m[1] in (None, "this", "it") and not m[3]:
