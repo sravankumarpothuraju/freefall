@@ -106,3 +106,22 @@ def test_mic_off_leaves_hey_freefall_on(text):
         s.emit.assert_awaited_once_with("audio.heard", text="stop listening", close=True)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("heard, logged", [
+    ("Hey three fall, my secret", True), ("Hey freeform, my secret", True), ("A free fault. my secret", True),
+    ("My secret plan", False), ("Hey mom, my secret", False), ("I had free time, my secret", False),
+])
+def test_only_a_near_miss_of_the_wake_phrase_is_logged_and_never_its_words(heard, logged, monkeypatch):
+    async def run():
+        lines = []
+        monkeypatch.setattr("freefall.server.session.log", lambda *a, **k: lines.append(str(a[0])))
+        monkeypatch.setattr("freefall.server.session.heard_speech", lambda *a: True)
+        s = session()
+        s.supports_wake = s.wake_idle = lambda: True
+        s.listener = lambda *a, **k: SimpleNamespace(transcribe=AsyncMock(return_value=heard))
+        await s.check_wake("r", b"\0\0" * 2400)
+        s.emit.assert_awaited_once_with("audio.wake", recording="r")
+        assert len(lines) == logged and "secret" not in "".join(lines)
+
+    asyncio.run(run())

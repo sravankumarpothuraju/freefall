@@ -49,7 +49,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
-from .spoken import answer_verdict, mic_off, normalized, too_late, wake_request
+from .spoken import answer_verdict, mic_off, near_wake, normalized, too_late, wake_request
 from .windows import WindowFocus
 
 HEADER = struct.Struct(">BdI")
@@ -821,9 +821,13 @@ class Session:
         try:
             if self.supports_wake() and self.wake_idle() and heard_speech(pcm, 24000):
                 stt = self.listener(self.cfg.stt, wake=True)
-                request = wake_request(await stt.transcribe(pcm, 24000))
+                text = await stt.transcribe(pcm, 24000)
+                request = wake_request(text)
                 if request is not None:
                     whose = await self.whose(pcm)
+                elif near_wake(text):
+                    # Only a near miss, and never its words: talk in the room leaves no trace.
+                    log(f"wake: almost the wake phrase, nothing started ({describe_recording(pcm, 24000)})")
         except Exception:
             pass
         held = ""

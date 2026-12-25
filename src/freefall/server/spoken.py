@@ -123,6 +123,14 @@ _WAKE = re.compile(
 )
 
 
+_NEAR_WAKE = re.compile(r"\W*(?:hey|hi|here|ok(?:ay)?|he|a|ay|eh|hay)\W+(?:free|fre|three|tree|fee|fall)", re.I)
+
+
+def near_wake(text):
+    """Probably "Hey Freefall" heard wrongly. Starts nothing."""
+    return bool(_NEAR_WAKE.match(text)) and wake_request(text) is None
+
+
 def wake_request(text):
     """None means no wake. An empty request opens the mic without starting a task."""
     match = _WAKE.match(text)
