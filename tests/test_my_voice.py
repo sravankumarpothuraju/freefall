@@ -156,7 +156,7 @@ def test_stop_works_from_any_voice_and_without_a_profile(text):
             s = session(text)
             await say(s, OTHER)
             assert s.stop.await_count == (text != "mic off")
-            assert text != "mic off" or s.sent == [("audio.heard", {"text": "mic off", "close": True})]
+            assert text != "mic off" or s.sent == [("audio.heard", {"text": "stop listening", "close": True})]
             s.start.assert_not_awaited()
 
     asyncio.run(run())

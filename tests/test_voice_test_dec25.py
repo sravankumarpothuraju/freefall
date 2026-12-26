@@ -103,17 +103,16 @@ def test_menu_search_never_comments_out_code(line, app, refused):
     assert bool(done) is refused and (not refused or "cmd+shift+a" in done[0])
 
 
-@pytest.mark.parametrize("text, sent", [
-    ("mic off", "mic off"), ("Okay, fine. Stop mic.", "mic off"), ("Turn off the microphone", "mic off"),
-    ("stop listening", "stop listening"),
-])
-def test_mic_off_closes_hey_freefall_too_and_stop_listening_does_not(text, sent):
+@pytest.mark.parametrize("text", ["mic off", "Okay, fine. Stop mic.", "stop listening"])
+def test_mic_off_leaves_hey_freefall_on(text):
+    """The user's wish: after "stop mic", "Hey Freefall" must start it again."""
+
     async def run():
         s = session()
         s.transcribe = AsyncMock(return_value=text)
         await s.listen(b"", transcript=text, continuous=True)
         # The app pauses "Hey Freefall" too when it reads "mic off" here.
-        s.emit.assert_awaited_once_with("audio.heard", text=sent, close=True)
+        s.emit.assert_awaited_once_with("audio.heard", text="stop listening", close=True)
 
     asyncio.run(run())
 

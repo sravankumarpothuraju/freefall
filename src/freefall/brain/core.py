@@ -389,14 +389,19 @@ class Core:
                 if changed:
                     self.steps.append(f"{line.raw} -> " + "; ".join(changed)[:500])
                 elif got.get("ticked"):
+                    # The model must see this: it may have been asked to turn it off.
                     self.idle, self.problem = False, ""
-                    self.steps.append(f"{line.raw} -> it was on already (it has a tick)")
+                    self.tried.add(key)
+                    self.steps.append(f"{line.raw} -> nothing changed; it is on (it has a tick)")
+                    return None, state, moved, "It is on."
                 elif self.unchecked or line.verb in ("open", "window") or line.verb == "text" and "text" not in line.args:
                     # Already in front, or already in place: the client read it back.
                     self.steps.append(f"{line.raw} -> " + ("sent, but the app shows no result" if self.unchecked else "it is so"))
                 else:
                     self.tried.add(key)
-                    self.idle, self.problem = True, ""
+                    self.idle = True
+                    if self.problem:
+                        self.problem = "The next try changed nothing on the screen."
                     self.steps.append(f"{line.raw} -> nothing changed on the screen")
                     return None, state, moved, "Nothing changed on the screen."
         finally:

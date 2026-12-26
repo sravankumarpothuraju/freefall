@@ -238,8 +238,8 @@ def test_a_menu_item_that_was_on_already_counts_as_done():
         return {**got, "ticked": True} if line else got
 
     mac.step = ticked
-    out = run(core(mac, [['menu "View > as List"\ndone']]))
-    assert (out.status, out.text, out.rounds) == ("done", "Done.", 1)
+    out = run(core(mac, [['menu "View > as List"\ndone'], ["done"]]))
+    assert (out.status, out.text, out.rounds) == ("done", "Done.", 2)
 
 
 def test_keys_after_an_open_are_for_the_app_that_came():
@@ -270,3 +270,9 @@ def test_a_copy_is_seen_by_its_count():
     a, b = {**BASE, "copies": 4}, {**BASE, "copies": 5}
     assert diff(a, b) == ["something new is on the clipboard"]
     assert show(a) == show(b)
+
+
+def test_a_failure_is_not_forgotten_by_a_step_that_changed_nothing():
+    mac = Mac({"error": "it is gone"}, {})
+    c = core(mac, [["press #1"], ['keys "cmd+s"'], ["done"]])
+    assert run(c).status == "failed"

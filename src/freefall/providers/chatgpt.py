@@ -564,6 +564,10 @@ class ProcessTransport(Transport):
 
 
 # ------------------------------------------------------------------ JSON-RPC client
+class _NoAnswer(ProviderError):
+    """The time ran out: it may still be working on it."""
+
+
 WRITE_S = 10.0  # for one answer to Codex to leave
 
 
@@ -645,7 +649,7 @@ class CodexClient:
         except TimeoutError as exc:
             if not sent:
                 self._drop()
-            raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+            raise _NoAnswer(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
         finally:
             self._pending.pop(rid, None)
         if "error" in msg:
@@ -1043,7 +1047,9 @@ class ChatGPTProvider:
                         task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
                 def started_late(f: asyncio.Future) -> None:
-                    if not f.cancelled() and not f.exception():
+                    if f.cancelled() or isinstance(f.exception(), _NoAnswer):
+                        client._drop()  # it may be running, and nobody can name it
+                    elif not f.exception():
                         if tid := str(((f.result() or {}).get("turn") or {}).get("id") or ""):
                             interrupt(tid)
 

@@ -178,12 +178,17 @@ public enum StepRisk {
             || words(in: path.last ?? "").contains { menuWords.contains($0) }
     }
 
-    /// Whether these rules, which are in English, can judge the name at all.
-    /// "OK", "Yes" or "Run" leave open what will happen.
-    public static func readable(_ name: String) -> Bool {
-        let said = words(in: name)
-        let vague: Set<String> = ["ok", "yes", "confirm", "continue", "proceed", "apply", "finish", "run", "execute", "start", "do"]
-        return !said.isEmpty && name.unicodeScalars.allSatisfy { !$0.properties.isAlphabetic || $0.isASCII } && !said.contains { vague.contains($0) }
+    /// Whether a name says by itself that nothing is lost or sent. Only then
+    /// does the model's own mark not count; any other name keeps it.
+    static let harmlessVerbs: Set<String> = [
+        "new", "open", "save", "show", "hide", "view", "sort", "group", "find", "search", "undo", "redo", "copy", "paste",
+        "select", "zoom", "actual", "go", "back", "forward", "as", "bookmark", "rename", "duplicate", "next", "previous",
+        "make", "bold", "italic", "underline", "align", "fill", "center", "minimize", "enter",
+    ]
+
+    /// `path` without its menu: "Sort By > Name" is harmless by its first part.
+    public static func harmless(_ path: [String]) -> Bool {
+        !inMenu(path) && path.dropFirst().contains { words(in: $0).first.map(harmlessVerbs.contains) == true }
     }
 
     /// A terminal, by its own name or its panel's: Return there runs a command.

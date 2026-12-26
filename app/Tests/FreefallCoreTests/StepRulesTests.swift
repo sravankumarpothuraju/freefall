@@ -13,14 +13,14 @@ import Testing
     @Test(arguments: [["File", "New Folder"], ["File", "Save"], ["View", "Sort By", "Name"], ["Edit", "Find", "Find…"]])
     func menuItemsThatSpeakForThemselvesNeedNoQuestion(_ path: [String]) {
         #expect(!StepRisk.inMenu(path))
-        #expect(StepRisk.readable(path.last!))
+        #expect(StepRisk.harmless(path))
     }
 
     @Test(arguments: [["File", "Close Tab"], ["File", "Move to Trash"], ["History", "Clear History…"], ["Finder", "Empty…"], ["Git", "Push…"], ["File", "Exit"]])
     func menuItemsThatAsk(_ path: [String]) { #expect(StepRisk.inMenu(path)) }
 
-    @Test(arguments: ["", "OK", "Run 'Shop'", "Confirm", "Löschen", "削除"])
-    func namesThatLeaveItOpenKeepTheModelsMark(_ name: String) { #expect(!StepRisk.readable(name)) }
+    @Test(arguments: ["", "OK", "Run 'Shop'", "Confirm", "Löschen", "Move to Wastebasket", "Check In", "Complete Order", "Save and Close", "New Push…"])
+    func anyOtherNameKeepsTheModelsMark(_ name: String) { #expect(!StepRisk.harmless(["View", name])) }
 
     @Test func dialogButtonsAskMore() {
         #expect(StepRisk.word(in: "Replace", dialog: true) == "replace")

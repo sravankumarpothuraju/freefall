@@ -20,6 +20,7 @@ final class CoreStepper {
     private var woken: Set<pid_t> = []
     private var menuCache: [pid_t: (at: Date, items: [MenuItem])] = [:]
     private var count = 0
+    private var ownCopies = 0  // clipboard changes made to paste, and taken back
     private var ticked: AXNode?  // the menu item just chosen, if it was on already
 
     init(executor: Executor) {
@@ -156,7 +157,7 @@ final class CoreStepper {
         count += 1
         let id = "s\(count)"
         var state = CoreState(id: id, app: app.localizedName ?? "", window: "")
-        state.copies = NSPasteboard.general.changeCount
+        state.copies = NSPasteboard.general.changeCount - ownCopies
         let area = screen(for: nil)
         for w in screenWindows() where state.windows.count < 12 {
             guard let owner = NSRunningApplication(processIdentifier: w.pid), owner.activationPolicy == .regular, !Self.isVault(owner, title: w.title) else { continue }
@@ -520,8 +521,9 @@ final class CoreStepper {
             if Set(ordered).isDisjoint(with: ["cmd", "control"]), main.count == 1 || ["space", "delete", "forwarddelete"].contains(main),
                let f = root.focused, f.isSecure { throw Refused.failed("a password field has focus; the user must type it") }
             let what = keyRisk(ordered, root: root, pid: pid, app: name)
-            try named(what.text, risk: what.risk, clear: what.clear)
-            for _ in 0..<max(1, min(l.times ?? 1, 30)) {
+            let times = max(1, min(l.times ?? 1, 30))
+            try named(what.text + (times > 1 ? ", \(times) times" : ""), risk: what.risk, clear: what.clear)
+            for _ in 0..<times {
                 try go()
                 let out = executor.execute(.press(keys: ordered), mapping: nil, confirmed: false, stillAimed: alive)
                 guard out.ok else {
@@ -561,7 +563,7 @@ final class CoreStepper {
                 if let url = try? OpenTarget.linkURL(what) { app = executor.defaultHandler(url)?.path }
                 else if case .app(let p)? = executor.resolveOpen(what) { app = p }
                 for _ in 0..<60 where app.flatMap({ executor.runningPID($0) }) == nil && app != nil { try go(); Thread.sleep(forTimeInterval: 0.1) }
-                if let app, let id = executor.runningPID(app) { front(id) }
+                if let app, let id = executor.runningPID(app), !front(id) { throw Refused.failed("\(what) opened, but it did not come to the front") }
                 return true
             }
             // macOS can keep an app behind; Accessibility can bring it forward.
@@ -649,7 +651,7 @@ final class CoreStepper {
         if keys == ["escape"] { return ("Press escape in \(app)", false, true) }
         if keys.count > 1, let item = menuShortcut(keys, root, pid) {
             let path = item.path.joined(separator: " > ")
-            return ("Press \(keys.joined(separator: "+")) (\(path)) in \(app)", StepRisk.inMenu(item.path), StepRisk.readable(item.path.last ?? ""))
+            return ("Press \(keys.joined(separator: "+")) (\(path)) in \(app)", StepRisk.inMenu(item.path), StepRisk.harmless(item.path))
         }
         let other = plainKeyRisk(keys, root: root, pid: pid, app: app)
         return (other.text, other.risk, false)
@@ -819,7 +821,7 @@ final class CoreStepper {
             throw Refused.failed("\(shown) holds more items, continue the path with one of: \(inside.prefix(60).joined(separator: " | "))")
         }
         if !item.enabled { leave(); throw Refused.failed("\(shown) is greyed out: there is nothing for it to do now, or it is so already") }
-        do { try gate("Menu \(shown) in \(app)", StepRisk.inMenu(full), StepRisk.readable(full.last!)) } catch { leave(); throw error }
+        do { try gate("Menu \(shown) in \(app)", StepRisk.inMenu(full), StepRisk.harmless(full)) } catch { leave(); throw error }
         try go()
         let on = Self.isTicked(item)
         guard item.press() else { leave(); throw Refused.failed("\(shown) did not answer") }
@@ -865,7 +867,7 @@ final class CoreStepper {
 
     /// Through the clipboard, which gets back what it held.
     private func paste(_ text: String, go: () throws -> Void) throws {
-        let board = NSPasteboard.general
+        let board = NSPasteboard.general, before = board.changeCount
         let old = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
             let copy = NSPasteboardItem()
             for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
@@ -882,6 +884,7 @@ final class CoreStepper {
             if board.changeCount == mine {
                 board.clearContents()
                 if !old.isEmpty { board.writeObjects(old) }
+                ownCopies += board.changeCount - before
             }
         }
         try go()
@@ -1057,7 +1060,7 @@ final class CoreStepper {
         let at = CGPoint(x: max(a.minX, min(want.minX, a.maxX - f.width)), y: max(a.minY, min(want.minY, a.maxY - f.height)))
         // Untouched is not placed; a changed window may keep a larger smallest size.
         let placed = abs(f.minX - at.x) <= 25 && abs(f.minY - at.y) <= 25
-        if placed, f.size == start?.size, !w.isSettable(kAXSizeAttribute) { return true }  // it has one size
+        if placed, a.insetBy(dx: -10, dy: -10).contains(f), f.size == start?.size, !w.isSettable(kAXSizeAttribute) { return true }  // it has one size
         if f != start, f.width >= want.width - 25, f.height >= want.height - 25, placed,
            a.insetBy(dx: -10, dy: -10).contains(f) { return true }
         throw Refused.failed("the window stayed at \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))")

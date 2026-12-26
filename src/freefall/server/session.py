@@ -999,12 +999,10 @@ class Session:
                     else:
                         await self.emit("say", text="This one needs a click on Approve.")
                     return
-                if mic_off(words):
-                    # On the wire "mic off" closes "Hey Freefall" too, until a click.
-                    await self.emit("audio.heard", text="mic off", close=True)
-                    return
-                if words == "stop listening" or (not running and words == "stop listening now"):
-                    # "Hey Freefall" opens it again.
+                if mic_off(words) or words == "stop listening" or (not running and words == "stop listening now"):
+                    # "Hey Freefall" opens it again: the user asked for that on
+                    # Dec 25 ("after stop mic, Hey Freefall did not start").
+                    # "mic off" on the wire closes that too, until a click.
                     await self.emit("audio.heard", text="stop listening", close=True)
                     return
                 if is_stop(text):
