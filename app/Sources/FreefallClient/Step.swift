@@ -527,13 +527,12 @@ final class CoreStepper {
             let item = role == "AXMenuItem"
             // A web page's own words: a title with "delete" in it deletes nothing.
             let title = !inDialog && (["AXStaticText", "AXHeading"].contains(role) || role == "AXLink" && StepRisk.words(in: own).count > 4)
-            // "No" to "Save changes?" loses them.
-            let loses = inDialog && StepNames.plain(own) == "no" && !Set(StepRisk.words(in: around)).isDisjoint(with: ["save", "saved", "saving", "lost", "unsaved"])
+            let loses = inDialog && Self.loses(own, around)
             let risk = !content && !title && (loses || StepRisk.word(in: own, dialog: inDialog) != nil || (item && StepRisk.inMenu([own]))
-                || (inDialog && !Self.isWayOut(own) && StepRisk.word(in: around, dialog: true) != nil)
+                || (inDialog && !Self.isWayOut(own, around) && StepRisk.word(in: around, dialog: true) != nil)
                 || (inDialog && own.isEmpty && AXNode.pressRoles.contains(role)))
             try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,
-                    clear: Self.isWayOut(own) || (item && StepRisk.harmless([own])) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
+                    clear: Self.isWayOut(own, around) || (item && StepRisk.harmless([own])) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
             try go()
             if r.role.isEmpty == false, AXNode.textRoles.contains(r.role) {
                 if !node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
@@ -649,7 +648,15 @@ final class CoreStepper {
     }
 
     /// The button that leaves a dialog without doing anything.
-    private static func isWayOut(_ name: String) -> Bool { ["cancel", "not now", "back", "keep", "keep editing"].contains(StepNames.plain(name)) }
+    /// "No" to "Save changes?" loses them.
+    private static func loses(_ name: String, _ around: String) -> Bool {
+        StepNames.plain(name) == "no" && !Set(StepRisk.words(in: around)).isDisjoint(with: ["save", "saved", "saving", "lost", "unsaved"])
+    }
+
+    private static func isWayOut(_ name: String, _ around: String) -> Bool {
+        let own = StepNames.plain(name)
+        return (own == "no" && !loses(name, around)) || ["cancel", "not now", "back", "keep", "keep editing"].contains(own)
+    }
 
     private func element(_ n: Int?, _ seen: Seen?) throws -> (AXNode, String, String, Bool) {
         guard let n, let seen, let e = seen.nodes[n] else { throw Refused.failed("there is no #\(n ?? 0) in that state") }
@@ -742,8 +749,8 @@ final class CoreStepper {
     /// Return in a window whose default button is not the focused one: either may be pressed.
     static func returnRisk(app: String, focused: String, standard: String, dialog: String) -> (text: String, risk: Bool) {
         let both = [standard, focused].filter { !$0.isEmpty }
-        let risk = standard.isEmpty || both.contains { StepRisk.word(in: $0, dialog: !dialog.isEmpty) != nil }
-            || (StepRisk.word(in: dialog, dialog: true) != nil && !both.allSatisfy(Self.isWayOut))
+        let risk = standard.isEmpty || both.contains { StepRisk.word(in: $0, dialog: !dialog.isEmpty) != nil || loses($0, dialog) }
+            || (StepRisk.word(in: dialog, dialog: true) != nil && !both.allSatisfy { Self.isWayOut($0, dialog) })
         let around = dialog.isEmpty ? "" : " (\(dialog.prefix(90)))"
         return ("Press return (\(both.joined(separator: " or ")))\(around) in \(app)", risk)
     }
@@ -800,7 +807,7 @@ final class CoreStepper {
         if key == "return", AXNode.pressRoles.contains(r.role), let b = window?.node(kAXDefaultButtonAttribute).flatMap(Read.init), b.name != own {
             return Self.returnRisk(app: app, focused: own, standard: b.name, dialog: dialog)
         }
-        let risk = StepRisk.word(in: target, dialog: !dialog.isEmpty) != nil || (!dialog.isEmpty && StepRisk.word(in: dialog, dialog: true) != nil && !Self.isWayOut(target))
+        let risk = StepRisk.word(in: target, dialog: !dialog.isEmpty) != nil || Self.loses(target, dialog) || (!dialog.isEmpty && StepRisk.word(in: dialog, dialog: true) != nil && !Self.isWayOut(target, dialog))
         return ("Press \(shown)\(target.isEmpty ? "" : " (\(target))") in \(app)", risk)
     }
 

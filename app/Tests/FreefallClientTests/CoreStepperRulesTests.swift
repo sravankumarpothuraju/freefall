@@ -10,6 +10,7 @@ import Testing
         #expect(CoreStepper.returnRisk(app: "Editor", focused: "Cancel", standard: "Delete", dialog: "Are you sure?").risk)
         #expect(CoreStepper.returnRisk(app: "Editor", focused: "Cancel", standard: "", dialog: "").risk)
         #expect(!CoreStepper.returnRisk(app: "Editor", focused: "Cancel", standard: "No", dialog: "Delete this item?").risk)
+        #expect(CoreStepper.returnRisk(app: "Editor", focused: "No", standard: "No", dialog: "Save changes?").risk)
         #expect(!CoreStepper.returnRisk(app: "Editor", focused: "Help", standard: "OK", dialog: "Choose a size").risk)
     }
 
