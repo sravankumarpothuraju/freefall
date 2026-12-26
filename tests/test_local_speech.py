@@ -521,6 +521,9 @@ def test_the_second_reading_with_names_never_replaces_the_first(monkeypatch):
     fit.update({2: -1.0, 3: -40.0, 6: -8.0})  # as one word it looks unlikely, as spoken it fits
     read()
     assert told == [("Stop practice one.", "StockPracticeOne.")] and fed == [1 + local_speech.NAME_TOKENS + 2]
+    n = len(fed)
+    local_speech.read_with_names(np, Inner(), last, "Go to Chrome.", hints, 40)
+    assert len(fed) == n  # nothing like a name of the screen: the sound is read once
     fit[6] = -30.0  # the names are on the screen, but nobody said them
     read()
     fit[6] = -2.0

@@ -18,7 +18,7 @@ from urllib.parse import unquote_plus, urlsplit
 
 from ..open_links import instant_link
 
-ROUNDS = 5  # model calls per request
+ROUNDS = 12  # model calls per request; two in a row without a change end it sooner
 MAX_LINES = 8  # per reply
 REST = "; any lines after it were not run"
 NOTHING = "I did it, but nothing changed on screen, so I can't confirm it."
@@ -27,17 +27,17 @@ UNCHECKED = "Done, but I could not check it."
 SYSTEM = """You operate a Mac for the user, who speaks to you. You get their request, what was done so far, and the STATE of the screen as text. Reply with tool lines only: one per line, no prose, no markdown. Each line runs the moment it is written.
 
 Tools:
-press #N                     press or focus a listed element. Add x2 to double-click it: press #N x2
+press #N                     press or focus a listed element. Add x2 to double-click it: press #N x2. Add cmd to add it to what is selected, or shift to select up to it: press #N cmd
 menu "File > Save"           an item of the menu bar of the app in front; ▸ marks an item that holds more: continue the path with the one they named, even though the state does not list it. A part of a name is enough
 keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down" 3
 type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field. Anything else (a cell, a row) must be pressed first
 text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
 open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward
-look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y (a point in it)
+look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y (a point in it), also with cmd or shift
 End with one of these:
 done                         the lines above do everything asked. With words when they asked a question: done "the answer, short"
-done_if "words" appears      done once these words, not in the state yet, show (or: gone)
+done_if "words" appears      done once these exact words, not in the state yet, show (or: gone). Only words that will stand on the screen, never a description of what happens
 ask "short question"         only when you cannot tell what they want
 cant "short reason"          it is not possible
 
@@ -100,10 +100,10 @@ def parse(raw: str) -> Line:
             args["risky"] = True
         return Line(raw.strip(), verb, {"verb": verb, **{k: v for k, v in args.items() if v is not None}})
 
-    if m := re.fullmatch(r"press #(\d+)(?:\s+x(\d))?(?:\s+.*)?", s):
-        return line("press", n=int(m[1]), times=int(m[2]) if m[2] else None)
-    if m := re.fullmatch(r"press (\d+)[ ,]+(\d+)", s):
-        return line("press", x=int(m[1]), y=int(m[2]))
+    if m := re.fullmatch(r"press #(\d+)(?:\s+x(\d))?(?:\s+(cmd|shift))?(?:\s+.*)?", s):
+        return line("press", n=int(m[1]), times=int(m[2]) if m[2] else None, keys=[m[3]] if m[3] else None)
+    if m := re.fullmatch(r"press (\d+)[ ,]+(\d+)(?:\s+(cmd|shift))?", s):
+        return line("press", x=int(m[1]), y=int(m[2]), keys=[m[3]] if m[3] else None)
     if m := re.fullmatch(rf"menu {_STR}", s):
         return line("menu", target=_unquote(m[1]))
     if m := re.fullmatch(r'keys "([^"]+)"(?:\s+x?(\d+))?', s):
@@ -501,7 +501,7 @@ class Core:
                 if line.verb == "look":
                     self.frame = await self.picture() if self.picture and not self.shown else None
                     self.steps.append("look -> " + ("the picture is attached" if self.frame else "no picture is available"))
-                    return None, state, moved or bool(self.frame), "I could not see it."
+                    return None, state, moved or bool(self.frame), "" if self.frame else "I could not see it."
                 numbered = line.verb == "text" or "n" in line.args or "x" in line.args
                 # The same #N of another state is another thing.
                 key = (line.raw, show(state), show(batch) if numbered else "")

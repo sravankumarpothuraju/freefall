@@ -20,6 +20,9 @@ BASE = {
     [
         ("press #12", {"verb": "press", "n": 12}),
         ("press #12 x2", {"verb": "press", "n": 12, "times": 2}),
+        ("press #12 cmd", {"verb": "press", "n": 12, "keys": ["cmd"]}),
+        ("press #12 shift risky", {"verb": "press", "n": 12, "keys": ["shift"], "risky": True}),
+        ("press 40 50 cmd", {"verb": "press", "x": 40, "y": 50, "keys": ["cmd"]}),
         ("press #3 risky", {"verb": "press", "n": 3, "risky": True}),
         ("press 640 200", {"verb": "press", "x": 640, "y": 200}),
         ('menu "File > Open Recent > notes"', {"verb": "menu", "target": "File > Open Recent > notes"}),

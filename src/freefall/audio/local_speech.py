@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -516,7 +517,31 @@ def second_look(np, inner, last, text: str, hints: Hints, limit: int) -> str:
 
 
 NAME_GAP = 10.0  # as HINT_GAP, and a little more for each word
-NAME_TOKENS = 160  # Whisper takes 224 before the recording; each one costs time
+NAME_TOKENS = 160  # Whisper takes 224 before the recording
+NAME_LIKE = 0.65  # how much the letters of a name and of what was heard must agree
+
+
+def names_like(text: str, names: str) -> list[str]:
+    """The names something in `text` may be a mishearing of, the most alike
+    first: "stop practice" beside StockPracticeOne. Most requests have none,
+    and then the sound is read once. A name that was heard needs nothing."""
+    words = re.findall(r"[a-z0-9]+", _said(text).lower())
+    heard = "".join(words)
+    found = []
+    for name in dict.fromkeys(n.strip() for n in names.split(",")):
+        parts = re.findall(r"[a-z0-9]+", _said(name).lower())
+        whole = "".join(parts)
+        if len(whole) < 4 or whole in heard:
+            continue
+        best = 0.0
+        for size in range(max(1, len(parts) - 1), len(parts) + 2):
+            for at in range(len(words) - size + 1):
+                match = SequenceMatcher(None, whole, "".join(words[at : at + size]), autojunk=False)
+                if match.quick_ratio() > best:
+                    best = max(best, match.ratio())
+        if best >= NAME_LIKE:
+            found.append((best, name))
+    return [name for _, name in sorted(found, key=lambda x: -x[0])[:8]]
 
 
 def _said(text: str) -> str:
@@ -532,9 +557,14 @@ def read_with_names(np, inner, last, text: str, hints: Hints, limit: int) -> Non
     """Never changes `text`: the reader of both, who sees the screen, judges."""
     if not text or not last or hints.also is None or not hints.names or len(text.split()) > 30:
         return
+    like = names_like(text, hints.names)
+    if not like:
+        return
     decode, features, tokens, out = last
     start = [int(t) for t in tokens[0]]
-    names = _whisper_ids(inner, " " + hints.names)[:NAME_TOKENS]
+    # The others show it what kind of words these are; the last ones count most.
+    rest = [n for n in (n.strip() for n in hints.names.split(",")) if n and n not in like]
+    names = _whisper_ids(inner, " " + ", ".join([*rest, *reversed(like)]) + ".")[-NAME_TOKENS:]
     ids = [inner._tokens["<|startofprev|>"], *names, *start]
     again = decode(features, np.array([ids], dtype=np.int64), min(448, len(ids) + limit))[0][len(ids) :]
     found = clean_transcript(inner._decode_tokens(again).text)

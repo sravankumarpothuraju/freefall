@@ -677,6 +677,8 @@ final class CoreStepper {
             try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,
                     clear: Self.isWayOut(own, around) || (item && StepRisk.harmless([own])) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
             try go()
+            // With cmd or shift only a real click adds to what is selected.
+            if let held = l.keys, !held.isEmpty { try click(node, root, pid, held: held); return true }
             if r.role.isEmpty == false, AXNode.textRoles.contains(r.role) {
                 if !node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
                 return true
@@ -840,17 +842,18 @@ final class CoreStepper {
         return wait(2.0)
     }
 
-    private func click(_ node: AXNode, _ root: AXNode, _ pid: pid_t, times: Int = 1) throws {
+    private func click(_ node: AXNode, _ root: AXNode, _ pid: pid_t, times: Int = 1, held: [String] = []) throws {
         guard let f = node.frame, f.width > 0, f.height > 0 else { throw Refused.failed("it has no place on the screen") }
-        try click(CGPoint(x: f.midX, y: f.midY), pid, times: times) { self.executor.onTop(node, at: $0, of: root) }
+        try click(CGPoint(x: f.midX, y: f.midY), pid, times: times, held: held) { self.executor.onTop(node, at: $0, of: root) }
     }
 
-    private func click(_ p: CGPoint, _ pid: pid_t, times: Int = 1, onTop: ((CGPoint) -> Bool)? = nil) throws {
+    private func click(_ p: CGPoint, _ pid: pid_t, times: Int = 1, held: [String] = [], onTop: ((CGPoint) -> Bool)? = nil) throws {
         guard executor.ownWindowOnTop(at: p, pid: pid), onTop?(p) ?? true else { throw Refused.failed("something covers it") }
+        let flags = Keys.flags(for: held.filter { ["cmd", "shift"].contains($0) })
         var evs = [OSEvent(.mouseMove, x: p.x, y: p.y)]
         for k in 1...max(1, times) {
-            evs.append(OSEvent(.mouseDown, x: p.x, y: p.y, clickState: k))
-            evs.append(OSEvent(.mouseUp, x: p.x, y: p.y, clickState: k))
+            evs.append(OSEvent(.mouseDown, x: p.x, y: p.y, clickState: k, flags: flags))
+            evs.append(OSEvent(.mouseUp, x: p.x, y: p.y, clickState: k, flags: flags))
         }
         do { try executor.postAll(evs, to: .system) } catch { throw Refused.failed("the click did not go out") }
     }
@@ -871,7 +874,7 @@ final class CoreStepper {
                  !quiet && (own.isEmpty || StepRisk.word(in: own, dialog: !dialog.isEmpty) != nil || StepRisk.word(in: dialog, dialog: true) != nil),
                  "\(p) \(r?.role ?? "") \(r?.frame ?? .zero) \(dialog)")
         try go()
-        try click(p, pid)
+        try click(p, pid, held: l.keys ?? [])
         return true
     }
 
