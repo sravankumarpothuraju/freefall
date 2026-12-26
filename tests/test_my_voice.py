@@ -292,3 +292,36 @@ def test_settings_events():
         assert sample[:200] not in json.dumps(s.sent)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("pcm, verdict", [
+    (ME + OTHER, "unsure"), (OTHER + ME + ME, "other"), (ME + ME + OTHER[: len(OTHER) * 3 // 4], "unsure"),
+    (ME + ME + ME, "me"), (OTHER + OTHER, "other"),
+])
+def test_another_voice_in_the_same_recording_counts(pcm, verdict, monkeypatch):
+    """A call's voice right before or after the user's own words."""
+    learned()
+    said, how = my_voice.measure(pcm, RATE)
+    assert said == verdict
+    assert ("lowest part" in how) is (verdict == "unsure" and "match" in how)
+
+
+def test_a_mixed_recording_starts_nothing_and_asks_who(monkeypatch):
+    learned()
+    lines = []
+    monkeypatch.setattr("freefall.server.session.log", lambda *a, **k: lines.append(str(a[0])))
+    # The fake voice model hears the loudest pitch, so the user sounds loudest overall.
+    real = my_voice._embedder
+    monkeypatch.setattr(my_voice, "_embedder", lambda w: real(w) if len(w) <= 2 * my_voice.RATE else np.array([1, 0, 0], np.float32))
+
+    async def run():
+        s = session("Freefall has reopened and this call is also on.")
+        await say(s, ME + OTHER)
+        await asyncio.sleep(0)
+        s.start.assert_not_awaited()
+        assert "confirm.request" in kinds(s)
+        s.drop_who()
+        await asyncio.sleep(0)
+        assert "not sure who spoke" in lines[-1] and "reopened" not in "".join(lines)
+
+    asyncio.run(run())

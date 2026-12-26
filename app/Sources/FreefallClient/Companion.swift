@@ -37,6 +37,41 @@ public protocol AudioInputListing {
     func inputDevices() -> [AudioInputDevice]
 }
 
+/// Tells whether another app has the microphone open: a call, a meeting, a recorder.
+/// Reads what macOS already knows. Opens nothing and hears nothing.
+public enum MicrophoneSharing {
+    /// macOS itself keeps the microphone open for "Hey Siri" and dictation.
+    static func isSystem(_ bundle: String) -> Bool {
+        let b = bundle.lowercased()
+        return ["com.apple.corespeech", "com.apple.siri", "com.apple.assistant", "com.apple.speech"].contains { b.hasPrefix($0) }
+    }
+
+    /// The bundle id of another app that is listening now. "" when it has none.
+    public static func otherApp() -> String? {
+        guard #available(macOS 14.2, *) else { return nil }
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr else { return nil }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return nil }
+        for id in ids where number(id, kAudioProcessPropertyIsRunningInput) == 1 {
+            guard let pid = number(id, kAudioProcessPropertyPID), pid != UInt32(getpid()) else { continue }
+            let bundle = CoreAudioInputs.string(id, kAudioProcessPropertyBundleID) ?? ""
+            if !isSystem(bundle) { return bundle }
+        }
+        return nil
+    }
+
+    private static func number(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+        var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr ? value : nil
+    }
+}
+
 public final class CoreAudioInputs: AudioInputListing {
     public init() {}
 

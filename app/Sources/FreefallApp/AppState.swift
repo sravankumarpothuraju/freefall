@@ -391,6 +391,11 @@ final class AppState: ObservableObject {
     @Published var learningVoice = false
     var samplePCM = Data()
     @Published var waitingForWake = false
+    /// Another app (a call, a recorder) has the microphone, so hands-free hears nothing.
+    @Published var micShared = false
+    var otherMicApp: () -> String? = MicrophoneSharing.otherApp
+    var micSharedChecked = -Double.infinity
+    var micByHand = false  // the mic button was clicked: the user wants to be heard, also in a call
     @Published var supportsWake = false
     var wakePaused = false
     var wakeBlocks = Set<String>()

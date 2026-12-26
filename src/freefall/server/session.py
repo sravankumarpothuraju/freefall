@@ -887,7 +887,9 @@ class Session:
                 why = str(exc) if isinstance(exc, my_voice.MyVoiceError) else "Your voice could not be checked."
                 await self.emit("say", text=f"{why} Or turn off Only my voice.")
             return "unknown"
-        if whose != "me":
+        if whose == "me":
+            log(f"only my voice: you ({how})")
+        else:
             log(f"only my voice: {'another voice' if whose == 'other' else 'not sure who spoke'}, nothing started ({how})")
         return whose
 

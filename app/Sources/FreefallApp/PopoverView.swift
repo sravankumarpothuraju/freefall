@@ -81,7 +81,9 @@ struct PopoverView: View {
     }
 
     var statusText: (String, Color) {
-        if state.waitingForWake && state.current == nil { return ("Say Hey Freefall", P.ink2) }
+        if state.waitingForWake && state.current == nil {
+            return (state.micShared ? "Paused: another app is using the mic" : "Say Hey Freefall", P.ink2)
+        }
         switch state.status {
         case .off: return ("Not connected", P.ink3)
         case .connecting: return ("Connecting", P.hold)
