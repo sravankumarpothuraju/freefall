@@ -206,7 +206,7 @@ struct PillContent: View {
     var body: some View {
         Group {
             if let c = model.confirm {
-                let hint = c.who ? "Was that you?" : c.listening ? "Listening · Say yes or no" : "Click Approve"
+                let hint = c.who ? "Was that you? Say “Yes, that was me” or “No”" : c.listening ? "Say “Yes, please go ahead” or “No”" : "Click Approve"
                 ConfirmPill(summary: "\(hint) · \(c.summary)", remaining: c.remaining(at: time),
                             total: c.total, hovering: c.hoverStart != nil, who: c.who,
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false, source: .click) })

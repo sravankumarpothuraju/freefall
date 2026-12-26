@@ -538,6 +538,8 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            if self.unsure_yes[0] == key:
+                self.unsure_yes = ("", [])
             if self.voice_confirm == key:
                 self.voice_confirm = None
             if self.click_confirm == key:
@@ -909,7 +911,7 @@ class Session:
         return whose
 
     def ask_who(self, text):
-        """Hold what an unsure voice asked for until the user clicks."""
+        """Hold the request until a click or a verified voice reply."""
         self.drop_who()
         key = uuid.uuid4().hex
 
@@ -1007,12 +1009,18 @@ class Session:
                 if self.who and answer_verdict(text) == "no":
                     self.drop_who()  # "Was that you?" "No."
                     return
+                identity = self.who
                 whose = await checking if checking else "me"
-                if whose in {"other", "unknown"}:
+                if identity and (answer_verdict(text) == "yes" or words in {"yes that was me", "yes it was me"}):
+                    if self.who is not identity:
+                        return
+                    key = identity[0]
+                    if await self.yes_is_mine(key, pcm, whose):
+                        self.resolve(key, True)
+                    elif self.who is identity and whose == "unsure":
+                        await self.emit("say", text="Please answer in a full sentence, or click Approve.")
                     return
-                if self.who and answer_verdict(text) == "yes":
-                    if whose == "me":
-                        self.resolve(self.who[0], True)
+                if whose in {"other", "unknown"}:
                     return
                 # A task can finish while its answer is being transcribed.
                 # Never queue a second task behind one still acting.
@@ -1119,13 +1127,14 @@ class Session:
             await self.emit("confirm.heard", confirm_id=key, verdict=verdict, recording=recording)
             if unsure:
                 # Never the words of an answer: this is read aloud beside an open microphone.
-                await self.emit("say", text="Not sure that was you. Please answer again, or click Approve.")
+                await self.emit("say", text="Voice unclear. Use a longer reply, or click Approve.")
 
-    async def yes_is_mine(self, key, pcm):
+    async def yes_is_mine(self, key, pcm, whose=None):
         """One short "yes" is often too short to tell whose voice it is. Said
         again to the same question, the answers are judged together, at the
         same limit. A clearly other voice starts over."""
-        whose = await self.whose(pcm)
+        if whose is None:
+            whose = await self.whose(pcm)
         if whose == "me":
             return True
         asked, before = self.unsure_yes

@@ -1387,7 +1387,17 @@ public final class ClientSession {
                     if let pid = cmd.front_pid, app.map({ Int($0.processIdentifier) }) != pid { return false }
                 }
                 guard let want = cmd.focus else { return true }
-                let now = AXSearch.focus(of: AXSearch.app(target: self.config.targetApp, bound: self.capturer?.bound))
+                let target = AXSearch.app(target: self.config.targetApp, bound: self.capturer?.bound)
+                var now = AXSearch.focus(of: target)
+                // IntelliJ can briefly return no AX element between Return keys.
+                // Retry only a missing read, never a different control or app.
+                if now == nil, cmd.line == "press return", let target, let front,
+                   let pid = cmd.front_pid, Int(target.processIdentifier) == pid {
+                    Thread.sleep(forTimeInterval: 0.06)
+                    guard self.generation == ticket, let current = Apps.frontmost,
+                          current.localizedName == front, Int(current.processIdentifier) == pid else { return false }
+                    now = AXSearch.focus(of: target)
+                }
                 return now?.role == want.role && now?.title == want.title
             }
             let moved = aimed.map { !$0() } ?? false

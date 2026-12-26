@@ -325,3 +325,27 @@ def test_a_mixed_recording_starts_nothing_and_asks_who(monkeypatch):
         assert "not sure who spoke" in lines[-1] and "reopened" not in "".join(lines)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("reply", ["yes", "Yes, that was me"])
+def test_identity_retries_use_only_same_question_audio(reply):
+    async def run():
+        s = session("add three blank lines")
+        s.ask_who("add three blank lines")
+        await asyncio.sleep(0)
+        s.transcribe.return_value = reply
+        s.whose = AsyncMock(side_effect=["unsure", "other", "unsure", "unsure", "me"])
+        await say(s, ME)
+        await say(s, OTHER)
+        await say(s, ME)
+        s.start.assert_not_awaited()
+        assert s.whose.await_count == 3
+        await say(s, ME)
+        s.whose.assert_awaited_with(ME + ME)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await s.transcription
+        s.start.assert_awaited_once_with("add three blank lines", user=True)
+        assert s.unsure_yes == ("", [])
+
+    asyncio.run(run())

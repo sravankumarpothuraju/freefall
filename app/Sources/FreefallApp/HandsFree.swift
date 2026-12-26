@@ -260,7 +260,7 @@ extension AppState {
         }
         if let id = answerID, pill?.id != id || pill?.recording != nil { return }
         let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
-        utterance.pause.answer = answerID != nil
+        utterance.pause.answer = answerID != nil || pill?.who == true
         let end = utterance.append(data, level: AudioLevel.level(samples), seq: seq, time: time, working: current != nil)
         if waitingForWake {
             let limit = 4 * 24000 * 2
