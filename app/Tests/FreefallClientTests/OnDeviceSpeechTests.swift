@@ -11,6 +11,9 @@ final class FakeRecognizer: OnDeviceRecognizer {
     var allowed: Bool
     var result: Result<String, Error>
     var heard: [Data] = []
+    var never = false  // no result comes, as when Apple does not call back
+    var open: (() -> Void)?  // lets a held result through, cancelled or not
+    var hold = false
 
     init(onDevice: Bool = true, allowed: Bool = true, result: Result<String, Error> = .success("open safari")) {
         self.onDevice = onDevice
@@ -22,6 +25,8 @@ final class FakeRecognizer: OnDeviceRecognizer {
     func authorize() async -> Bool { allowed }
     func transcribe(_ pcm: Data, locale: Locale) async throws -> String {
         heard.append(pcm)
+        if never { return try await Recognition.run { _ in {} } }
+        if hold { await withCheckedContinuation { c in open = { c.resume() } } }
         return try result.get()
     }
 }
@@ -155,5 +160,95 @@ final class FakeRecognizer: OnDeviceRecognizer {
         s.endAudio()
         s.sendAudio(PCMChunker.littleEndian([8]), seq: 4)  // after release (Live streams this way): not kept
         #expect(s.talkPCM == PCMChunker.littleEndian([7]))
+    }
+
+    @Test func aTranscriptThatComesAfterStopIsNotSent() async throws {
+        for end in ["stop", "new recording", "close"] {
+            let r = FakeRecognizer()
+            r.hold = true
+            let (s, sent, errors) = session(r)
+            talk(s)
+            audioError(s, fallback: true)
+            try await waitFor { r.open != nil }
+            switch end {
+            case "stop": s.userStop()
+            case "close": s.close()
+            default: s.beginTalk()
+            }
+            let stopped = s.stopped
+            r.open?()
+            try await Task.sleep(nanoseconds: 100_000_000)
+            #expect(!sent().contains { $0.type == EventType.inputTextAppend }, "\(end)")
+            #expect(errors().isEmpty && s.stopped == stopped)
+        }
+    }
+
+    @Test func aRecognizerThatNeverAnswersEndsWithTheBrainsMessage() async throws {
+        let r = FakeRecognizer()
+        r.never = true
+        let (s, sent, errors) = session(r)
+        s.fallbackGrace = 0.05
+        talk(s)
+        audioError(s, fallback: true)
+        try await waitFor { !errors().isEmpty }
+        #expect(errors().count == 1)
+        #expect(!sent().contains { $0.type == EventType.inputTextAppend })
+    }
+
+    @Test func cancellingARecognitionStopsItOnce() async throws {
+        var stops = 0
+        var late: Recognition.Finish?
+        let t = Task { @MainActor in
+            try await Recognition.run { finish in
+                late = finish
+                return { stops += 1 }
+            }
+        }
+        try await waitFor { late != nil }
+        t.cancel()
+        await #expect(throws: CancellationError.self) { try await t.value }
+        late?(.success("too late"))
+        #expect(stops == 1)
+        #expect(try await Recognition.run { finish in finish(.success("now")); return {} } == "now")
+    }
+
+    @Test func aDiscardedRecordingIsNotKept() {
+        let (s, _, _) = session(FakeRecognizer())
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7]), seq: 1)
+        var end = AudioEnd()
+        end.discard = true
+        s.endAudio(end)
+        #expect(s.talkPCM.isEmpty)
+    }
+}
+
+@Suite struct BrainConnectionLifetimeTests {
+    @Test func aClosedOrFailedConnectionIsReleased() async throws {
+        // A local socket that never answers the handshake.
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        defer { Darwin.close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let port: UInt16? = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in
+                Darwin.bind(fd, p, size) == 0 && listen(fd, 4) == 0 && getsockname(fd, p, &size) == 0
+            }
+        } ? UInt16(bigEndian: addr.sin_port) : nil
+        let silent = try #require(port)
+        for (port, closes) in [(silent, true), (1, false), (1, true)] {
+            weak var gone: BrainConnection?
+            do {
+                let c = BrainConnection(url: URL(string: "ws://127.0.0.1:\(port)/v1/session")!)
+                gone = c
+                c.connect()
+                try await Task.sleep(nanoseconds: 50_000_000)
+                if closes { c.close() }
+            }
+            for _ in 0..<400 where gone != nil { try await Task.sleep(nanoseconds: 5_000_000) }
+            #expect(gone == nil, "port \(port == 1 ? "refused" : "silent"), closed \(closes)")
+        }
     }
 }

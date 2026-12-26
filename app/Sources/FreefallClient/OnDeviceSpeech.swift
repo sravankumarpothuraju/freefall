@@ -42,6 +42,24 @@ public enum SpeechFallback {
     /// 24 kHz PCM16).
     public static let maxBytes = 120 * 24_000 * 2
 
+    /// How long recognition may take beyond the length of the recording.
+    public static let grace: TimeInterval = 15
+
+    /// The transcript, or an error once `seconds` are over. The recognizer
+    /// must return when its task is cancelled.
+    static func transcribe(_ pcm: Data, with recognizer: OnDeviceRecognizer, locale: Locale,
+                           within seconds: TimeInterval) async throws -> String {
+        try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask { try await recognizer.transcribe(pcm, locale: locale) }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                throw OnDeviceSpeechError.tookTooLong
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
     public static func choose(brainAsked: Bool, recognizer: OnDeviceRecognizer?, locale: Locale,
                               hasAudio: Bool) async -> Choice {
         guard brainAsked, hasAudio, let r = recognizer, r.supportsOnDevice(locale) else { return .setUp }
@@ -59,6 +77,7 @@ public enum OnDeviceSpeechError: Error, Equatable {
     case notOnDevice
     case noAudio
     case nothingHeard
+    case tookTooLong
 }
 
 /// The real recognizer. Tests use a fake: nothing here touches the microphone,
@@ -111,19 +130,49 @@ public final class AppleOnDeviceSpeech: OnDeviceRecognizer {
         let request = Self.request()
         request.append(buffer)
         request.endAudio()
-        let once = Once()
-        return try await withCheckedThrowingContinuation { c in
-            _ = recognizer.recognitionTask(with: request) { result, error in
+        return try await Recognition.run { finish in
+            let task = recognizer.recognitionTask(with: request) { result, error in
                 if let error {
-                    if once.take() { c.resume(throwing: error) }
+                    finish(.failure(error))
                 } else if let result, result.isFinal {
                     let text = result.bestTranscription.formattedString
-                    if once.take() {
-                        if text.isEmpty { c.resume(throwing: OnDeviceSpeechError.nothingHeard) } else { c.resume(returning: text) }
-                    }
+                    finish(text.isEmpty ? .failure(OnDeviceSpeechError.nothingHeard) : .success(text))
                 }
             }
+            return { task.cancel() }
         }
+    }
+}
+
+/// One recognition that ends with its first result, or at once when the Swift
+/// task around it is cancelled: Apple may never call back after that.
+final class Recognition: @unchecked Sendable {
+    typealias Finish = (Result<String, Error>) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<String, Error>?
+    private var stop: (() -> Void)?
+    private var cancelled = false
+
+    /// `begin` starts the work and returns how to cancel it.
+    static func run(_ begin: (@escaping Finish) -> () -> Void) async throws -> String {
+        let r = Recognition()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                r.lock.withLock { r.continuation = c }
+                guard !Task.isCancelled else { return r.cancel() }
+                let stop = begin { r.finish($0) }
+                if r.lock.withLock({ r.stop = stop; return r.cancelled }) { stop() }
+            }
+        } onCancel: { r.cancel() }
+    }
+
+    private func finish(_ result: Result<String, Error>) {
+        lock.withLock { defer { continuation = nil }; return continuation }?.resume(with: result)
+    }
+
+    private func cancel() {
+        lock.withLock { cancelled = true; return stop }?()
+        finish(.failure(CancellationError()))
     }
 }
 

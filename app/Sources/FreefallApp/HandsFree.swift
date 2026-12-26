@@ -155,10 +155,13 @@ extension AppState {
         ]
         observers = [NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
             .filter { ($0.object as? AVCaptureDevice)?.hasMediaType(.audio) == true }
-            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.endVoiceCapture() }]
+            .compactMap { ($0.object as? AVCaptureDevice)?.uniqueID }
+            .receive(on: DispatchQueue.main).sink { [weak self] uid in self?.inputLost(uid) }]
         for (source, stop, resume) in changes {
             observers.append(source.publisher(for: stop).receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.wakeBlocks.insert(stop.rawValue)
+                self?.discardTalk()
+                self?.endLive(notify: true)
                 self?.endVoiceCapture()
             })
             observers.append(source.publisher(for: resume).receive(on: DispatchQueue.main).sink { [weak self] _ in
@@ -166,6 +169,21 @@ extension AppState {
                 self?.startWaiting()
             })
         }
+    }
+
+    func stopObservingMic() {
+        guard !wakeEnabled else { return }
+        observers.removeAll()
+        wakeBlocks.removeAll()
+    }
+
+    /// An audio device was unplugged. When it is the one being heard, listen on
+    /// the chosen or default one instead. A closed microphone stays closed.
+    func inputLost(_ uid: String) {
+        guard uid == mic.inputUID, listening || live || waitingForWake || answerID != nil || voiceSample != nil else { return }
+        mic.reopen(on: companion.microphoneUID == uid ? nil : chosenMicrophone)
+        stopVoiceSample(keep: false)  // one voice profile, one microphone
+        resetUtterance()
     }
 
     func releaseTalkKey() {
@@ -187,10 +205,7 @@ extension AppState {
     }
 
     func releaseMic() {
-        if !wakeEnabled {
-            observers.removeAll()
-            wakeBlocks.removeAll()
-        }
+        stopObservingMic()
         endAudioCapture()
         mic.stop()
         overlay.model.setMicLevel(0)

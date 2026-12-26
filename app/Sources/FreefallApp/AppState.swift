@@ -53,17 +53,19 @@ enum TaskBook {
     static func run(session: String?, task: String) -> String { "\(session ?? "")/\(task)" }
 
     static let closedNote = "Freefall closed before this finished"
+    static let disconnectedNote = "The connection to the brain closed before this finished"
 
     /// At launch no task is running. One left "active" (Freefall quit or
     /// crashed mid-task) stayed under Now with its timer counting for days.
     /// When it really ended is unknown, so no made-up duration is shown.
-    static func closingUnfinished(_ tasks: [TaskRecord]) -> [TaskRecord] {
+    /// `now`: when they ended, if it is known (the brain's connection closed).
+    static func closingUnfinished(_ tasks: [TaskRecord], note: String = closedNote, now: Date? = nil) -> [TaskRecord] {
         tasks.map { t in
             guard t.state == "active" || t.state == "queued" else { return t }
             var t = t
             t.state = "stopped"
-            t.ended = t.ended ?? t.started
-            t.notes.append(closedNote)
+            t.ended = t.ended ?? now ?? t.started
+            t.notes.append(note)
             return t
         }
     }
@@ -501,6 +503,7 @@ final class AppState: ObservableObject {
     var session: ClientSession? {
         willSet {
             if session !== newValue {
+                closeUnfinishedTasks()
                 endVoiceCapture()
                 supportsHandsFree = false
                 supportsWake = false
@@ -1101,6 +1104,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.closeUnfinishedTasks()
             self.endVoiceCapture()
             self.supportsHandsFree = false
             self.status = .unreachable(why)
@@ -1492,6 +1496,7 @@ final class AppState: ObservableObject {
             overlay.model.showError("Microphone unavailable")
             return
         }
+        observeMic()
         live = true
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
@@ -1505,6 +1510,7 @@ final class AppState: ObservableObject {
         defer { startWaiting() }
         mic.stop()
         endAudioCapture()
+        stopObservingMic()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
@@ -1535,9 +1541,9 @@ final class AppState: ObservableObject {
         do {
             try mic.start()
             listening = true
+            observeMic()
             if handsFree {
                 idleSince = current == nil ? audioClock() : nil
-                observeMic()
                 micSound(true)
             }
             overlay.model.set(state: .listening)
@@ -1557,11 +1563,27 @@ final class AppState: ObservableObject {
         }
         mic.stop()
         endAudioCapture()
+        stopObservingMic()
         listening = false
         if talkPause != nil { session?.sentFromMicButton() }
         talkPause = nil
         session?.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    /// The Mac sleeps or locks while push to talk records: nothing is sent.
+    func discardTalk() {
+        guard listening, !handsFree, !live else { return }
+        endAudioCapture()  // first: the last chunk is not sent either
+        mic.stop()
+        stopObservingMic()
+        listening = false
+        talkPause = nil
+        var end = AudioEnd()
+        end.discard = true
+        session?.endAudio(end)
+        overlay.model.setMicLevel(0)
+        overlay.model.set(state: .idle, text: "Mic off")
     }
 
     // MARK: - Companion: microphone, answer, memory
@@ -1697,6 +1719,15 @@ final class AppState: ObservableObject {
         demoProgress(t)
     }
 
+    /// The brain's session is over and the next one never reports its tasks:
+    /// one left active would block "Hey Freefall" for good.
+    func closeUnfinishedTasks() {
+        let closed = TaskBook.closingUnfinished(tasks, note: TaskBook.disconnectedNote, now: Date())
+        guard closed != tasks else { return }
+        tasks = closed
+        HistoryStore.save(tasks, session: brainSession)
+    }
+
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line, ok: out.ok, via: out.via), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
@@ -1827,16 +1858,20 @@ extension TaskRecord {
     /// What history.json keeps of this record: its steps' typed text as
     /// lengths, the values those steps typed scrubbed from its notes (a done
     /// summary may quote one), and a request that was itself typing (the
-    /// instant `type hello world`) as `type [typed 11 chars]`. Any other
-    /// title stays as asked: Replay runs it again.
+    /// instant `type hello world`) as `type [typed 11 chars]`, from its first
+    /// save on. "Write release notes" may be a task: its title comes back once
+    /// other text was typed for it. Any other title stays as asked: Replay
+    /// runs it again.
     var persisted: TaskRecord {
-        let typed = steps.compactMap(\.typedText)
+        var typed = steps.compactMap(\.typedText)
         var r = self
         r.steps = steps.map(\.persisted)
-        r.notes = notes.map { Self.scrub($0, values: typed) }
-        if let value = Self.typedRequest(title), typed.contains(value) {
-            r.title = "\(title.split(separator: " ", maxSplits: 1)[0]) \(Self.length(value))"
+        if !titleIsRedacted, let (verb, value) = Self.typedRequest(title),
+           verb.lowercased() == "type" || typed.contains(value) || (typed.isEmpty && state != "done") {
+            r.title = "\(verb) \(Self.length(value))"
+            typed.append(value)
         }
+        r.notes = notes.map { Self.scrub($0, values: typed) }
         return r
     }
 
@@ -1848,15 +1883,21 @@ extension TaskRecord {
         return "[typed \(n) \(n == 1 ? "char" : "chars")]"
     }
 
-    /// `type X` / `write X` (X quoted or not): X, else nil.
-    static func typedRequest(_ title: String) -> String? {
-        let parts = title.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
-        guard parts.count == 2, ["type", "write"].contains(parts[0].lowercased()) else { return nil }
-        var rest = String(parts[1])
+    /// `type X` / `write X` (X quoted or not): the verb and X, else nil.
+    /// Read as the brain does: any space after the verb, and no full stop
+    /// that speech-to-text put at the end.
+    static func typedRequest(_ title: String) -> (verb: String, value: String)? {
+        var said = Substring(title)
+        while let l = said.last, l.isWhitespace || l == "." || l == "!" { said.removeLast() }
+        let parts = said.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard parts.count == 2 else { return nil }
+        let verb = parts[0].trimmingCharacters(in: .punctuationCharacters)
+        guard ["type", "write"].contains(verb.lowercased()) else { return nil }
+        var rest = parts[1].trimmingCharacters(in: .whitespaces)
         if let f = rest.first, let l = rest.last, rest.count >= 2, "\"'“‘".contains(f), "\"'”’".contains(l) {
             rest = String(rest.dropFirst().dropLast())
         }
-        return rest.isEmpty ? nil : rest
+        return rest.isEmpty ? nil : (verb, rest)
     }
 
     /// `s` with each value (3 characters or more, longest first) as its length.

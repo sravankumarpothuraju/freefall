@@ -10,7 +10,8 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
     var task: URLSessionWebSocketTask?
-    lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+    /// Holds on to its delegate (this object) until it is invalidated.
+    private var session: URLSession?
     public private(set) var isOpen = false
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0
@@ -18,7 +19,9 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public init(url: URL) { self.url = url }
 
     public func connect() {
-        let t = session.webSocketTask(with: url)
+        let s = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        session = s
+        let t = s.webSocketTask(with: url)
         t.maximumMessageSize = 16 << 20
         task = t
         t.resume()
@@ -27,6 +30,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public func close() {
         task?.cancel(with: .normalClosure, reason: nil)
+        session?.finishTasksAndInvalidate()  // after the close frame is sent
         isOpen = false
     }
 
@@ -70,6 +74,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         guard isOpen || task != nil else { return }
         isOpen = false
         task = nil
+        session?.invalidateAndCancel()
         DispatchQueue.main.async { self.onClose?(why) }
     }
 

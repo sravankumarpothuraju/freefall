@@ -145,3 +145,28 @@ private func step(_ id: String, _ line: String) -> Step {
     let back = try JSONDecoder().decode([TaskRecord].self, from: try #require(HistoryStore.encoded([record], session: "s")))
     #expect(back[0].title == title && !back[0].titleIsRedacted)
 }
+
+@Test func aDictatedValueIsNeverInTheHistoryFileNotEvenBeforeItsStep() throws {
+    func saved(_ title: String, _ state: String, typed: String? = nil) throws -> TaskRecord {
+        let record = TaskRecord(id: "r", run: "s/1", title: title, state: state, started: Date(timeIntervalSince1970: 0),
+                                mode: "drive", notes: ["asked: \(title)"],
+                                steps: typed.map { [Step(id: "c", line: "type \"\($0)\"", text: "", status: .done)] } ?? [])
+        let data = try #require(HistoryStore.encoded([record], session: "s"))
+        return try JSONDecoder().decode([TaskRecord].self, from: data)[0]
+    }
+    for state in ["active", "queued", "stopped", "done"] {
+        for title in ["type hunter2", "Type hunter2.", "type\thunter2", "Type, \"hunter2\""] {
+            let r = try saved(title, state)
+            #expect(r.title.hasSuffix(" [typed 7 chars]") && r.titleIsRedacted)
+            #expect(!r.notes[0].contains("hunter2"))
+            // Saved again after a restart: the same.
+            #expect(r.persisted.title == r.title)
+        }
+    }
+    #expect(try saved("write hunter2", "active").title == "write [typed 7 chars]")
+    #expect(try saved("write hunter2", "stopped").title == "write [typed 7 chars]")
+    #expect(try saved("Write hunter2.", "done", typed: "hunter2").title == "Write [typed 7 chars]")
+    // A task that wrote something else can be replayed.
+    #expect(try saved("write release notes", "done", typed: "Version 2").title == "write release notes")
+    #expect(try saved("open Notes", "active").title == "open Notes")
+}

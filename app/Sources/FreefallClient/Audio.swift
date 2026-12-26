@@ -140,7 +140,11 @@ public protocol MicrophoneStreaming: AnyObject {
     var onChunk: ((Data) -> Void)? { get set }
     var onLevel: ((Double) -> Void)? { get set }
     var deviceID: UInt32? { get set }
+    /// The Core Audio UID of the device last opened; nil when unknown.
+    var inputUID: String? { get }
     func start() throws
+    /// Open another device in place of the current one. Does nothing while stopped.
+    func reopen(on deviceID: UInt32?)
     func stop()
 }
 
@@ -157,6 +161,7 @@ public final class MicStreamer: MicrophoneStreaming {
     public private(set) var running = false
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
+    public private(set) var inputUID: String?
 
     public init() {}
 
@@ -175,10 +180,13 @@ public final class MicStreamer: MicrophoneStreaming {
 
     private func open() throws {
         let input = engine.inputNode
-        if var id = deviceID, let unit = input.audioUnit {
-            // A device that vanished since Settings listed it: keep the default.
-            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                     &id, UInt32(MemoryLayout<UInt32>.size))
+        if var id = deviceID, let unit = input.audioUnit,
+           AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                &id, UInt32(MemoryLayout<UInt32>.size)) == noErr {
+            inputUID = CoreAudioInputs.uid(id)
+        } else {
+            // None chosen, or it vanished since Settings listed it: the default.
+            inputUID = CoreAudioInputs.defaultUID()
         }
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         converter = PCMConverter(from: fmt)
@@ -213,6 +221,15 @@ public final class MicStreamer: MicrophoneStreaming {
         guard running, !engine.isRunning else { return }
         close()
         engine = AVAudioEngine()  // the old one keeps the old device's format
+        retry()
+    }
+
+    public func reopen(on deviceID: UInt32?) {
+        guard running else { return }
+        self.deviceID = deviceID
+        close()
+        engine = AVAudioEngine()
+        restartsLeft = Self.restarts
         retry()
     }
 
