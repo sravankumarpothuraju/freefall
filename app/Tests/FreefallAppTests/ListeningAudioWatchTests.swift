@@ -44,6 +44,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     s.startAudioWatch = { _ in { } }  // no timer in tests: tests call the check directly
     s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
     s.recordReadiness = { _ in }
+    s.otherMicApp = { nil }  // not what this Mac is doing while the tests run
     s.session = ClientSession(config: SessionConfig())
     s.status = .connected
     return s
@@ -705,6 +706,41 @@ private func talk(_ seconds: TimeInterval, loud: Double, room: Double) -> [(Doub
         s.wakeEnabled = false
         #expect(mic.stops == 1 && s.utterance.pcm.isEmpty)
     }
+}
+
+@MainActor @Test func nothingIsHeardHandsFreeWhileAnotherAppUsesTheMicrophone() {
+    let loud = [Int16](repeating: 12000, count: 960).withUnsafeBytes { Data($0) }
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    let client = s.session!
+    var now = 0.0, seq: UInt32 = 0
+    func speak() -> Bool {
+        let events = client.connection.sentEvents, frames = client.connection.sentFrames
+        for _ in 1...150 { now += 0.04; seq += 1; s.captureChunk(loud, seq: seq, time: now) }
+        return client.connection.sentEvents > events || client.connection.sentFrames > frames
+    }
+    s.otherMicApp = { "com.example.call" }
+    s.wakeEnabled = true
+    #expect(!speak() && s.waitingForWake && s.micShared, "waits for the call to end")
+    s.otherMicApp = { nil }
+    #expect(speak() && !s.micShared, "listens again after the call, by itself")
+    s.stopWaiting()
+    s.otherMicApp = { "" }  // an app without a name counts too
+    s.startListening(sendOnPause: true)
+    #expect(s.handsFree && !speak())
+    s.tasks = [TaskRecord(id: "t", title: "Open Notes", state: "active", started: Date(), mode: "dryRun")]
+    #expect(speak(), "a spoken Stop must reach a running task, also in a call")
+    s.tasks = []
+    let events = client.connection.sentEvents, frames = client.connection.sentFrames
+    _ = speak()
+    #expect(client.connection.sentEvents == events + 1 && client.connection.sentFrames == frames,
+            "the half recording is thrown away, and no more sound is sent")
+    #expect(!speak())
+    s.stopListening(resumeWake: false)
+    s.micClicked()
+    #expect(s.handsFree && speak(), "a click on the mic button is meant for Freefall")
+    s.wakeEnabled = false
+    s.stopListening(resumeWake: false)
 }
 
 @MainActor @Test func wakeMatchNeedsTheSameWaitingMicAndReturnsAfterIdle() throws {

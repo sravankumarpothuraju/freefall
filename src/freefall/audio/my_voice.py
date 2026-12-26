@@ -42,6 +42,12 @@ SHORT_S = 0.25  # less speech than this is never enough to tell
 # less about a voice, so it is called "other" less easily.
 LIMITS = ((0.0, 0.50, 0.22), (0.7, 0.50, 0.27), (1.0, 0.50, 0.30), (1.5, 0.50, 0.33))
 
+# One recording can hold two people: the user, and a call or a video that talks
+# right after. Judged as a whole it still sounded like the user, 48 times of 48.
+# So each piece counts too: one that is clearly not the user makes it "unsure".
+PIECE_CHECK_S = 2.0
+PIECE_OTHER = 0.35
+
 
 class MyVoiceError(RuntimeError):
     """Cannot check or learn a voice. The message is for the user."""
@@ -203,17 +209,24 @@ def check(pcm: bytes, rate: int) -> str:
 
 
 def measure(pcm: bytes, rate: int) -> tuple[str, str]:
-    """The verdict, and how close and how long it was, for the log. These two
+    """The verdict, and how close and how long it was, for the log. These
     numbers say nothing about the voice itself or what was said."""
     rows = _profile()
     wave = speech(pcm, rate)
     seconds = len(wave) / RATE
     if len(wave) < FRAME * 4:
         return "unsure", f"{seconds:.1f} s of speech"
+    size = int(PIECE_CHECK_S * RATE)
     with _lock:
-        vector = _embed(wave)
-    value = score(rows, vector)
-    return verdict(value, seconds), f"match {value:.2f}, {seconds:.1f} s of speech"
+        value = score(rows, _embed(wave))
+        whose, lowest = verdict(value, seconds), value
+        if whose == "me" and len(wave) >= size * 3 // 2:
+            starts = [*range(0, len(wave) - size, size // 2), len(wave) - size]
+            lowest = min(score(rows, _embed(wave[i : i + size])) for i in starts)
+            if lowest < PIECE_OTHER:
+                whose = "unsure"
+    also = f", lowest part {lowest:.2f}" if lowest < value else ""
+    return whose, f"match {value:.2f}{also}, {seconds:.1f} s of speech"
 
 
 def learn(pcm: bytes, rate: int) -> None:

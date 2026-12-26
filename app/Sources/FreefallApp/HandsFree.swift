@@ -102,8 +102,22 @@ extension AppState {
             if waitingForWake { stopWaiting() } else { stopListening() }
         } else {
             wakePaused = false
+            micByHand = true
             startListening(sendOnPause: true)
         }
+    }
+
+    /// True while a call or a recorder uses the microphone: what is said then is
+    /// for that app, and its own voice comes out of the speakers too. Checked
+    /// once a second while sound arrives. Talk keys and the mic button still work,
+    /// and so does "Stop" while a task runs.
+    func anotherAppListens(at time: Double) -> Bool {
+        if time - micSharedChecked >= 1 || time < micSharedChecked {
+            micSharedChecked = time
+            let shared = otherMicApp() != nil
+            if shared != micShared { micShared = shared }
+        }
+        return micShared
     }
 
     func startWaiting() {
@@ -111,6 +125,7 @@ extension AppState {
               answerID == nil, !quietSessions, !firstLook, status == .connected, session != nil,
               wakeUnavailable == nil, disclosureAccepted else { return }
         waitingForWake = true
+        micByHand = false
         tailSince = nil
         resetUtterance()
         mic.deviceID = chosenMicrophone
@@ -225,6 +240,12 @@ extension AppState {
     func captureChunk(_ data: Data, seq: UInt32, time: Double) {
         guard time >= utterance.after else { return }
         let pill = overlay.model.confirm
+        // Not while a task runs: then a spoken "Stop" must work, call or no call.
+        if (waitingForWake || handsFree) && answerID == nil && current == nil && !micByHand && anotherAppListens(at: time) {
+            wakeRecording = nil
+            resetUtterance()
+            return
+        }
         if waitingForWake {
             if current != nil || pill != nil || playbackMuted(for: 0.3) {
                 wakeRecording = nil
