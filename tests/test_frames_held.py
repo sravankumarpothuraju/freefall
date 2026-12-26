@@ -9,6 +9,8 @@ import asyncio
 import pytest
 from test_server import ack, client, frame, send, until
 
+from freefall.server.session import RESTING
+
 HELD = "frame held: focused password field has no bounds"
 NO_ACCESS = "frame held: Accessibility is off, so password fields cannot be hidden"
 
@@ -178,5 +180,26 @@ def test_an_instant_command_does_nothing_and_names_a_hold_that_lasts():
             assert "stopped sending the screen" in err["message"] and "Accessibility is off" in err["message"]
             await asyncio.wait_for(s.job, 2)
             assert not s.acted
+
+    asyncio.run(run())
+
+
+def test_mcp_wakes_an_app_that_rests():
+    async def run():
+        async with client("background", target_app="FixtureApp") as (ws, s):
+            await state(ws, frames_held=RESTING, frames_held_since=1.0)
+            asked = []
+
+            async def woken():
+                asked.append(1)
+                s.note_frames_held(None)
+                await ws.send(frame(seq=99))
+
+            s.ax_query = woken
+            assert (await s.call("observe"))["seq"] == 99 and asked
+            await state(ws, frames_held=HELD, frames_held_since=2.0)
+            with pytest.raises(ValueError, match="held: "):
+                await s.call("observe")
+            assert len(asked) == 1  # a password field hold is never lifted by asking
 
     asyncio.run(run())
