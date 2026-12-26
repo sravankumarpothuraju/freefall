@@ -13,7 +13,7 @@ np = pytest.importorskip("numpy")
 
 from freefall.audio import local_speech, my_voice  # noqa: E402
 from freefall.config import Config  # noqa: E402
-from freefall.server.session import Session  # noqa: E402
+from freefall.server.session import WAITING_AUDIO, Session  # noqa: E402
 from test_early_stt import HEADER, quiet, tone, voiced  # noqa: E402
 
 RATE = 24000
@@ -364,6 +364,7 @@ def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard,
         if late == "transcribing":
             s.voice_confirm = "pill"
             s.transcription = asyncio.create_task(asyncio.sleep(60))
+            s.waiting_audio.extend([None] * WAITING_AUDIO)  # no room to wait either
         before = s.transcription
         await s.receive(HEADER.pack(2, 0, 1) + ME)
         s.voice_confirm = "pill"
@@ -374,6 +375,7 @@ def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard,
         if before:
             before.cancel()
         s.transcription = None
+        s.waiting_audio.clear()
         await s.receive(HEADER.pack(2, 0, 2) + ME)
         await s.receive(json.dumps({"type": "input.audio.end", "data": {"confirm_id": "pill", "recording": "r2"}}))
         await s.transcription

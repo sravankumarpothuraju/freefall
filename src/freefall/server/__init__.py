@@ -26,7 +26,7 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgra
 from ..config import ConfigError
 from ..redact import redact
 from .dispatch import DryRunOnly, MissingKey
-from .session import Session
+from .session import Busy, Session
 
 
 def socket_path(port):
@@ -165,6 +165,8 @@ class Hub:
                     # A model spec no request can use (public #2487): say what to
                     # fix, instead of the bad_event below and a client timeout.
                     await s.emit("error", code="bad_config", message=redact(str(exc)))
+                except Busy as exc:
+                    await s.emit("error", code="bad_event", message=str(exc))
                 except (
                     ValueError,
                     TypeError,
