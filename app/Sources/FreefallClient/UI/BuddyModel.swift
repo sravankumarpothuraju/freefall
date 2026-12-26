@@ -33,7 +33,7 @@ public final class BuddyModel: ObservableObject {
         public var start: Double
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
         public func visible(at time: Double) -> Int {
-            guard style == .say else { return text.count }
+            guard style == .say, !Theme.Motion.reduce else { return text.count }
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
@@ -43,7 +43,7 @@ public final class BuddyModel: ObservableObject {
             return start + min(0.9, 0.022 * Double(text.count)) + min(12, 3 + 0.25 * words)
         }
         public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
+            guard style == .say else { return false }  // `advance` takes an old transcript away
             return time > fadeStart + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
@@ -151,20 +151,20 @@ public final class BuddyModel: ObservableObject {
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        set(state: s, text: s == .working ? CompanionNotice.fit(detail ?? label) : s.word)
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
+        let news = changed || (s == .error && labelText != text)
         state = s
         labelText = text ?? s.word
-        if changed {
-            lastStateChange = Self.now
-            Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
-        }
+        if changed { lastStateChange = Self.now }
+        // The question speaks for itself (`requestConfirm`).
+        if news, s != .waiting { Announcer.shared.announce(Self.spoken(s, labelText), high: s == .error) }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
-        stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
+        stateReset = Self.staysFor(s).map { Self.now + $0 }
         if s != .waiting, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.
@@ -175,10 +175,36 @@ public final class BuddyModel: ObservableObject {
         }
     }
 
+    /// How long a final word stays on the pill: a problem longer than "Done",
+    /// so it can be read. Nil: it stays until something else happens.
+    static func staysFor(_ s: BuddyState) -> Double? {
+        switch s {
+        case .error: return 6
+        case .done, .paused: return 4  // nothing resumes after a stop: it does not stay up
+        default: return nil
+        }
+    }
+
+    static let noAnswer = "No answer, so I did not do it. Ask again when you are ready."
+
+    /// What VoiceOver says for a new state.
+    static func spoken(_ s: BuddyState, _ text: String) -> String {
+        text.isEmpty ? "Freefall is ready" : "Freefall: \(text)"
+    }
+
+    /// The question in plain words: what will happen, how to answer, and that
+    /// no answer means no.
+    static func spokenQuestion(_ c: Confirm) -> String {
+        "\(ConfirmPill.question(c.summary, who: c.who)) Say or press yes or no. No answer in \(Int(c.total)) seconds means no."
+    }
+
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 
-    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
+    public func say(_ text: String) {
+        bubble = Bubble(text: text, style: .say, start: Self.now)
+        Announcer.shared.announce(text, high: true)  // the bubble itself is not in the accessibility tree
+    }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
     /// Who answered the confirmation pill; logged with every approval.
@@ -217,7 +243,7 @@ public final class BuddyModel: ObservableObject {
         if confirm != nil { answerConfirm(false) }
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), voice: voice && canHearAnswer(), who: who)
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce(who ? "Was that you? \(summary)" : "Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        if let c = confirm { Announcer.shared.announce(Self.spokenQuestion(c), high: true) }
     }
 
     public func disableVoice() {
@@ -445,6 +471,10 @@ public final class BuddyModel: ObservableObject {
             let ay = k * (target.y - p.tip.y) - damp * velocity.y
             velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
             p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            if hypot(target.x - p.tip.x, target.y - p.tip.y) < 0.1, hypot(velocity.x, velocity.y) < 2 {
+                p.tip = target  // at rest: nothing more to draw
+                velocity = .zero
+            }
             p.trail = []
         }
         // landing callbacks
@@ -467,6 +497,8 @@ public final class BuddyModel: ObservableObject {
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
+        // Heard words with no work behind them do not stay up for good.
+        if let b = bubble, b.style == .transcript, state == .idle, t - max(b.start, lastStateChange) > 5 { bubble = nil }
         if var c = confirm, c.voice, t - c.start >= Self.approveSettle {
             if !c.acceptsVoice(at: t) {
                 _ = voiceWindow?(nil)
@@ -479,12 +511,25 @@ public final class BuddyModel: ObservableObject {
                 confirm = c
             }
         }
-        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
+        if let c = confirm, c.remaining(at: t) <= 0 {  // time-out means no
+            answerConfirm(false)
+            if !c.who { say(Self.noAnswer) }  // the question does not just vanish
+        }
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
-        pose = p
+        // Every write to `pose` draws all screens again. At rest nothing
+        // changes but the time, so nothing is written.
+        var still = p
+        still.time = pose.time
+        if moving || still != pose { pose = p }
+    }
+
+    /// Something on screen changes with time by itself.
+    var moving: Bool {
+        state != .idle || bubble != nil || confirm != nil || flight != nil || tracePath != nil
+            || !ink.isEmpty || ripple != nil || burstStart != nil
     }
 }
 

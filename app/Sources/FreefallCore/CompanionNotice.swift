@@ -59,7 +59,7 @@ public struct CompanionNotice: Equatable, Sendable {
         case "agent_acting":
             short = "Another agent is acting"
         case "acting_lock":
-            short = "Cannot create the acting lock"
+            short = "Could not get control of this Mac"
         case "audio", "audio_busy", "audio_empty":
             short = "I could not hear that"
         case "capture_start":
@@ -83,7 +83,7 @@ public struct CompanionNotice: Equatable, Sendable {
         if lower.contains("401") || lower.contains("403") || lower.contains("api key") || lower.contains("unauthorized") {
             return ("The model refused the key", keyStep)
         } else if lower.contains("429") || lower.contains("quota") || lower.contains("rate limit") {
-            return ("The model is busy or out of quota", quotaStep)
+            return ("Model busy, or its limit is used up", quotaStep)
         } else if lower.contains("timed out") || lower.contains("took longer") || lower.contains("timeout") {
             return ("The model took too long", slowStep)
         } else if lower.contains("connect") || lower.contains("network") || lower.contains("offline") {
@@ -111,7 +111,7 @@ public struct CompanionNotice: Equatable, Sendable {
     public static func reconnecting(reason: String, attempt: Int, of total: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
-            short: "Lost the brain. Reconnecting",
+            short: "Connection lost. Trying again",
             full: "Freefall lost its connection to the brain" + (why.isEmpty ? "" : " (\(why))")
                 + ". It is reconnecting by itself (try \(attempt) of \(total)). Nothing runs until it is back.")
     }
@@ -125,7 +125,7 @@ public struct CompanionNotice: Equatable, Sendable {
     public static func gaveUp(reason: String, tries: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
-            short: "Can't reach the brain",
+            short: "Can't connect. Ask again to retry",
             full: "Freefall could not reach the brain after \(tries) tries" + (why.isEmpty ? "" : " (\(why))")
                 + ". Check Settings > Brain, or ask again to try once more.")
     }

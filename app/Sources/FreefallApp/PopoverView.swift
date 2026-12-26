@@ -82,12 +82,12 @@ struct PopoverView: View {
 
     var statusText: (String, Color) {
         if state.waitingForWake && state.current == nil {
-            return (state.micShared ? "Paused: another app is using the mic" : "Say Hey Freefall", P.ink2)
+            return (state.micShared ? "Another app is using the mic" : "Say “Hey Freefall”", P.ink2)
         }
         switch state.status {
         case .off: return ("Not connected", P.ink3)
         case .connecting: return ("Connecting", P.hold)
-        case .unreachable: return ("Not reachable", P.cutaway)
+        case .unreachable: return ("Can’t connect", P.cutaway)
         case .connected:
             let s = state.menuBarActivity.displayLabel
             return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
@@ -265,7 +265,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(text: state.answerIsProblem ? "What happened" : "Answer",
                           trailing: AnyView(Button("Dismiss") { state.answer = nil }.buttonStyle(LinkButton())))
-            Text(text).font(T.body).foregroundStyle(P.ink).lineLimit(6).textSelection(.enabled)
+            Text(text).font(T.body).foregroundStyle(P.ink).lineLimit(maximumHeight == nil ? 6 : nil).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
                 Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
@@ -290,7 +290,7 @@ struct PopoverView: View {
                 SectionHeader(text: "Now")
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
+                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(2).help(t.title)
                         Spacer()
                         Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
@@ -327,17 +327,17 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             StepGlyph(status: s.status, time: time).background(Circle().fill(P.surfaceSunken))
             Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
-                .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
+                .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1).truncationMode(.middle).help(s.text)
             Spacer()
             if s.status == .waiting {
-                Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
+                Text("needs your yes").font(T.caption).foregroundStyle(P.hold)
             } else if s.totalMs > 0 {
                 Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
             }
         }
         .frame(height: 24)
         .accessibilityElement(children: .combine)
-        .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
+        .accessibilityValue(s.status.spoken + (s.totalMs > 0 ? ", \(String(format: "%.1f", s.totalMs / 1000)) seconds" : ""))
     }
 
     var recent: some View {
@@ -349,6 +349,7 @@ struct PopoverView: View {
             ForEach(state.recent) { t in
                 HStack(spacing: 8) {
                     StepGlyph(status: t.landed ? .done : .failed)
+                        .help(t.landed ? "Done" : "Not finished")
                     Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
@@ -356,6 +357,7 @@ struct PopoverView: View {
                 }
                 .frame(height: 26)
                 .accessibilityElement(children: .combine)
+                .accessibilityValue(t.landed ? "Done" : "Not finished")
             }
         }
     }

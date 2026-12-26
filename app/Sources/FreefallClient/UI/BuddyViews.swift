@@ -98,7 +98,7 @@ public struct BuddyView: View {
             // Two stacked fills so state colour crossfades instead of interpolating gradients.
             DropShape().fill(Theme.Gradient.body(for: .idle)).opacity(state.usesCanopy ? 1 : 0)
             DropShape().fill(Theme.Gradient.body(for: state)).opacity(state.usesCanopy ? 0 : 1)
-            if state == .thinking {
+            if state == .thinking && !reduce {
                 ShimmerBand(time: time).frame(width: 28, height: 28).clipped().mask(DropShape())
             }
             Ellipse().fill(.white.opacity(0.35)).frame(width: 9, height: 6)
@@ -155,9 +155,10 @@ public struct LabelPill: View {
     public var body: some View {
         HStack(spacing: 7) {
             Circle().fill(state.dot).frame(width: 6, height: 6)
-                .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
+                .opacity(state == .listening && !Theme.Motion.reduce ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
             labelText
-            Button(action: onStop) {
+            // Nothing runs any more after "Done" or "Stopped": no Stop button.
+            if state != .done && state != .paused { Button(action: onStop) {
                 ZStack {
                     Circle().fill(Theme.Palette.ink.opacity(0.10))
                     RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
@@ -165,10 +166,10 @@ public struct LabelPill: View {
                 .frame(width: 18, height: 18)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop task")
+            .accessibilityLabel("Stop task") }
         }
         .padding(.leading, 10)
-        .padding(.trailing, 4)
+        .padding(.trailing, state == .done || state == .paused ? 10 : 4)
         .frame(height: 26)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
@@ -193,17 +194,22 @@ public struct LabelPill: View {
     }
 }
 
-/// Countdown ring + summary + Cancel / Now. Replaces the label pill.
+/// The question: what will happen, in full, then No and Yes. The ring counts
+/// down to "no". Replaces the label pill.
 public struct ConfirmPill: View {
     public let summary: String
     public let remaining: Double
     public let total: Double
     public var hovering = false
     public var who = false
+    public var listening = false
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
-    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false, who: Bool = false,
+    /// Wide enough for a question in two lines, narrow enough for any screen.
+    static let width: CGFloat = 340
+
+    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false, who: Bool = false, listening: Bool = false,
                 onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
@@ -211,41 +217,67 @@ public struct ConfirmPill: View {
         self.total = total
         self.hovering = hovering
         self.who = who
+        self.listening = listening
         self.onApprove = onApprove
         self.onCancel = onCancel
     }
 
+    /// The question as shown: one paragraph, ending in "?".
+    static func question(_ summary: String, who: Bool) -> String {
+        var s = summary.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if who { return "Was that you? I heard: “\(s)”" }
+        if s.hasSuffix(".") && !s.hasSuffix("..") { s.removeLast() }
+        return s.hasSuffix("?") ? s : s + "?"
+    }
+
+    /// How to answer. Yes by voice only while Freefall listens for it.
+    static func hint(who: Bool, listening: Bool) -> String {
+        if who { return "Say “Yes, that was me” or “No”, or click." }
+        return listening ? "Say “Yes, please go ahead” or “No”, or click." : "Click to answer. No answer means no."
+    }
+
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
-        HStack(spacing: 8) {
-            ZStack {
-                Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
-                Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
-                    .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
+        let question = Self.question(summary, who: who)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 9) {
+                ZStack {
+                    Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
+                    Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
+                        .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
+                }
+                .frame(width: 24, height: 24)
+                .accessibilityLabel("\(secs) seconds left")
+                VStack(alignment: .leading, spacing: 3) {
+                    // The end says what it acts on: a very long one loses its middle.
+                    Text(question).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink)
+                        .lineLimit(8).truncationMode(.middle)
+                    Text(Self.hint(who: who, listening: listening))
+                        .font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
-            .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            if !who { Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2) }
-            Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
-            Button(who ? "No" : "Cancel", action: onCancel)
-                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
-                .keyboardShortcut(.cancelAction)
-            // No Return shortcut: a Return still on its way from the agent's
-            // own typed line must never approve. Esc still cancels.
-            Button(who ? "Yes, do it" : "Approve") { onApprove(Self.buttonSource()) }
-                .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                // No Return shortcut: a Return still on its way from the agent's
+                // own typed line must never approve. Esc still means no.
+                Button(who ? "Yes, that was me" : "Yes, do it") { onApprove(Self.buttonSource()) }
+                    .buttonStyle(PillTextButton(kind: .yes))
+                Button("No", action: onCancel)
+                    .buttonStyle(PillTextButton(kind: .no))
+                    .keyboardShortcut(.cancelAction)
+            }
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 6)
-        .frame(height: 34)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
-        .fixedSize()
+        .padding(11)
+        .frame(width: Self.width)
+        .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous), material: .regularMaterial)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(who ? summary : "Freefall wants to \(summary.lowercased()) in \(secs) seconds")
-        .accessibilityAction(named: "Cancel", onCancel)
-        .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
+        .accessibilityLabel(question)
+        .accessibilityAction(named: "No", onCancel)
+        .accessibilityAction(named: "Yes, do it") { onApprove(.accessibility) }
     }
 
     /// A click, or a key on the focused button (full keyboard access).
@@ -257,16 +289,20 @@ public struct ConfirmPill: View {
     }
 }
 
+/// No is the solid, safe button; Yes is an orange outline. They differ in
+/// shape, colour and place.
 struct PillTextButton: ButtonStyle {
-    let color: Color
-    let filled: Bool
+    enum Kind { case yes, no }
+    let kind: Kind
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.Typography.label)
-            .foregroundStyle(color)
-            .padding(.horizontal, 9)
-            .frame(height: 22)
-            .background(Capsule().fill(filled ? Theme.Palette.ink.opacity(configuration.isPressed ? 0.14 : 0.07) : .clear))
+            .foregroundStyle(kind == .no ? Theme.Palette.surface : Theme.Palette.canopyText)
+            .padding(.horizontal, kind == .no ? 22 : 12)
+            .frame(height: 26)
+            .background(Capsule().fill(kind == .no ? Theme.Palette.ink : Theme.Palette.canopySoft))
+            .overlay(Capsule().strokeBorder(kind == .no ? .clear : Theme.Palette.canopy, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(Capsule())
     }
 }
@@ -274,11 +310,18 @@ struct PillTextButton: ButtonStyle {
 /// Rounded bubble with a tail toward the buddy.
 public struct BubbleShape: Shape {
     public var tailOnLeft: Bool
+    /// Where the tail sits: near the bottom (a tall bubble grows up, away
+    /// from the pill), near the top, or none.
+    enum Tail { case bottom, top, none }
+    /// The tail's distance from that edge: the middle of a one-line bubble.
+    static let tailInset: CGFloat = 17
+    var tail: Tail = .bottom
     public func path(in r: CGRect) -> Path {
         let tail: CGFloat = 8
         let rect = CGRect(x: tailOnLeft ? r.minX + tail : r.minX, y: r.minY, width: r.width - tail, height: r.height)
         var p = Path(roundedRect: rect, cornerRadius: min(Theme.Radius.bubble, rect.height / 2), style: .continuous)
-        let cy = r.midY
+        if self.tail == .none { return p }
+        let cy = self.tail == .bottom ? max(r.midY, r.maxY - Self.tailInset) : min(r.midY, r.minY + Self.tailInset)
         if tailOnLeft {
             p.move(to: CGPoint(x: rect.minX + 1, y: cy - 5))
             p.addQuadCurve(to: CGPoint(x: r.minX, y: cy), control: CGPoint(x: rect.minX - 2, y: cy - 1))
@@ -296,6 +339,7 @@ public struct SpeechBubble: View {
     public let bubble: BuddyModel.Bubble
     public let time: Double
     public let tailOnLeft: Bool
+    var tail = BubbleShape.Tail.bottom
 
     public var body: some View {
         let shown = String(bubble.text.prefix(bubble.visible(at: time)))
@@ -305,7 +349,7 @@ public struct SpeechBubble: View {
                 .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : Theme.Palette.ink)
             if bubble.style == .transcript {
                 Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: 15)
-                    .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
+                    .opacity(Theme.Motion.reduce || time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
             }
         }
         .lineLimit(7)
@@ -314,7 +358,7 @@ public struct SpeechBubble: View {
         .padding(.vertical, 9)
         .padding(.leading, 12 + (tailOnLeft ? 8 : 0))
         .padding(.trailing, 12 + (tailOnLeft ? 0 : 8))
-        .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft), material: .regularMaterial)
+        .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft, tail: tail), material: .regularMaterial)
         .opacity(bubble.opacity(at: time))
         .offset(y: -4 * (1 - bubble.opacity(at: time)))
         .accessibilityHidden(true)

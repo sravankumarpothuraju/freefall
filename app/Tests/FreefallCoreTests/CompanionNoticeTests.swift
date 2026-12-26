@@ -28,7 +28,7 @@ import Testing
 
     @Test func aLongModelErrorGetsAPlainLineAndTheCardKeepsTheReason() {
         let quota = "Task failed: ProviderError: HTTP 429 from api.example.com: rate limit reached for requests"
-        #expect(CompanionNotice.error(code: "task", message: quota).short == "The model is busy or out of quota")
+        #expect(CompanionNotice.error(code: "task", message: quota).short == "Model busy, or its limit is used up")
         let key = "Task failed: ProviderError: HTTP 401 from api.example.com: invalid api key provided [redacted]"
         let n = CompanionNotice.error(code: "task", message: key)
         #expect(n.short == "The model refused the key" && n.full == key + ". Re-enter the key in Settings > Models.")
@@ -69,10 +69,10 @@ import Testing
 
     @Test func theConnectionNoticesFitAndExplain() {
         let r = CompanionNotice.reconnecting(reason: "The network connection was lost.", attempt: 2, of: 5)
-        #expect(r.short == "Lost the brain. Reconnecting" && r.short.count <= 40)
+        #expect(r.short == "Connection lost. Trying again" && r.short.count <= 40)
         #expect(r.full.contains("The network connection was lost.") && r.full.contains("try 2 of 5"))
         let g = CompanionNotice.gaveUp(reason: "Could not connect to the server.", tries: 5)
-        #expect(g.short == "Can't reach the brain" && g.full.contains("after 5 tries") && g.full.contains("Settings > Brain"))
+        #expect(g.short == "Can't connect. Ask again to retry" && g.full.contains("after 5 tries") && g.full.contains("Settings > Brain"))
         #expect(CompanionNotice.reconnected.short == "Back online")
     }
 

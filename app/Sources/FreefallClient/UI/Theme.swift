@@ -16,6 +16,8 @@ public enum Theme {
         public static let canopy = dynamic(0xFF6233, 0xFF7246)
         public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
         public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
+        /// Orange words on a light orange or dark ground: readable at 12 pt.
+        public static let canopyText = dynamic(0xBF3A10, 0xFF9C73)
         public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
@@ -138,7 +140,7 @@ public enum BuddyState: String, CaseIterable, Sendable {
         case .thinking: return "Thinking"
         case .working: return "Working"
         case .waiting: return "Waiting for you"
-        case .paused: return "Paused"
+        case .paused: return "Stopped"  // nothing resumes: ask again
         case .error: return "Error"
         case .done: return "Done"
         }

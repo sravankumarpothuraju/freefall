@@ -83,6 +83,19 @@ extension InputMode {
     }
 }
 
+extension Step.Status {
+    /// For VoiceOver: the glyph alone says nothing.
+    var spoken: String {
+        switch self {
+        case .done: return "Done"
+        case .active: return "Working on it"
+        case .waiting: return "Waiting for your yes"
+        case .todo: return "Not started"
+        case .failed: return "Did not work"
+        }
+    }
+}
+
 /// 16 pt status glyph for a step or task.
 struct StepGlyph: View {
     let status: Step.Status
