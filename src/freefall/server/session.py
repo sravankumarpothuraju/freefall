@@ -826,6 +826,7 @@ class Session:
                 return wake_request(text) if wake else text
 
             app = self.target_app or (front if isinstance(front, str) else None)
+            core = core_run.wanted(self, user=True, provider=None, mode=None)
 
             def near(text):
                 said = part(text)
@@ -839,7 +840,9 @@ class Session:
 
             stt.hints = Hints(
                 sounds.listen_for(app),
-                settled=lambda text: not (said := part(text)) or self.clear_words(said, history),
+                # The core reads the words with the screen before it, so a word that
+                # sounds like another is its to judge: "send it" is not "Second tab".
+                settled=lambda text: core or not (said := part(text)) or self.clear_words(said, history),
                 command=lambda text: bool(said := part(text)) and self.is_command(said),
                 near=near,
                 request=part,

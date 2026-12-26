@@ -1094,7 +1094,8 @@ final class CoreStepper {
         for i in 0...20 {
             if i > 0 { try pause(0.04) }
             let at = root.focused ?? f
-            if at.value != before, Self.holds(at, text) { return true }
+            // Written over the same words: nothing to see, and right.
+            if at.value != before || StepNames.plain(before) == StepNames.plain(text), Self.holds(at, text) { return true }
         }
         return false
     }
