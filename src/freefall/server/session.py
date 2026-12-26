@@ -999,12 +999,15 @@ class Session:
                     else:
                         await self.emit("say", text="This one needs a click on Approve.")
                     return
-                if mic_off(words) or words == "stop listening" or (not running and words == "stop listening now"):
-                    # "Hey Freefall" opens it again. "mic off" on the wire closes
-                    # that too, until a click (talking to Claude).
+                if mic_off(words):
+                    # On the wire "mic off" closes "Hey Freefall" too, until a click.
+                    await self.emit("audio.heard", text="mic off", close=True)
+                    return
+                if words == "stop listening" or (not running and words == "stop listening now"):
+                    # "Hey Freefall" opens it again.
                     await self.emit("audio.heard", text="stop listening", close=True)
                     return
-                if words in {"stop", "cancel"}:
+                if is_stop(text):
                     await self.stop()
                     return
                 if self.who and answer_verdict(text) == "no":
@@ -1225,11 +1228,15 @@ class Session:
                     self.drop_audio()
                     self.audio_overflow = False
                     key = d.get("confirm_id")
-                    if (
-                        not d.get("discard") and isinstance(key, str) and key == self.audio_confirm
-                        and self.can_answer(key) and not transcribing
-                    ):
-                        self.transcription = asyncio.create_task(self.answer_audio(key, d.get("recording"), pcm))
+                    if d.get("discard") or not isinstance(key, str) or not self.can_answer(key):
+                        return
+                    recording = d.get("recording")
+                    if key == self.audio_confirm and not transcribing:
+                        self.transcription = asyncio.create_task(self.answer_audio(key, recording, pcm))
+                    else:
+                        # Not heard. The app waits for this recording's result
+                        # before it takes another answer to the same question.
+                        await self.emit("confirm.heard", confirm_id=key, verdict="unclear", recording=recording)
                     return
                 continuous = d.get("hands_free") is True
                 if continuous and (

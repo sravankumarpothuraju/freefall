@@ -11,6 +11,8 @@ private final class CountingMic: MicrophoneStreaming {
     var onChunk: ((Data) -> Void)?
     var onLevel: ((Double) -> Void)?
     var deviceID: UInt32?
+    var inputUID: String?
+    func reopen(on deviceID: UInt32?) {}
     private(set) var starts = 0
     func start() throws { starts += 1 }
     func stop() {}

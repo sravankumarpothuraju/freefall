@@ -12,8 +12,10 @@ private final class FakeMic: MicrophoneStreaming {
     var onLevel: ((Double) -> Void)?
     var deviceID: UInt32?
     var startError: Error?
+    var inputUID: String?
     private(set) var starts = 0
     private(set) var stops = 0
+    private(set) var reopened: [UInt32?] = []
 
     func start() throws {
         starts += 1
@@ -21,6 +23,8 @@ private final class FakeMic: MicrophoneStreaming {
     }
 
     func stop() { stops += 1 }
+
+    func reopen(on deviceID: UInt32?) { reopened.append(deviceID) }
 
     func emit(_ data: Data = Data([0, 0])) { onChunk?(data) }
 }
@@ -913,4 +917,89 @@ private func chunks(_ s: AppState, _ seconds: Double) {
     s.forgetVoice()
     #expect(!s.onlyMyVoice)
     s.wakeEnabled = false
+}
+
+// MARK: - Unplugged devices, sleep and lost connections
+
+@MainActor @Test func onlyLosingTheDeviceInUseReopensAnOpenMicrophone() {
+    for mode in ["wake", "hands-free", "talk", "live", "answer", "off", "paused"] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        mic.inputUID = "usb"
+        s.companion.microphoneUID = "usb"
+        switch mode {
+        case "wake": s.wakeEnabled = true
+        case "hands-free": s.startListening(sendOnPause: true)
+        case "talk": s.startListening()
+        case "live": s.setLive(true)
+        case "answer":
+            let m = s.overlay.model
+            m.requestConfirm(id: "pill", summary: "Open Notes", countdown: 5, voice: true)
+            m.advance(pointer: .zero, now: m.confirm!.start + 0.6)
+            #expect(s.answerID == "pill")
+        case "paused":
+            s.wakeEnabled = true
+            s.micClicked()
+        default: break
+        }
+        let open = mode != "off" && mode != "paused"
+        let stops = mic.stops
+        s.inputLost("other")
+        #expect(mic.reopened.isEmpty)
+        s.inputLost("usb")
+        #expect(mic.reopened == (open ? [nil] : []), "\(mode)")
+        #expect(mic.stops == stops)
+        #expect(s.waitingForWake == (mode == "wake"))
+        #expect(s.listening == ["hands-free", "talk"].contains(mode) && s.live == (mode == "live"))
+        #expect(s.handsFree == (mode == "hands-free") && (s.answerID != nil) == (mode == "answer"))
+        s.session = nil
+        s.live = false
+    }
+}
+
+@MainActor @Test func sleepAndLockReleaseTalkAndLive() async {
+    for name in [NSWorkspace.willSleepNotification, .init("com.apple.screenIsLocked")] {
+        for live in [false, true] {
+            let mic = FakeMic()
+            let s = watchState(mic)
+            let client = s.session!
+            #expect(s.observers.isEmpty)
+            if live { s.setLive(true) } else { s.startListening() }
+            #expect(!s.observers.isEmpty, "watched as soon as the microphone opens")
+            mic.emit()
+            let sent = client.connection.sentFrames
+            let center = NotificationCenter()
+            s.observeMic(center: center, distributed: center)
+            let late = mic.onChunk
+            center.post(name: name, object: nil)
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+            #expect(!s.listening && !s.live && mic.stops == 1 && s.observers.isEmpty)
+            late?(Data([0, 0]))
+            #expect(client.connection.sentFrames == sent)
+            let events = client.connection.sentEvents
+            s.releaseTalkKey()  // the keys come up later: nothing to send
+            #expect(client.connection.sentEvents == events && mic.stops == 1)
+            #expect(s.overlay.model.state == .idle)
+        }
+    }
+}
+
+@MainActor @Test func aTaskCutOffByTheConnectionDoesNotBlockTheWakePhrase() {
+    let enabled = HistoryStore.enabled
+    HistoryStore.enabled = false
+    defer { HistoryStore.enabled = enabled }
+    for replaced in [false, true] {
+        let s = wakeState(FakeMic())
+        s.scheduleReconnect = { _, _ in }
+        s.brainSession = "a"
+        let start = Date(timeIntervalSinceNow: -5)
+        s.tasks = [TaskRecord(id: "t", run: "a/1", title: "Open Notes", state: "active", started: start, mode: "dryRun"),
+                   TaskRecord(id: "d", run: "a/0", title: "Done", state: "done", started: start, ended: start, mode: "dryRun")]
+        if replaced { s.session = ClientSession(config: SessionConfig()) } else { s.session!.events.disconnected("gone") }
+        #expect(s.current == nil)
+        #expect(s.tasks.map(\.state) == ["stopped", "done"])
+        #expect(s.tasks[0].notes == [TaskBook.disconnectedNote] && s.tasks[0].duration >= 5)
+        #expect(s.tasks[1].notes.isEmpty)
+        s.session = nil
+    }
 }

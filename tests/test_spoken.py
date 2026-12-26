@@ -84,7 +84,7 @@ def test_answer_never_becomes_a_task(case):
             s.resolve("pill", False)
         if s.transcription:
             await s.transcription
-        if case in {"yes", "no", "yes later", "quiet"}:
+        if case in {"yes", "no", "yes later", "quiet", "before"}:  # "before": sound from before the question is no answer
             result = case if case in {"yes", "no"} else "unclear"
             s.emit.assert_awaited_once_with("confirm.heard", confirm_id="pill", recording="r", verdict=result)
         else:
@@ -161,7 +161,7 @@ def test_session_controls_and_busy_speech():
     async def run():
         s = session()
         s.stop = AsyncMock()
-        for text in ("cancel this", "stop please", "mic off", "stop listening now", "open Notes", "[noise]"):
+        for text in ("cancel this", "mic off", "stop listening now", "open Notes", "[noise]"):
             s.emit.reset_mock()
             await s.listen(b"", transcript=text, continuous=True, busy=True)
             # The task ended meanwhile: a new request runs, a late "stop" has nothing to stop.
@@ -175,12 +175,17 @@ def test_session_controls_and_busy_speech():
         s.emit.assert_not_awaited()
         s.start.assert_not_awaited()
         s.stop.assert_not_awaited()
-        for text in ("Stop!", "cancel"):
+        said = ("Stop!", "cancel", "stop, please", "Stop, stop.", "arrête", "रुको")
+        for text in said:
             await s.listen(b"", transcript=text, continuous=True, busy=True)
-        assert s.stop.await_count == 2
+        assert s.stop.await_count == len(said)
+        await s.listen(b"", transcript="stop the timer", continuous=True, busy=True)
+        assert s.stop.await_count == len(said)
+        s.start.assert_awaited_once_with("stop the timer", user=True)
+        s.start.reset_mock()
         for text in ("stop listening", "stop listening now", "mic off"):
             await s.listen(b"", transcript=text, continuous=True, busy=text == "stop listening")
-            s.emit.assert_awaited_with("audio.heard", text="stop listening", close=True)
+            s.emit.assert_awaited_with("audio.heard", text="mic off" if text == "mic off" else "stop listening", close=True)
         s.memory = True
         s._history.append((s.clock.now(), s.mode, "open", "Which one?", True))
         await s.listen(b"", transcript="the first", continuous=True, busy=True)

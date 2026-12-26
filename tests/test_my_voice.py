@@ -147,7 +147,7 @@ def test_only_my_voice_starts_something(pcm, on, starts):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("text", ["stop", "cancel", "mic off"])
+@pytest.mark.parametrize("text", ["stop", "cancel", "stop, please", "mic off"])
 def test_stop_works_from_any_voice_and_without_a_profile(text):
     async def run():
         for ready in (False, True):
@@ -156,7 +156,7 @@ def test_stop_works_from_any_voice_and_without_a_profile(text):
             s = session(text)
             await say(s, OTHER)
             assert s.stop.await_count == (text != "mic off")
-            assert text != "mic off" or s.sent == [("audio.heard", {"text": "stop listening", "close": True})]
+            assert text != "mic off" or s.sent == [("audio.heard", {"text": "mic off", "close": True})]
             s.start.assert_not_awaited()
 
     asyncio.run(run())
@@ -347,5 +347,36 @@ def test_identity_retries_use_only_same_question_audio(reply):
         await s.transcription
         s.start.assert_awaited_once_with("add three blank lines", user=True)
         assert s.unsure_yes == ("", [])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("late, discard, key, told", [
+    ("transcribing", False, "pill", True), ("early audio", False, "pill", True),
+    ("transcribing", True, "pill", False), ("transcribing", False, "other", False),
+])
+def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard, key, told):
+    """Or the app waits for its result and takes no second answer."""
+
+    async def run():
+        s = session("yes", on=False)
+        pending = s.pending["pill"] = asyncio.get_running_loop().create_future()
+        if late == "transcribing":
+            s.voice_confirm = "pill"
+            s.transcription = asyncio.create_task(asyncio.sleep(60))
+        before = s.transcription
+        await s.receive(HEADER.pack(2, 0, 1) + ME)
+        s.voice_confirm = "pill"
+        end = {"confirm_id": key, "recording": "r", "discard": discard}
+        await s.receive(json.dumps({"type": "input.audio.end", "data": end}))
+        assert s.sent == ([("confirm.heard", {"confirm_id": "pill", "verdict": "unclear", "recording": "r"})] if told else [])
+        assert s.transcription is before and not s.audio and not pending.done()
+        if before:
+            before.cancel()
+        s.transcription = None
+        await s.receive(HEADER.pack(2, 0, 2) + ME)
+        await s.receive(json.dumps({"type": "input.audio.end", "data": {"confirm_id": "pill", "recording": "r2"}}))
+        await s.transcription
+        assert s.sent[-1] == ("confirm.heard", {"confirm_id": "pill", "verdict": "yes", "recording": "r2"})
 
     asyncio.run(run())

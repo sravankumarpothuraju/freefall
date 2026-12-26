@@ -338,6 +338,7 @@ public final class ClientSession {
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
+        dropFallback()
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
@@ -545,6 +546,8 @@ public final class ClientSession {
 
         func begin(keeping on: Bool) { lock.withLock { pcm = Data(); keeping = on } }
         func end() { lock.withLock { keeping = false } }
+        /// Drops a finished recording; one still being made is kept.
+        func forget() { lock.withLock { if !keeping { pcm = Data() } } }
         func keep(_ chunk: Data) {
             lock.withLock {
                 if keeping, pcm.count + chunk.count <= SpeechFallback.maxBytes { pcm.append(chunk) }
@@ -559,6 +562,16 @@ public final class ClientSession {
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
     var saidOnDeviceNotice = false
+    /// The recording Apple's speech is working on, if any.
+    private var fallback: Task<Void, Never>?
+    var fallbackGrace = SpeechFallback.grace
+
+    /// Its transcript must not become a request any more.
+    private func dropFallback() {
+        fallback?.cancel()
+        fallback = nil
+        talk.forget()
+    }
 
     /// The brain could not transcribe this recording (`speech_fallback`):
     /// Apple's on-device speech tries the copy kept on this Mac. The text goes
@@ -571,10 +584,15 @@ public final class ClientSession {
                                                  locale: locale, hasAudio: !pcm.isEmpty)
         var text: String?
         if choice == .appleOnDevice, let recognizer {
-            text = try? await recognizer.transcribe(pcm, locale: locale)
+            text = try? await SpeechFallback.transcribe(pcm, with: recognizer, locale: locale,
+                                                        within: Double(pcm.count) / 48_000 + fallbackGrace)
         }
         let heard = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        await MainActor.run { self.finishOnDevice(heard, after: e) }
+        await MainActor.run {
+            // Stop, a new recording or a closed session came first.
+            guard !Task.isCancelled else { return }
+            self.finishOnDevice(heard, after: e)
+        }
     }
 
     func finishOnDevice(_ text: String, after e: ErrorEvent) {
@@ -596,6 +614,7 @@ public final class ClientSession {
 
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk(keepForFallback: Bool = true) {
+        dropFallback()
         talk.begin(keeping: keepForFallback && config.onDeviceSpeech != nil)
     }
 
@@ -608,6 +627,7 @@ public final class ClientSession {
             return
         }
         talk.end()
+        if recording.discard == true { talk.forget() }
         let p = Displays.pointer
         if recording.confirm_id == nil && recording.discard != true && recording.busy != true {
             voiceRequest = true
@@ -1080,7 +1100,8 @@ public final class ClientSession {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
                     let pcm = talk.take()
                     if !pcm.isEmpty {
-                        Task { await self.transcribeOnDevice(pcm, after: e) }
+                        fallback?.cancel()
+                        fallback = Task { await self.transcribeOnDevice(pcm, after: e) }
                         return
                     }
                 }
@@ -1562,6 +1583,7 @@ public final class ClientSession {
         if scope == .escape {
             stopped = true
             voiceRequest = false
+            dropFallback()
             voice.flush()
             escapePressed()
         }
