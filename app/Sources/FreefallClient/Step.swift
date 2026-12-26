@@ -610,7 +610,7 @@ final class CoreStepper {
         var names: [String] = [], more = 0
         if let f = root.focused, !f.isText,
            let on = [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute].lazy.compactMap({ f.attr($0) as? [AXUIElement] }).first(where: { !$0.isEmpty }) {
-            names = on.prefix(3).map { String(words(in: AXNode($0)).prefix(60)) }.filter { !$0.isEmpty }
+            names = on.prefix(3).map { String(words(in: AXNode($0)).components(separatedBy: " · ")[0].prefix(80)) }.filter { !$0.isEmpty }
             more = names.isEmpty ? 0 : on.count - names.count
         }
         if names.isEmpty, let w = root.node(kAXFocusedWindowAttribute) {
