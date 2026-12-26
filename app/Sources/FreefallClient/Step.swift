@@ -21,6 +21,7 @@ final class CoreStepper {
     private var menuCache: [pid_t: (at: Date, items: [MenuItem])] = [:]
     private var count = 0
     private var ownCopies = 0  // clipboard changes made to paste, and taken back
+    private var quick = false  // `open` of the app already in front: little to wait for
     private var ticked: AXNode?  // the menu item just chosen, if it was on already
 
     init(executor: Executor) {
@@ -40,6 +41,7 @@ final class CoreStepper {
         let nodes: [Int: (node: AXNode, role: String, name: String, inDialog: Bool)]
         let focus: AXNode?
         let lines: StepLines?
+        var caret = 0  // its line
     }
 
     struct MenuItem {
@@ -53,6 +55,7 @@ final class CoreStepper {
     enum Refused: Error {
         case failed(String)
         case ask(String)
+        case already  // it was so before
     }
 
     // MARK: - reading
@@ -216,7 +219,7 @@ final class CoreStepper {
         }
         if state.elements.count < 4, state.text == nil, state.layer == nil { state.thin = true }
         state.menus = menuNames(root, pid)
-        remember(Seen(id: id, pid: pid, nodes: nodes, focus: focus, lines: lines))
+        remember(Seen(id: id, pid: pid, nodes: nodes, focus: focus, lines: lines, caret: state.text?.caret ?? 0))
         return (state, nil)
     }
 
@@ -241,7 +244,7 @@ final class CoreStepper {
 
     private func remember(_ s: Seen) {
         states.append(s)
-        if states.count > 6 { states.removeFirst() }
+        if states.count > 16 { states.removeFirst() }
     }
 
     private func walk(_ start: AXNode, bounds: CGRect?, dialog: Bool, focus: AXNode?, into state: inout CoreState,
@@ -433,11 +436,14 @@ final class CoreStepper {
             executor.injected.begin()
             defer { executor.injected.end() }
             ticked = nil
+            quick = false
             do {
                 r.unchecked = try act(line, state: q.state, mapping: mapping, stop: stop, alive: alive) ? nil : true
-                let wait = ["open": 2.5, "window": 0.2, "text": 0.2, "type": 0.35][line.verb] ?? 0.7
+                let wait = ["open": quick ? 0.5 : 2.5, "window": 0.2, "text": 0.2, "type": 0.35][line.verb] ?? 0.7
                 settle(from: before, first: wait, alive: alive)
-                if let ticked, Self.isTicked(ticked) { r.ticked = true }
+                if let ticked, Self.isTicked(ticked) { r.already = true }
+            } catch Refused.already {
+                r.already = true
             } catch Refused.ask(let what) {
                 r.ok = false
                 r.ask = what
@@ -471,7 +477,11 @@ final class CoreStepper {
         let root = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(root.element, 1.5)
         if l.verb != "open", l.verb != "window" {
+            guard state == nil || seen != nil else { throw Refused.failed("the screen it was written for is too old") }
             guard seen == nil || seen!.pid == pid else { throw Refused.failed("another app came to the front") }
+            // The executor holds keys to the app it opened last. This line was
+            // written, judged and maybe approved for the app in front.
+            if let held = executor.openedApp, held.pid != pid { executor.forgetOpenedApp() }
             if Self.isVault(app, title: root.node(kAXFocusedWindowAttribute)?.title ?? "") { throw Refused.failed("this app holds passwords; the user must do it") }
         }
         // A yes is good once, for this question on this window and dialog.
@@ -479,6 +489,7 @@ final class CoreStepper {
         // mark only counts where the action does not say itself what it does.
         func ask(_ what: String, risk: Bool, context: String, clear: Bool = false) throws {
             guard risk || (l.risky == true && !clear) else { return }
+            let what = what + (l.verb == "menu" || l.verb == "keys" && (l.keys?.count ?? 0) > 1 ? target(root) : "")
             let w = root.node(kAXFocusedWindowAttribute)
             let now = Asked(what: what, pid: pid, window: w?.element,
                             context: (w?.attr(kAXDocumentAttribute) as? String ?? "") + "\n" + context)
@@ -497,18 +508,26 @@ final class CoreStepper {
             guard let r = Read(node), r.role == role || role == "AXSecureTextField" else { throw Refused.failed("#\(l.n!) is gone") }
             if Self.listed.contains(role), !own.isEmpty, !r.name.isEmpty, r.name != own, r.role != "AXRow", r.role != "AXCell",
                r.subrole != "AXCloseButton", !own.hasSuffix("this window"), role != "AXStaticText" { throw Refused.failed("#\(l.n!) changed to \"\(r.name)\"") }
+            // A list that was sorted anew has another row in this place.
+            if Self.rows.contains(role), r.name.isEmpty, !own.isEmpty {
+                let now = words(in: node)
+                if !now.hasPrefix(own.prefix(20)) { throw Refused.failed("#\(l.n!) changed to \"\(now.prefix(80))\"") }
+            }
             let around = inDialog ? ElementContext.inheritedDialogText(node) : ""
             let content = AXNode.textRoles.contains(role) || (Self.rows.contains(role) || r.subrole == "AXTabButton") && !inDialog
-            let risk = !content && (StepRisk.word(in: own, dialog: inDialog) != nil
+            let item = role == "AXMenuItem"
+            let risk = !content && (StepRisk.word(in: own, dialog: inDialog) != nil || (item && StepRisk.inMenu([own]))
                 || (inDialog && !Self.isWayOut(own) && StepRisk.word(in: around, dialog: true) != nil)
                 || (inDialog && own.isEmpty && AXNode.pressRoles.contains(role)))
             try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,
-                    clear: Self.isWayOut(own) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
+                    clear: Self.isWayOut(own) || (item && StepRisk.harmless([own])) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
             try go()
             if r.role.isEmpty == false, AXNode.textRoles.contains(r.role) {
                 if !node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
                 return true
             }
+            // Icons in a list have a press too, but only a real double click opens them.
+            if l.times == 2, !inDialog, !AXNode.pressRoles.contains(role), !item { try click(node, root, pid, times: 2); return true }
             if node.actions.contains(kAXPressAction), node.press() { return true }
             try click(node, root, pid, times: Self.rows.contains(role) && inDialog == false && (l.times ?? 1) == 2 ? 2 : 1)
             return true
@@ -566,6 +585,7 @@ final class CoreStepper {
             guard let what = l.target, !what.isEmpty else { throw Refused.failed("open what?") }
             try gate("Open \(what)", risk: false)
             try go()
+            let was = app.processIdentifier
             let out = executor.execute(.open(target: what), mapping: nil)
             if out.ok {
                 var app: String?
@@ -573,6 +593,7 @@ final class CoreStepper {
                 else if case .app(let p)? = executor.resolveOpen(what) { app = p }
                 for _ in 0..<60 where app.flatMap({ executor.runningPID($0) }) == nil && app != nil { try go(); Thread.sleep(forTimeInterval: 0.1) }
                 if let app, let id = executor.runningPID(app), !front(id) { throw Refused.failed("\(what) opened, but it did not come to the front") }
+                quick = app.flatMap { executor.runningPID($0) } == was && !what.contains("://")
                 return true
             }
             // macOS can keep an app behind; Accessibility can bring it forward.
@@ -581,6 +602,23 @@ final class CoreStepper {
 
         default: throw Refused.failed("unknown tool \(l.verb)")
         }
+    }
+
+    /// What a menu item or shortcut would act on, for the question: the selected
+    /// things, else the window. A yes is good only while this stays the same.
+    private func target(_ root: AXNode) -> String {
+        var names: [String] = [], more = 0
+        if let f = root.focused, !f.isText,
+           let on = [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute].lazy.compactMap({ f.attr($0) as? [AXUIElement] }).first(where: { !$0.isEmpty }) {
+            names = on.prefix(3).map { String(words(in: AXNode($0)).prefix(60)) }.filter { !$0.isEmpty }
+            more = names.isEmpty ? 0 : on.count - names.count
+        }
+        if names.isEmpty, let w = root.node(kAXFocusedWindowAttribute) {
+            // Without the signs some titles animate.
+            let title = w.title.split { !$0.isLetter && !$0.isNumber && !"._-".contains($0) }.joined(separator: " ")
+            if !title.isEmpty { names = [String(title.prefix(80))] }
+        }
+        return names.isEmpty ? "" : ": " + names.joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
     }
 
     /// The button that leaves a dialog without doing anything.
@@ -725,6 +763,9 @@ final class CoreStepper {
             }
             // Return in a message box sends it: its window has the button for that.
             if target.isEmpty, isText, let send = sendButton(near: f) { return ("Press \(shown) (\(send)) in \(app)", true) }
+            // Many message boxes have no such button. They are low, and belong to no file.
+            if target.isEmpty, r.role == "AXTextArea", dialog.isEmpty, (window?.attr(kAXDocumentAttribute) as? String ?? "").isEmpty,
+               let h = r.frame?.height, h < 160 { return ("Press \(shown) in \(app) (it may send the message)", true) }
         }
         // On a Mac, Return can press the window's default button though another one has the focus: name both.
         if key == "return", AXNode.pressRoles.contains(r.role), let b = window?.node(kAXDefaultButtonAttribute).flatMap(Read.init), b.name != own {
@@ -829,6 +870,7 @@ final class CoreStepper {
             leave()
             throw Refused.failed("\(shown) holds more items, continue the path with one of: \(inside.prefix(60).joined(separator: " | "))")
         }
+        if !item.enabled, Self.isTicked(item) { leave(); throw Refused.already }
         if !item.enabled { leave(); throw Refused.failed("\(shown) is greyed out: there is nothing for it to do now, or it is so already") }
         do { try gate("Menu \(shown) in \(app)", StepRisk.inMenu(full), StepRisk.harmless(full)) } catch { leave(); throw error }
         try go()
@@ -858,24 +900,29 @@ final class CoreStepper {
         let before = isText ? f.value : nil
         try go()
         if many || text.utf16.count > 120 {
-            try paste(text, go: go)
+            try paste(text, go: go) { Self.holds(root.focused ?? f, text) }
         } else {
             let out = executor.execute(.type(text: text), mapping: nil)
             guard out.ok else { throw Refused.failed(out.error ?? "typing failed") }
         }
         guard let before else { return !isText }
-        let want = Executor.normalizeAXText(text)
         for _ in 0..<20 {
             Thread.sleep(forTimeInterval: 0.04)
-            let now = Executor.normalizeAXText((root.focused ?? f).value ?? "")
-            if now != Executor.normalizeAXText(before), now.contains(want) { return true }
+            let at = root.focused ?? f
+            if at.value != before, Self.holds(at, text) { return true }
         }
-        if let now = (root.focused ?? f).value, now != before { return true }  // the app changed it (closing brackets); the state shows it
         return false
     }
 
+    /// The text is in it. Apps indent and wrap as they like.
+    private static func holds(_ field: AXNode, _ text: String) -> Bool {
+        let bare = { (s: String) in s.filter { !$0.isWhitespace } }
+        return bare(field.value ?? "").contains(bare(text))
+    }
+
     /// Through the clipboard, which gets back what it held.
-    private func paste(_ text: String, go: () throws -> Void) throws {
+    /// `landed`: whether it arrived, where that can be read.
+    private func paste(_ text: String, go: () throws -> Void, landed: () -> Bool) throws {
         let board = NSPasteboard.general, before = board.changeCount
         let old = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
             let copy = NSPasteboardItem()
@@ -889,7 +936,11 @@ final class CoreStepper {
         board.writeObjects([item])
         let mine = board.changeCount
         defer {
-            Thread.sleep(forTimeInterval: 0.35)  // apps read it a moment later
+            // Apps read it a moment later, a busy one much later: it must not get the old one.
+            let start = Date()
+            Thread.sleep(forTimeInterval: 0.1)
+            while !landed(), Date().timeIntervalSince(start) < 1.5 { Thread.sleep(forTimeInterval: 0.05) }
+            Thread.sleep(forTimeInterval: 0.1)
             if board.changeCount == mine {
                 board.clearContents()
                 if !old.isEmpty { board.writeObjects(old) }
@@ -921,6 +972,9 @@ final class CoreStepper {
         let deletes = l.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
             && to >= from && (from...to).contains { !now.line($0).trimmingCharacters(in: .whitespaces).isEmpty }
         try gate(deletes && from == to ? "Delete line \(from)" : "\(deletes ? "Delete" : "Change") lines \(from) to \(to)", deletes)
+        if let new = l.text, !new.isEmpty, to >= from, let n = old.cut(from...to, caret: seen.caret) {
+            throw Refused.failed("line \(n) is longer than shown here; \"text at \(n)\" shows all of it, then write it")
+        }
         try go()
         guard l.text != nil else {
             let all = NSRange(location: now.starts[from - 1], length: caret ? 0 : now.range(to).upperBound - now.starts[from - 1])
@@ -928,7 +982,7 @@ final class CoreStepper {
             return true
         }
         let want = now.applying(edit)
-        if want == value { throw Refused.failed("the lines are already like that") }
+        if want == value { throw Refused.already }
         guard select(edit.range, field, now, alive) else { throw Refused.failed("the lines could not be selected") }
         try go()
         func done(_ tries: Int) -> Bool {
@@ -940,12 +994,12 @@ final class CoreStepper {
         }
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, edit.text), done(6) { return true }
         // Say it once more only when the first way changed nothing.
-        guard field.readValue() == value else { throw Refused.failed("the edit came out different; look at the lines") }
+        guard field.readValue() == value else { return false }  // it came out different; the state shows how
         guard field.readRange() == edit.range || select(edit.range, field, now, alive) else { throw Refused.failed("the selection moved") }
         if edit.text.isEmpty {
             _ = executor.execute(.press(keys: ["delete"]), mapping: nil)
         } else {
-            try paste(edit.text, go: go)
+            try paste(edit.text, go: go) { field.readValue() != value }
         }
         if done(20) { return true }
         guard let v = field.readValue() else { return false }

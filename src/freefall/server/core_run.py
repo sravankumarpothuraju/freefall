@@ -17,6 +17,7 @@ from ..types import Message
 STEP_S = 25.0
 ASK_S = 60
 TASK_S = 240.0  # includes the time a question waits
+NOT_DONE = re.compile(r" -> (?:failed|not run|not yet|nothing changed|the user said no|it did not happen|it is so)")
 KEPT = 6  # earlier requests the model is told about
 KEPT_S = 1800.0
 # Money leaves the account: a click, never a voice.
@@ -97,14 +98,24 @@ class CoreRun:
         notes = memory_hint(self.s.memory) if self.s.memory else ""
         core = Core(self.step, self.think, self.approve, self.picture, self.log, self.history(), notes)
         t0 = time.perf_counter()
-        with acting():  # one run at a time acts on this computer
-            async with asyncio.timeout(TASK_S):
-                out = await core.run(self.t.title)
+        out = Outcome("stopped")
+        try:
+            with acting():  # one run at a time acts on this computer
+                async with asyncio.timeout(TASK_S):
+                    out = await core.run(self.t.title)
+        finally:
+            # Also after a stop or an error: "undo that" means what did run.
+            self.remember(core, out)
         self.log("core_end", request=self.t.title, status=out.status, text=out.text, rounds=out.rounds, asks=self.asks,
                  steps=out.steps, ms=round((time.perf_counter() - t0) * 1000))
-        did = "; ".join(x.split(" -> ")[0] for x in out.steps) or "nothing"
-        self.s.core_history.append((self.s.clock.now(), f"{self.t.title!r}: {out.status}. Lines: {did[:600]}. Told the user: {out.text[:200]}"))
         return out
+
+    def remember(self, core: Core, out: Outcome) -> None:
+        did = "; ".join(x.split(" -> ")[0] for x in core.steps if " -> " in x and not NOT_DONE.search(x)) or "nothing"
+        self.s.core_history.append((
+            self.s.clock.now(),
+            f"{self.t.title!r}: {out.status}, in {core.app or 'no app'}. Lines: {did[:600]}. Told the user: {out.text[:200]}",
+        ))
 
 
 async def plan(s, t) -> None:

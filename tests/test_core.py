@@ -235,7 +235,7 @@ def test_a_menu_item_that_was_on_already_counts_as_done():
 
     async def ticked(line, state_id):
         got = await step(line, state_id)
-        return {**got, "ticked": True} if line else got
+        return {**got, "already": True} if line else got
 
     mac.step = ticked
     out = run(core(mac, [['menu "View > as List"\ndone'], ["done"]]))

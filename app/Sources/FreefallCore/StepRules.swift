@@ -46,7 +46,7 @@ public struct CoreResult: Codable, Equatable, Sendable {
     /// It acted, but the app shows too little to check it.
     public var unchecked: Bool?
     /// The menu item had its tick before and after: that choice was already on.
-    public var ticked: Bool?
+    public var already: Bool?
     public var state: CoreState?
     public var ms: Int?
     public init(_ id: String, ok: Bool, error: String? = nil, ask: String? = nil, state: CoreState? = nil) {
@@ -306,11 +306,23 @@ public struct StepLines: Equatable, Sendable {
     public func applying(_ e: Edit) -> String { (text as NSString).replacingCharacters(in: e.range, with: e.text) }
 
     /// About `span` lines around the caret, for the state.
-    public func around(caret: Int, selected: NSRange, span: Int = 40, lineLimit: Int = 240) -> CoreText {
+    /// How much of a line the state shows: a paragraph can be one long line, and
+    /// near the caret it is the one being edited.
+    public static func shown(_ n: Int, caret: Int) -> Int { abs(n - caret) <= 2 ? 3000 : 240 }
+
+    /// The first of these lines that the state only showed the start of.
+    public func cut(_ lines: ClosedRange<Int>, caret: Int) -> Int? {
+        lines.first { $0 <= count && line($0).count > Self.shown($0, caret: caret) }
+    }
+
+    public func around(caret: Int, selected: NSRange, span: Int = 40) -> CoreText {
         let c = number(at: min(caret, length))
         let first = max(1, min(c - span / 2, count - span + 1)), last = min(count, first + span - 1)
-        let cut = { (s: String) in s.count > lineLimit ? String(s.prefix(lineLimit)) + "…" : s }
-        var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: (first...last).map { cut(line($0)) })
+        let cut = { (n: Int) -> String in
+            let s = self.line(n), most = Self.shown(n, caret: c)
+            return s.count > most ? String(s.prefix(most)) + "…" : s
+        }
+        var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: (first...last).map(cut))
         if selected.length > 0, selected.location + selected.length <= length {
             t.selected = [number(at: selected.location), number(at: selected.location + selected.length)]
             t.selection = String((text as NSString).substring(with: selected).prefix(200))
