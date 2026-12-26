@@ -327,6 +327,7 @@ public final class OverlayController {
             ) { [weak self] _ in
                 self?.drawing.rebuild()
                 self?.rebuild()
+                self?.wake()
             }
         }
     }

@@ -290,3 +290,12 @@ def test_a_long_line_shown_whole_after_the_caret_moved_is_no_change():
     whole = "word " * 100
     assert _same_line(whole, whole[:240] + "…") and _same_line(whole[:240] + "…", whole)
     assert not _same_line("new " + whole, whole[:240] + "…") and not _same_line("a", "a…")
+
+
+def test_the_words_of_a_question_are_no_yes():
+    from freefall.server.spoken import answer_verdict
+
+    q = 'Press "Delete" (Are you sure you want to delete "Notes"?) in Finder'
+    assert answer_verdict("are you sure", q) != "yes"
+    assert answer_verdict("press ok", 'Press "OK" in Finder?') != "yes"
+    assert answer_verdict("yes", q) == answer_verdict("yes delete it", q) == answer_verdict("okay", q) == answer_verdict("sure", q) == "yes"

@@ -25,9 +25,14 @@ import Testing
         woke = 0
         m.setMicLevel(0.5)
         #expect(woke == 1 && !m.resting(pointer: p, now: t))
+        run(1, at: p)
         m.setMicLevel(0)
+        run(2, at: p)
+        #expect(m.resting(pointer: p, now: t))  // the level falls all the way
         m.requestConfirm(id: "c", summary: "Delete", countdown: 30)
         #expect(!m.resting(pointer: p, now: t))  // it counts down
+        m.showNotice("Paused")
+        #expect(m.confirm != nil)  // a notice is no answer
         m.answerConfirm(false)
         for s in [BuddyState.listening, .thinking, .working] {
             m.set(state: s)

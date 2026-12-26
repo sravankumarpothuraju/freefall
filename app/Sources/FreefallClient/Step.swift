@@ -24,11 +24,14 @@ final class CoreStepper {
     private var stop = DispatchSemaphore(value: 0)
     private var count = 0
     private var ownCopies = 0  // clipboard changes made to paste, and taken back
+    private var owed: (copy: Int, restore: () -> Int)?  // after a stop: the old clipboard, still to give back
+    private let queue: DispatchQueue  // `run` is called here
     private var quick = false  // `open` of the app already in front: little to wait for
     private var ticked: AXNode?  // the menu item just chosen, if it was on already
 
-    init(executor: Executor) {
+    init(executor: Executor, queue: DispatchQueue = .main) {
         self.executor = executor
+        self.queue = queue
         // Accessibility knows who is in front at once; NSWorkspace can lag by
         // seconds, and an app that had come forward was reported as still behind.
         // Without it every element waits up to 6 s for an app that hangs.
@@ -662,8 +665,7 @@ final class CoreStepper {
                 func first(_ s: String) -> String { s.components(separatedBy: " · ")[0] }
                 if first(now) != first(own) { throw Refused.failed("#\(l.n!) changed to \"\(now.prefix(80))\"") }
             }
-            let around = (inDialog ? ElementContext.inheritedDialogText(node) : "")  // a countdown must not undo a yes
-                .replacingOccurrences(of: #"\d+(?= ?(s|sec|seconds?|min|minutes?)\b)"#, with: "some", options: .regularExpression)
+            let around = inDialog ? Self.dialogText(node) : ""
             let content = AXNode.textRoles.contains(role) || (Self.rows.contains(role) || r.subrole == "AXTabButton") && !inDialog
             let item = role == "AXMenuItem"
             // A web page's own words: a title with "delete" in it deletes nothing.
@@ -862,7 +864,7 @@ final class CoreStepper {
         if hit?.isSecure == true, hit?.isText == true { throw Refused.failed("that is a password field") }
         let r = hit.flatMap(Read.init)
         let own = r.map { $0.name.isEmpty ? (hit?.value.map { String($0.prefix(80)) } ?? "") : $0.name } ?? ""
-        let dialog = hit.map { ElementContext.inheritedDialogText($0) } ?? ""
+        let dialog = hit.map(Self.dialogText) ?? ""
         // Nobody can tell what an unnamed place does: ask.
         let quiet = r.map { AXNode.textRoles.contains($0.role) || Self.rows.contains($0.role) } ?? false
         try gate("Press \(own.isEmpty ? "a place without a name" : "\"\(own)\"") in \(app)",
@@ -933,7 +935,7 @@ final class CoreStepper {
             let last = (f.value ?? "").split(separator: "\n").last.map(String.init) ?? ""
             return ("Run \"\(last.trimmingCharacters(in: .whitespaces).suffix(100))\" in \(app)", true)
         }
-        let dialog = ElementContext.inheritedDialogText(f)
+        let dialog = Self.dialogText(f)
         let window = f.node(kAXWindowAttribute) ?? root.node(kAXFocusedWindowAttribute)
         var target = isText || Self.rows.contains(r.role) || r.role == "AXList" || r.role == "AXTable" || r.role == "AXOutline" ? "" : own
         if key == "return", !AXNode.pressRoles.contains(r.role) {
@@ -1087,7 +1089,7 @@ final class CoreStepper {
                 return at.value != before && Self.holds(at, text)
             }
         } else {
-            let out = executor.execute(.type(text: text), mapping: nil)
+            let out = executor.execute(.type(text: text), mapping: nil, stillAimed: alive)
             guard out.ok else { throw Refused.failed(out.error ?? "typing failed") }
         }
         guard let before else { return !isText }
@@ -1113,10 +1115,24 @@ final class CoreStepper {
         return want.isEmpty || bare(value).contains(want)
     }
 
+    /// The words of the dialog around it. A countdown must not undo a yes.
+    private static func dialogText(_ node: AXNode) -> String {
+        ElementContext.inheritedDialogText(node)
+            .replacingOccurrences(of: #"\d+(?= ?(s|sec|seconds?|min|minutes?)\b)"#, with: "some", options: .regularExpression)
+    }
+
+    /// Gives the clipboard back after a stop, if that is still to do.
+    private func giveBack() {
+        guard let o = owed else { return }
+        owed = nil
+        ownCopies += o.restore()
+    }
+
     /// Through the clipboard, which gets back what it held.
     /// `landed`: whether it arrived, where that can be read.
     private func paste(_ text: String, go: () throws -> Void, most: Double = 1.5, landed: () -> Bool) throws {
         var sent = false
+        giveBack()
         let board = NSPasteboard.general, before = board.changeCount
         let old = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
             let copy = NSPasteboardItem()
@@ -1144,7 +1160,12 @@ final class CoreStepper {
                 while alive(), !landed(), Date().timeIntervalSince(start) < most { try? pause(0.05) }
                 try? pause(0.1)
             }
-            if alive() || !sent { ownCopies += restore() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { _ = restore() } }
+            if alive() || !sent { ownCopies += restore() } else {
+                owed = (mine, restore)
+                queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    if self?.owed?.copy == mine { self?.giveBack() }
+                }
+            }
         }
         try go()
         let out = executor.execute(.press(keys: ["cmd", "v"]), mapping: nil)
@@ -1204,7 +1225,7 @@ final class CoreStepper {
             try go()
             _ = executor.execute(.press(keys: ["delete"]), mapping: nil)
         } else {
-            try paste(edit.text, go: go) { field.readValue() != value }
+            try paste(edit.text, go: go) { field.readValue().map { $0 != value } ?? false }  // nil: too busy to say
         }
         if done(20) { return true }
         guard let v = field.readValue() else { return false }

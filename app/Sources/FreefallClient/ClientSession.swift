@@ -449,6 +449,7 @@ public final class ClientSession {
         framesHeld = nil
         lastCaptureFailure = nil
         lastState = nil
+        lastFocus = nil  // a read that ended during the rest is old
         publishState(force: true)  // before the request itself
         startStateReports()
         if config.captureEnabled { resumeCapture() }
@@ -524,7 +525,7 @@ public final class ClientSession {
                 self?.events.log(e)
                 if e.contains("target app exited") { self?.capturing = false }
                 if e == ScreenCapturer.needsAccessibility {
-                    self?.overlay?.model.showError("Allow Accessibility to share the screen")
+                    self?.overlay?.model.showNotice("Allow Accessibility to share the screen")
                     self?.events.error(ErrorEvent(code: "accessibility", message: e))
                 }
             }
@@ -561,7 +562,7 @@ public final class ClientSession {
         // Launching any app can trigger a retry in Private mode.
         guard lastCaptureFailure != message else { return }
         lastCaptureFailure = message
-        overlay?.model.showError(message)
+        overlay?.model.showNotice(message)
         events.error(ErrorEvent(code: "capture_start", message: message))
     }
 
@@ -826,7 +827,7 @@ public final class ClientSession {
         }
     }
 
-    lazy var stepper = CoreStepper(executor: executor)
+    lazy var stepper = CoreStepper(executor: executor, queue: work)
 
     /// One look, or one tool line, of the general core. Same permission,
     /// queue and Stop as every other command.
@@ -1029,8 +1030,7 @@ public final class ClientSession {
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
-            // A notice must not take a question away and answer it "no".
-            if overlay?.model.confirm == nil { overlay?.model.showError(why.overlayText) }
+            overlay?.model.showNotice(why.overlayText)
         } else {
             events.log("frames flow again")
         }

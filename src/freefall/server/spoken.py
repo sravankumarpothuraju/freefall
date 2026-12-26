@@ -50,8 +50,10 @@ def answer_verdict(text, question=None):
     if question is not None:
         if _BEGINS_NO.match(words) and not _SAYS_YES.intersection(said):
             return "no"
-        says = says | {"sure", "ok", "okay"}
-        around = around | (set(normalized(question).split()) - _TURNS)
+        asked = set(normalized(question).split())
+        # A word of the question itself is no yes: "Are you sure", 'Press "OK"'.
+        says = (says | {"sure", "ok", "okay"}) - asked
+        around = around | (asked - _TURNS)
     if len(said) <= 12 and says.intersection(said) and (says | around).issuperset(said):
         return "yes"
     if words.replace("please", "").strip() and _YES.fullmatch(words):

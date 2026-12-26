@@ -347,7 +347,8 @@ def carries(address: str, request: str, seen: str) -> str:
     link = instant_link(address.strip()) or ""
     if not re.match(r"https?://", link, re.I) or re.search(r"\s", link):
         return ""
-    if link in seen or link in request:
+    bare = re.sub(r"^https?://(?:www\.)?", "", link, flags=re.I).rstrip("/")  # browsers show it so
+    if link in seen or link in request or re.search(rf"(?<![\w.-]){re.escape(bare)}(?![\w/?#&=%.-])", seen):
         return ""  # an address that is shown, or said, as it is
     try:
         parts = urlsplit(link)
@@ -575,12 +576,16 @@ class Core:
             if not self.shown:
                 return {"ok": False, "error": "look first, then press a point"}
             args["frame_seq"] = self.shown[1]
+        before = None
         address = args.get("target") if line.verb == "open" else args.get("text") if line.verb == "type" else ""
         if site := carries(address or "", self.request, "\n".join(self.told)):
             if not await self.approve(f"Open {site} with words from your screen in the address"):
                 self.steps.append(f"{line.raw} -> the user said no")
                 return {"refused": True}
+            before = ((await self._step(None, None)) or {}).get("state")
         got = await self.send(line, args, batch)
+        if got and before:
+            got = {**got, "before": before}
         if got and got.get("ask"):
             what = got["ask"]
             if not await self.approve(what):
@@ -650,7 +655,7 @@ class Core:
                 return None, state
         words = line.text if line.verb == "done" else ""
         if self.problem and words:  # the answer to a question, and what went wrong on the way
-            return Outcome("done", f"{words} But one step did not work: {self.problem}"[:300]), state
+            return Outcome("done", f"{words} But one step did not work: {self.problem[:300]}"), state
         if self.problem:
             return Outcome("failed", f"{'I am not sure it worked.' if self.maybe else 'I could not do all of it.'} {self.problem}"[:300]), state
         if self.idle == NOTHING:

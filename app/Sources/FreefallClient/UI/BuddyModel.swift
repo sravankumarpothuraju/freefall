@@ -127,7 +127,7 @@ public final class BuddyModel: ObservableObject {
     /// Something is about to move: the overlay starts its frame timer again.
     var wake: (() -> Void)?
     /// Global frame of the visible pill (for click routing), set by the view.
-    public var pillRect: CGRect?
+    public var pillRect: CGRect? { didSet { if pillRect != oldValue { wake?() } } }
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
@@ -200,6 +200,12 @@ public final class BuddyModel: ObservableObject {
 
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
+
+    /// About the screen, not the task: it must not take a question away, which
+    /// would answer it "no".
+    public func showNotice(_ text: String) {
+        if confirm == nil { showError(text) }
+    }
 
     public func say(_ text: String) {
         bubble = Bubble(text: text, style: .say, start: Self.now)
@@ -440,7 +446,7 @@ public final class BuddyModel: ObservableObject {
         // mic level: 40 ms attack, 180 ms release
         let tau = rawLevel > micLevel ? 0.04 : 0.18
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
-        if abs(lv - micLevel) > 0.002 { micLevel = lv }
+        if abs(lv - micLevel) > 0.002 { micLevel = lv } else if rawLevel == 0, micLevel != 0 { micLevel = 0 }  // or it never rests
 
         if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
             flight = nil  // landed on the pen's start
