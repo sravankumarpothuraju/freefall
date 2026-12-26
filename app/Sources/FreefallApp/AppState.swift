@@ -1457,6 +1457,12 @@ final class AppState: ObservableObject {
     static let liveMicStopped = "Microphone stopped: Live is off"
     static let talkMicStopped = "Microphone stopped: no sound"
 
+    /// Only my voice can start something, so the microphone may stay open for a
+    /// long pause. Without it anyone in the room could, so it closes soon.
+    var quietLimit: Double {
+        onlyMyVoice && myVoice?.profile == true && myVoice?.model == true && myVoice?.problem == nil ? 600 : 30
+    }
+
     /// Called while capture is active: warns once no PCM arrived for the
     /// watchdog's timeout, keeps the warning on the pill while the stall goes
     /// on (the overlay clears errors after 4 s), and after `micStopAfter`
@@ -1474,8 +1480,8 @@ final class AppState: ObservableObject {
         let now = audioClock()
         // Not in the middle of a request, of reading it, or of a question,
         // which ends by itself. Another voice cannot hold it open for long.
-        if handsFree, let idleSince, overlay.model.confirm == nil, now - idleSince >= 30,
-           now - idleSince >= 45 || !(utterance.pause.hasSpeech || now - heardAt < 5) {
+        if handsFree, let idleSince, overlay.model.confirm == nil, now - idleSince >= quietLimit,
+           now - idleSince >= quietLimit + 15 || !(utterance.pause.hasSpeech || now - heardAt < 5) {
             stopListening()
             return
         }

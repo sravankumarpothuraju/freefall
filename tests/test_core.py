@@ -345,3 +345,25 @@ def test_a_slow_scroll_goes_on_to_the_end_of_the_page_or_a_stop(stops, sent):
 
     out = asyncio.run(Core(step, think, None).run("scroll down slowly"))
     assert len(got) == sent and out.status == ("done" if stops == "end" else "refused")
+
+
+@pytest.mark.parametrize("pages, status, rounds", [(30, "done", 30), (2, "failed", None)])
+def test_a_long_request_goes_on_while_it_gets_somewhere_and_a_circle_ends(pages, status, rounds):
+    at = [0]
+
+    async def step(line, state_id):
+        if line is not None:
+            at[0] += 1
+        page = at[0] % pages if pages == 2 else at[0]
+        return {"ok": True, "state": {"id": "s", "app": "Web", "window": f"Page {page}", "elements": [], "menus": []}}
+
+    async def think(system, user, images):
+        assert user.count("-> ") <= 41
+        yield "scroll down\n" + ("done\n" if at[0] == 29 and pages == 30 else "")
+
+    out = asyncio.run(Core(step, think, None).run("read it all"))
+    assert out.status == status
+    if rounds:
+        assert out.rounds == rounds
+    else:
+        assert out.rounds < 12 and "same place" in out.text

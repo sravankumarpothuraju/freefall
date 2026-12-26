@@ -18,7 +18,10 @@ from urllib.parse import unquote_plus, urlsplit
 
 from ..open_links import instant_link
 
-ROUNDS = 12  # model calls per request; two in a row without a change end it sooner
+ROUNDS = 80  # model calls per request, against a run without end. What ends a
+# request that goes nowhere: two in a row without a change, or the same screen again and again
+SAME_SCREEN = 4
+STEPS_SHOWN = 40
 MAX_LINES = 8  # per reply
 SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
@@ -422,7 +425,7 @@ class Core:
         if self.also:
             out.append(f"THE SAME SOUND MAY ALSO BE: {_flat(self.also)}\n(Take the one that fits the screen and the earlier requests; do only one of them.)")
         if self.steps:
-            out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps)))
+            out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps[-STEPS_SHOWN:])))
         shown = show(state)
         self.told.append(shown)
         out.append("STATE NOW:\n" + shown)
@@ -442,6 +445,7 @@ class Core:
             return Outcome("failed", _plain((first or {}).get("error") or "no answer"))
         still = 0
         why = ""
+        seen: dict[str, int] = {}
         self.app = state["app"]
         for n in range(1, ROUNDS + 1):
             before = len(self.steps)
@@ -455,6 +459,11 @@ class Core:
             moved = moved or late
             still = 0 if moved else still + 1
             if still >= 2:
+                break
+            here = show(state)
+            seen[here] = seen.get(here, 0) + 1
+            if seen[here] >= SAME_SCREEN:
+                why = "I keep coming back to the same place."
                 break
         text = f"I could not finish it. {why}".strip()
         return Outcome("failed", text[:300], list(self.steps), n)

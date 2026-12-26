@@ -1299,6 +1299,20 @@ private let quietPCM = Data(count: 1920)
     s.session = nil
 }
 
+/// Nobody else can start something then, so a long pause does not end it.
+@MainActor @Test func onlyMyVoiceKeepsListeningThroughALongPause() throws {
+    let s = wakeState(FakeMic())
+    let before = s.onlyMyVoice
+    defer { s.onlyMyVoice = before; s.session = nil }
+    s.onlyMyVoice = false
+    #expect(s.quietLimit == 30)
+    s.onlyMyVoice = true
+    s.myVoice = nil
+    #expect(s.quietLimit == 30)  // it cannot tell voices apart
+    s.myVoice = try JSONDecoder().decode(MyVoiceState.self, from: Data(#"{"on":true,"model":true,"profile":true,"learning":false}"#.utf8))
+    #expect(s.quietLimit == 600)
+}
+
 /// "Yes" said while a noise before it is still being read.
 @MainActor @Test func anAnswerWaitsForTheOneBeforeIt() throws {
     let s = wakeState(FakeMic())

@@ -20,7 +20,7 @@ from .spoken import normalized
 
 STEP_S = 25.0
 ASK_S = 60
-TASK_S = 240.0  # without the time a question waits for the user
+TASK_S = 900.0  # without the time a question waits for the user
 NO_ANSWER = "No answer came, so I did not do it."
 KEPT = 6  # earlier requests the model is told about
 KEPT_S = 1800.0
