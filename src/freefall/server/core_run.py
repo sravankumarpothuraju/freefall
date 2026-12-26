@@ -16,6 +16,7 @@ from ..providers.base import ReplyCut
 from ..safety.acting import AgentActing, acting
 from ..types import Message
 from ..typed_text import remember as remember_typed
+from .spoken import normalized
 
 STEP_S = 25.0
 ASK_S = 60
@@ -75,6 +76,17 @@ def asking(s) -> bool:
     return s.core_asked is not None and s.clock.now() - s.core_asked < KEPT_S
 
 
+def names_on(state: dict) -> str:
+    """Names a request may use, for the speech model on this computer: those in
+    the text around the caret, then controls and windows."""
+    text = " ".join((state.get("text") or {}).get("lines") or ())
+    found = re.findall(r"\b(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+)\b", text)
+    found += [str(state.get("window") or "")]
+    found += [str(e.get("name") or "") for e in state.get("elements") or ()]
+    short = (re.sub(r"\s+", " ", x).strip(" .,") for x in found)
+    return ", ".join(list(dict.fromkeys(x for x in short if 2 < len(x) <= 40 and len(x.split()) <= 4))[:60])
+
+
 class CoreRun:
     def __init__(self, s, t):
         self.s, self.t = s, t
@@ -89,7 +101,10 @@ class CoreRun:
             remember_typed(line.get("text"))  # keeps it out of every log and note
         if state_id is not None:
             data["state"] = state_id
-        return await self.s.request(q, "core.step", STEP_S, **data)
+        got = await self.s.request(q, "core.step", STEP_S, **data)
+        if got and got.get("state"):
+            self.s.core_names = names_on(got["state"])
+        return got
 
     async def think(self, system, user, images):
         p = planner(self.s)
@@ -155,6 +170,7 @@ class CoreRun:
 
         notes = memory_hint(self.s.memory) if self.s.memory else ""
         core = Core(self.step, self.think, self.approve, self.picture, self.log, self.history(), notes)
+        core.also = self.s.also_heard.pop(normalized(self.t.title), "")
         t0 = time.perf_counter()
         out = Outcome("stopped")
         try:

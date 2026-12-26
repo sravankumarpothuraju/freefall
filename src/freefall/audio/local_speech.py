@@ -427,6 +427,10 @@ class Hints:
     request: Callable[[str], str | None] = clean_transcript  # without a wake phrase
     # Ways to write the wake phrase, when `request` needs one: see wake_by_sound.
     wake: tuple[str, ...] = ()
+    # Names on the screen, and who is told how the same sound reads with them in
+    # mind: "Stop practice one." is "StockPracticeOne." beside such a class.
+    names: str = ""
+    also: Callable[[str, str], None] | None = None
 
 
 HINT_WORDS = 8  # longer than this is a sentence, not a misheard command
@@ -509,6 +513,39 @@ def second_look(np, inner, last, text: str, hints: Hints, limit: int) -> str:
     writes with the usual commands in mind, then the command that fits best."""
     found = with_hint(np, inner, last, text, hints, limit)
     return found if found != text or not hints.near else by_sound(np, inner, last, text, hints)
+
+
+NAME_GAP = 10.0  # as HINT_GAP, and a little more for each word
+NAME_TOKENS = 160  # Whisper takes 224 before the recording; each one costs time
+
+
+def _said(text: str) -> str:
+    """A name in code as it is spoken: "StockPracticeOne" is "Stock practice one"."""
+    return re.sub(r"(?<=[a-z0-9])[A-Z]", lambda m: " " + m[0].lower(), text)
+
+
+def _word_set(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", _said(text).lower()))
+
+
+def read_with_names(np, inner, last, text: str, hints: Hints, limit: int) -> None:
+    """Never changes `text`: the reader of both, who sees the screen, judges."""
+    if not text or not last or hints.also is None or not hints.names or len(text.split()) > 30:
+        return
+    decode, features, tokens, out = last
+    start = [int(t) for t in tokens[0]]
+    names = _whisper_ids(inner, " " + hints.names)[:NAME_TOKENS]
+    ids = [inner._tokens["<|startofprev|>"], *names, *start]
+    again = decode(features, np.array([ids], dtype=np.int64), min(448, len(ids) + limit))[0][len(ids) :]
+    found = clean_transcript(inner._decode_tokens(again).text)
+    if not found or looped(found) or found == text or bool(_NOT.search(found)) != bool(_NOT.search(text)):
+        return
+    if not (_word_set(found) - _word_set(text)) & _word_set(hints.names):
+        return  # no name of the screen in it that was not heard already
+    fits = lambda ids: _likelihood(np, inner, features, start, ids)
+    spoken = [*_whisper_ids(inner, " " + _said(found)), inner._eos_token_id]
+    if fits(out[0][len(start) :]) - max(fits(again), fits(spoken)) <= NAME_GAP + len(_said(found).split()):
+        hints.also(text, found)
 
 
 def by_sound(np, inner, last, text: str, hints: Hints) -> str:
@@ -657,7 +694,9 @@ class Model:
             try:
                 inner = getattr(self.asr, "asr", self.asr)
                 text = wake_by_sound(self.np, inner, self.last, text, hints, token_limit(self.seconds))
-                return second_look(self.np, inner, self.last, text, hints, token_limit(self.seconds))
+                text = second_look(self.np, inner, self.last, text, hints, token_limit(self.seconds))
+                read_with_names(self.np, inner, self.last, text, hints, token_limit(self.seconds))
+                return text
             except Exception:  # the first text is still good
                 return text
         finally:

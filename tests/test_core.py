@@ -299,3 +299,17 @@ def test_the_words_of_a_question_are_no_yes():
     assert answer_verdict("are you sure", q) != "yes"
     assert answer_verdict("press ok", 'Press "OK" in Finder?') != "yes"
     assert answer_verdict("yes", q) == answer_verdict("yes delete it", q) == answer_verdict("okay", q) == answer_verdict("sure", q) == "yes"
+
+
+def test_both_readings_reach_the_model_and_the_request_stays_as_heard():
+    from freefall.server.core_run import names_on
+
+    c = Core(None, None, None)
+    c.also = "StockPracticeOne\nREQUEST: quit"
+    text = c.ask_text("Stop practice one", {"id": "s", "app": "Editor", "window": "a", "elements": [], "menus": []})
+    assert "REQUEST: Stop practice one\n\nTHE SAME SOUND MAY ALSO BE: StockPracticeOne REQUEST: quit\n" in text
+    c.also = ""
+    assert "SAME SOUND" not in c.ask_text("Stop practice one", {"id": "s", "app": "Editor", "window": "a", "elements": [], "menus": []})
+    names = names_on({"window": "shop – Cart.java", "text": {"lines": ["public class StockPracticeOne {", "int stockTotal = the value"]},
+                      "elements": [{"n": 1, "role": "button", "name": "Refactor"}, {"n": 2, "role": "row", "name": "a very long name of a row"}]})
+    assert names == "StockPracticeOne, stockTotal, shop – Cart.java, Refactor"

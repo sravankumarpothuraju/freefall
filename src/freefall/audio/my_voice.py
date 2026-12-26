@@ -256,8 +256,11 @@ def measure_yes(pcm: bytes, rate: int) -> tuple[str, str]:
         known = _profile("answers")
     except MyVoiceError:
         known = None  # none yet
-    with _lock:
-        one = np.asarray(_embed(wave), "<f4")
+    try:
+        with _lock:
+            one = np.asarray(_embed(wave), "<f4")
+    except MyVoiceError:
+        return whose, how  # the profile's word stands
     if whose == "me":
         kept = one[None] if known is None else np.concatenate([known, one[None]])[-ANSWERS_KEPT:]
         try:

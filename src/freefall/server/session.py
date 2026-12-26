@@ -491,6 +491,8 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.core_history = []  # (time, line) of earlier core requests
+        self.core_names = ""  # on the screen after the last request; in memory only
+        self.also_heard = {}  # request -> the same sound read with those names in mind
         self.core_asked = None  # when the core's last request ended on a question
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # Acting modes: earlier tasks and how they ended, oldest first, so
@@ -862,8 +864,15 @@ class Session:
                 near=near,
                 request=part,
                 wake=WAKE_WRITTEN if wake else (),
+                names=self.core_names if core else "",
+                also=lambda text, found: self.hear_also(part(text), part(found)),
             )
         return stt
+
+    def hear_also(self, text, found):
+        if text and found and normalized(text) != normalized(found):
+            kept = [*self.also_heard.items()][-3:]
+            self.also_heard = dict([*kept, (normalized(text), found)])
 
     def is_command(self, text):
         """A command that runs at once, and not one that types what was said."""

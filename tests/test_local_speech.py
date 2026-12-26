@@ -493,3 +493,38 @@ def test_an_answer_or_push_to_talk_never_listens_for_the_wake_phrase():
     s.mode, s.platform = "drive", "macos"
     assert s.listener("whisper:small", wake=True).hints.wake
     assert s.listener("whisper:small").hints.wake == ()
+
+
+def test_the_second_reading_with_names_never_replaces_the_first(monkeypatch):
+    told, written = [], {"plain": "Stop practice one.", "named": "StockPracticeOne."}
+    np = pytest.importorskip("numpy")
+
+    class Inner:
+        _tokens = {"<|startofprev|>": 9}
+        _eos_token_id = 0
+
+        def _decode_tokens(self, ids):
+            return type("T", (), {"text": written["named"]})()
+
+    monkeypatch.setattr(local_speech, "_whisper_ids", lambda inner, text: [5] * 300 if "," in text else [5] * 5)
+    fit = {}
+    monkeypatch.setattr(local_speech, "_likelihood", lambda np, inner, f, start, ids: fit[len(ids)])
+    fed = []
+
+    def decode(features, ids, most):
+        fed.append(ids.shape[1])
+        return np.concatenate([ids, np.array([[1, 2, 3]])], axis=1)
+
+    last = [decode, None, np.array([[7, 8]]), np.array([[7, 8, 4, 4]])]
+    hints = local_speech.Hints("x", settled=lambda t: True, command=lambda t: False, names="StockPracticeOne, Cart", also=lambda a, b: told.append((a, b)))
+    read = lambda: local_speech.read_with_names(np, Inner(), last, written["plain"], hints, 40)
+    fit.update({2: -1.0, 3: -40.0, 6: -8.0})  # as one word it looks unlikely, as spoken it fits
+    read()
+    assert told == [("Stop practice one.", "StockPracticeOne.")] and fed == [1 + local_speech.NAME_TOKENS + 2]
+    fit[6] = -30.0  # the names are on the screen, but nobody said them
+    read()
+    fit[6] = -2.0
+    for other in ("Do not stop.", "Stop practise one."):  # turned around; nothing of the screen in it
+        written["named"] = other
+        read()
+    assert len(told) == 1

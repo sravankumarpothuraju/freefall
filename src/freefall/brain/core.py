@@ -402,6 +402,7 @@ class Core:
         self.ok = False  # a line worked
         self.app = ""  # in front, for the next request
         self.request = ""
+        self.also = ""  # the same sound, read with the names on the screen in mind
         self.told = [notes]  # all the model was shown for this request
         self.states: list[dict] = []  # of the app now in front, since the last `open`
 
@@ -412,6 +413,8 @@ class Core:
         if self.history:
             out.append("EARLIER REQUESTS, oldest first:\n" + "\n".join(f"- {_flat(h)}" for h in self.history[-4:]))
         out.append(f"REQUEST: {request}")
+        if self.also:
+            out.append(f"THE SAME SOUND MAY ALSO BE: {_flat(self.also)}\n(Take the one that fits the screen and the earlier requests; do only one of them.)")
         if self.steps:
             out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps)))
         shown = show(state)
