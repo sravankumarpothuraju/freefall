@@ -633,8 +633,16 @@ public final class ClientSession {
         private let lock = NSLock()
         private var pcm = Data()
         private var keeping = false
+        private var id = UUID().uuidString
+        var name: String { lock.withLock { id } }
 
-        func begin(keeping on: Bool) { lock.withLock { pcm = Data(); keeping = on } }
+        func begin(keeping on: Bool) {
+            lock.withLock {
+                pcm = Data()
+                keeping = on
+                id = UUID().uuidString
+            }
+        }
         func end() { lock.withLock { keeping = false } }
         /// Drops a finished recording; one still being made is kept.
         func forget() { lock.withLock { if !keeping { pcm = Data() } } }
@@ -643,8 +651,15 @@ public final class ClientSession {
                 if keeping, pcm.count + chunk.count <= SpeechFallback.maxBytes { pcm.append(chunk) }
             }
         }
-        /// The recording, emptied: used once.
-        func take() -> Data { lock.withLock { defer { pcm = Data() }; return pcm } }
+        /// The recording, emptied: used once. Nothing for another one, or while
+        /// it is still being made: the brain's failure is then about an older one.
+        func take(_ which: String?) -> Data {
+            lock.withLock {
+                guard !keeping, which == nil || which == id else { return Data() }
+                defer { pcm = Data() }
+                return pcm
+            }
+        }
         var copy: Data { lock.withLock { pcm } }
     }
 
@@ -724,6 +739,7 @@ public final class ClientSession {
             voiceRequest = true
         }
         var end = recording
+        if end.recording == nil && end.hands_free != true && end.wake_request == nil && end.discard != true { end.recording = talk.name }
         end.pointer = ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())
         send(EventType.inputAudioEnd, end)
     }
@@ -1198,7 +1214,7 @@ public final class ClientSession {
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
-                    let pcm = talk.take()
+                    let pcm = talk.take(e.recording)
                     if !pcm.isEmpty {
                         fallback?.cancel()
                         fallback = Task { await self.transcribeOnDevice(pcm, after: e) }

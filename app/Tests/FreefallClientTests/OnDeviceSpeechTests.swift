@@ -142,6 +142,31 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(!sent().contains { $0.type == EventType.inputTextAppend })
     }
 
+    @Test func aLateFailureNeverTakesANewerRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, sent, errors) = session(r)
+        func fail(_ id: String?) {
+            var d: [String: JSONValue] = ["code": .string("audio"), "message": .string("failed"), "speech_fallback": .bool(true)]
+            if let id { d["recording"] = .string(id) }
+            s.handle(Envelope(type: EventType.error, ts: 0, data: .object(d)))
+        }
+        talk(s)
+        let first = try #require(sent().last { $0.type == EventType.inputAudioEnd }?.data["recording"]?.string)
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7]), seq: 3)
+        fail(first)
+        fail(nil)  // a brain that does not name it: never while one is being made
+        #expect(errors().count == 2 && s.talkPCM == PCMChunker.littleEndian([7]))
+        s.endAudio()
+        fail(first)
+        #expect(errors().count == 3 && s.talkPCM == PCMChunker.littleEndian([7]))
+        let second = try #require(sent().last { $0.type == EventType.inputAudioEnd }?.data["recording"]?.string)
+        #expect(second != first)
+        fail(second)
+        try await waitFor { sent().contains { $0.type == EventType.inputTextAppend } }
+        #expect(r.heard == [PCMChunker.littleEndian([7])] && errors().count == 3)
+    }
+
     @Test func aClientWithoutTheRecognizerKeepsNoAudio() {
         let (s, _, errors) = session(nil)
         talk(s)

@@ -155,7 +155,8 @@ private func step(_ id: String, _ line: String) -> Step {
         return try JSONDecoder().decode([TaskRecord].self, from: data)[0]
     }
     for state in ["active", "queued", "stopped", "done"] {
-        for title in ["type hunter2", "Type hunter2.", "type\thunter2", "Type, \"hunter2\""] {
+        for title in ["type hunter2", "Type hunter2.", "type\thunter2", "Type, \"hunter2\"", "please type hunter2",
+                      "Can you type hunter2?", "Hey Freefall, please type hunter2 for me"] {
             let r = try saved(title, state)
             #expect(r.title.hasSuffix(" [typed 7 chars]") && r.titleIsRedacted)
             #expect(!r.notes[0].contains("hunter2"))

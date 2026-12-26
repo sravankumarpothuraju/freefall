@@ -797,11 +797,14 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     /// Push to talk only: the brain could not transcribe the recording, so the
     /// app may transcribe its own copy on device (docs/PROTOCOL.md).
     public var speech_fallback: Bool?
+    /// With `speech_fallback`: the recording it is about (`AudioEnd.recording`).
+    public var recording: String?
 
-    public init(code: String, message: String, speech_fallback: Bool? = nil) {
+    public init(code: String, message: String, speech_fallback: Bool? = nil, recording: String? = nil) {
         self.code = code
         self.message = message
         self.speech_fallback = speech_fallback
+        self.recording = recording
     }
 }
 

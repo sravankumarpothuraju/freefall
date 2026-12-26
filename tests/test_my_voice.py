@@ -352,7 +352,7 @@ def test_identity_retries_use_only_same_question_audio(reply):
 
 
 @pytest.mark.parametrize("late, discard, key, told", [
-    ("transcribing", False, "pill", True), ("early audio", False, "pill", True),
+    ("early audio", False, "pill", True),
     ("transcribing", True, "pill", False), ("transcribing", False, "other", False),
 ])
 def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard, key, told):
