@@ -22,3 +22,23 @@ import Testing
         #expect(StepLines("one\ntwo").around(caret: 6, selected: NSRange(location: 6, length: 0)).column == 3)
     }
 }
+
+@Suite struct LongLineTests {
+    private let long = String(repeating: "word ", count: 100) + "END"
+
+    @Test func aLongLineIsWholeNearTheCaretAndCutFarAway() {
+        let lines = StepLines("a\nb\nc\nd\n\(long)\nf")
+        let far = lines.around(caret: 0, selected: NSRange(location: 0, length: 0))
+        #expect(far.lines[4].hasSuffix("…") && far.lines[4].count == 241)
+        #expect(lines.cut(5...5, caret: far.caret) == 5)
+        let near = lines.around(caret: lines.starts[4], selected: NSRange(location: lines.starts[4], length: 0))
+        #expect(near.lines[4] == long)
+        #expect(lines.cut(4...6, caret: near.caret) == nil)
+    }
+
+    @Test func aVeryLongLineIsCutEvenAtTheCaret() {
+        let lines = StepLines(String(repeating: "x", count: 5000))
+        #expect(lines.cut(1...1, caret: 1) == 1)
+        #expect(lines.cut(1...3, caret: 1) == 1)
+    }
+}
