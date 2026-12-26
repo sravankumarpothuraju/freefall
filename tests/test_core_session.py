@@ -161,3 +161,61 @@ def test_a_used_up_plan_is_said_in_plain_words(monkeypatch, lock):
         assert "11:03 PM" in json.dumps(s.ws.sent[-6:])
 
     asyncio.run(run())
+
+
+def test_a_yes_counts_while_the_pill_is_still_up(monkeypatch, lock):
+    """The pill stops its countdown under the pointer and while an answer is
+    transcribed, and says no itself at the end: the server must not give up first."""
+    async def run():
+        monkeypatch.setattr(core_run, "ASK_S", 0.05)
+        s = session(monkeypatch, 'menu "File > Close"\ndone', CLOSE)
+        await s.start("close it", user=True)
+        await until(lambda: s.ws.kinds("confirm.request"))
+        await asyncio.sleep(0.15)
+        s.resolve(s.ws.kinds("confirm.request")[0]["confirm_id"], True)
+        await s.job
+        assert len(s.ws.lines) == 2
+        assert s.ws.kinds("task.updated")[-1]["state"] == "done"
+
+    asyncio.run(run())
+
+
+def test_waiting_for_the_user_does_not_use_up_the_time_of_the_task(monkeypatch, lock):
+    async def run():
+        monkeypatch.setattr(core_run, "TASK_S", 0.2)
+        s = session(monkeypatch, 'menu "File > Close"\nkeys "cmd+s"\ndone', [*CLOSE, None])
+        await s.start("close it", user=True)
+        await until(lambda: s.ws.kinds("confirm.request"))
+        await asyncio.sleep(0.4)
+        s.resolve(s.ws.kinds("confirm.request")[0]["confirm_id"], True)
+        await until(lambda: len(s.ws.lines) == 3)  # it went on after the yes
+        await asyncio.wait_for(s.job, 1)  # and its own time still ends it
+        assert s.ws.kinds("error")[-1]["code"] == "timeout"
+
+    asyncio.run(run())
+
+
+def test_no_answer_is_not_called_a_no(monkeypatch, lock):
+    async def run():
+        monkeypatch.setattr(core_run, "ASK_S", 0.01)
+        monkeypatch.setattr("freefall.server.session.PILL_SLACK_S", 0.01)
+        s = session(monkeypatch, 'menu "File > Close"\ndone', CLOSE)
+        await s.start("close it", user=True)
+        await s.job
+        assert len(s.ws.lines) == 1
+        task = s.ws.kinds("task.updated")[-1]
+        assert task["state"] == "stopped" and task["notes"][-1] == core_run.NO_ANSWER
+
+    asyncio.run(run())
+
+
+def test_requests_from_before_the_mac_slept_are_old(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, "done", [])
+        await s.start("add three lines", user=True)
+        await s.job
+        real = core_run.real_now()
+        monkeypatch.setattr(core_run, "real_now", lambda: real + core_run.KEPT_S + 1)
+        assert core_run.CoreRun(s, SimpleNamespace(id=1)).history() == []
+
+    asyncio.run(run())

@@ -345,13 +345,26 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 STT_WAIT_S = 45.0  # speech-to-text on top of the recording's own length: a model may still have to load
 WAKE_WAIT_S = 12.0  # the same for "Hey Freefall"; the app listens again after 15 s
-HEARD_KEPT = 4  # recordings in line at once
+HEARD_KEPT = 5  # recordings in line at once, with the one being read
 STOP_EVERY = 3 * 48000  # bytes of one long recording between two looks for a "stop"
 STOP_TAIL = 4 * 48000  # what each look hears: longer, so no word falls between two
 STOP_WAIT_S = 5.0  # a cancelled task that does not end holds "Stopped" back no longer
 WHO_WAIT_S = 15  # how long "Was that you?" stays
 VOICE_TOLD_S = 30  # why a voice cannot be checked is not repeated sooner
 MAX_VOICE_SAMPLE = 6_000_000  # base64 of about 90 s of 24 kHz PCM16
+
+
+# The app's pill is the time limit of a question: it says no itself at the end,
+# and stops counting under the pointer and while an answer is transcribed. The
+# brain waits this much longer, so a yes on a pill still up is never too late.
+PILL_SLACK_S = 120
+
+
+class Busy(ValueError):
+    """Another task has the turn. The words fit the app's one line."""
+
+    def __init__(self):
+        super().__init__("Still busy. Stop it first, or wait.")
 
 
 class Session:
@@ -416,6 +429,7 @@ class Session:
         self.capture = None
         self.transcription = None  # the newest recording being read
         self.hearing = []  # it and the ones before it, in the order they were said
+        self.wake_check = None  # the one that only listens for the wake phrase
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
@@ -551,6 +565,7 @@ class Session:
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         if kind == "confirm.request":
             self.questions[key] = str(data.get("summary") or "")
+            timeout += PILL_SLACK_S
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -887,8 +902,11 @@ class Session:
 
     def hear(self, work):
         """Read one recording after the ones said before it. A "stop" or a "yes"
-        said while the last recording was still being read used to be lost."""
+        said while the last recording was still being read used to be lost.
+        False when too many wait already."""
         before = [t for t in dict.fromkeys([*self.hearing, self.transcription]) if t and not t.done()]
+        if len(before) >= HEARD_KEPT:
+            return False
 
         async def run():
             if before:
@@ -897,9 +915,10 @@ class Session:
 
         self.transcription = asyncio.create_task(run())
         self.hearing = [*before, self.transcription]
+        return True
 
-    def line_full(self):
-        return sum(not t.done() for t in self.hearing) >= HEARD_KEPT
+    def reading(self):
+        return self.transcription is not None and not self.transcription.done()
 
     @staticmethod
     async def read(stt, pcm, wait=None):
@@ -955,6 +974,10 @@ class Session:
                 elif near_wake(text):
                     # Only a near miss, and never its words: talk in the room leaves no trace.
                     log(f"wake: almost the wake phrase, nothing started ({describe_recording(pcm, 24000)})")
+        except asyncio.CancelledError:
+            with suppress(Exception):  # the app waits for this before it listens for the phrase again
+                await self.emit("audio.wake", recording=recording)
+            raise
         except Exception:
             pass
         held = ""
@@ -998,10 +1021,12 @@ class Session:
             approved = await self.request(
                 key, "confirm.request", WHO_WAIT_S, confirm_id=key, summary=text, countdown_s=WHO_WAIT_S, who=True
             )
-            if self.who and self.who[0] == key:
-                self.who = None
             await self.emit("confirm.heard", confirm_id=key, verdict="no")  # takes the pill away if it is still up
-            if approved is True and not self.turn_busy():
+            # A stop or something newer since the yes took it back (drop_who).
+            mine = self.who is not None and self.who[0] == key
+            if mine:
+                self.who = None
+            if approved is True and mine and not self.turn_busy():
                 # As if heard now. Its own questions are still asked.
                 self.hear(partial(self.listen, b"", transcript=text, continuous=True))
 
@@ -1046,7 +1071,9 @@ class Session:
         await self.emit("my_voice.state", on=self.only_my_voice, **state, **({"failed": failed} if failed else {}))
 
     async def listen(self, pcm, early=None, transcript: str | None = None, *, continuous=False, busy=False,
-                     recording=None):
+                     recording=None, asked=None):
+        """`asked`: the "Was that you?" that was open when this was said; a yes
+        from before the question is no answer to it."""
         # Checked beside the transcription, so it adds little time. Only what
         # hands-free heard: held talk keys already say who is talking.
         checking = asyncio.create_task(self.whose(pcm)) if continuous and pcm and self.only_my_voice else None
@@ -1096,7 +1123,7 @@ class Session:
                 identity = self.who
                 whose = await checking if checking else "me"
                 if identity and (answer_verdict(text) == "yes" or words in {"yes that was me", "yes it was me"}):
-                    if self.who is not identity:
+                    if self.who is not identity or asked is not None and identity not in asked:
                         return
                     key = identity[0]
                     if await self.yes_is_mine(key, pcm, whose):
@@ -1147,6 +1174,8 @@ class Session:
                     await self.start(text, user=True)  # spoken by the user
                 finally:
                     self.spoken = False
+        except Busy as exc:
+            await self.audio_error(str(exc), str(exc))
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1302,7 +1331,10 @@ class Session:
                 self.tail = bytearray()
                 self.tail_new = 0
                 ignored, self.audio_ignored = self.audio_ignored, False
-                transcribing = self.transcription and not self.transcription.done()
+                if "wake_pcm" not in d and self.reading() and self.transcription is self.wake_check:
+                    self.wake_check.cancel()  # sound in the room never holds up what the user says
+                    self.transcription = None
+                transcribing = self.reading()
                 if "wake_pcm" in d or "wake_request" in d:
                     if not self.supports_wake():
                         return
@@ -1323,6 +1355,7 @@ class Session:
                             pcm = base64.b64decode(encoded, validate=True)
                             self.wake_attempts.append(now)
                             self.hear(partial(self.check_wake, recording, pcm))
+                            self.wake_check = self.transcription
                         else:
                             await self.emit("audio.wake", recording=recording)
                     elif self.wake_idle() and d["wake_request"]:
@@ -1337,9 +1370,7 @@ class Session:
                     if d.get("discard") or not isinstance(key, str) or not self.can_answer(key):
                         return
                     recording = d.get("recording")
-                    if key == self.audio_confirm and not self.line_full():
-                        self.hear(partial(self.answer_audio, key, recording, pcm))
-                    else:
+                    if key != self.audio_confirm or not self.hear(partial(self.answer_audio, key, recording, pcm)):
                         # Not heard. The app waits for this recording's result
                         # before it takes another answer to the same question.
                         await self.emit("confirm.heard", confirm_id=key, verdict="unclear", recording=recording)
@@ -1350,7 +1381,7 @@ class Session:
                     return
                 if continuous and (
                     "audio.session" not in self.capabilities or not voice_stays_local(self.cfg)
-                    or self.live is not None or not self.audio or self.audio_overflow or self.line_full()
+                    or self.live is not None or not self.audio or self.audio_overflow
                 ):
                     self.drop_audio()
                     self.audio_overflow = False
@@ -1378,13 +1409,18 @@ class Session:
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
-                self.request_pointer = _point(d.get("pointer"))
+                pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.hear(partial(
-                    self.listen, bytes(self.audio), early, continuous=continuous,
-                    busy=self.audio_busy or d.get("busy") is True, recording=d.get("recording"),
-                ))
+                pcm, busy, asked = bytes(self.audio), self.audio_busy or d.get("busy") is True, (self.who,)
                 self.audio.clear()
+
+                def make():
+                    self.request_pointer = pointer
+                    return self.listen(pcm, early, continuous=continuous, busy=busy, recording=d.get("recording"), asked=asked)
+
+                # Hands-free: a "stop" right after other words waits for them, never
+                # lost. A full line drops the newest.
+                self.hear(make)
             case "input.text.append":
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
@@ -1678,7 +1714,7 @@ class Session:
 
     def idle(self):
         if self.turn_busy():
-            raise ValueError("busy, stop the active task first")
+            raise Busy()
 
     def require_key(self, spec):
         """Raise MissingKey when `spec` needs an API key that is not set."""
@@ -1703,6 +1739,7 @@ class Session:
         drive = (mode or self.mode) == "drive"
         names = apps.installed() if (drive or self.spoken) and resolve_platform(self.platform) == "macos" else ()
         others = await asyncio.to_thread(apps.others_hint, text) if user and names else None
+        self.idle()  # another request may have begun during that wait
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -2548,6 +2585,10 @@ class Session:
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)
+            if notify:
+                # The app ends the step it is in on this: never after a slow cleanup.
+                with suppress(Exception):
+                    await self.label("Paused")
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.

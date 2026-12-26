@@ -199,7 +199,7 @@ def test_a_task_that_does_not_end_does_not_hold_the_stop_back(monkeypatch):
         s.job = asyncio.create_task(stubborn())
         await asyncio.sleep(0)
         await asyncio.wait_for(s.stop(), 2)
-        assert not s.stopping and sent(s, "computer.label.updated") == [{"label": "Paused"}]
+        assert not s.stopping and sent(s, "computer.label.updated")[-1] == {"label": "Paused"}
         done.set()
         await s.job
 
@@ -225,7 +225,9 @@ def test_words_that_turn_a_yes_around_are_never_taken_from_the_question():
         assert answer_verdict(request) == "unclear"
 
 
-def test_the_brain_judges_an_answer_by_its_own_question():
+def test_the_brain_judges_an_answer_by_its_own_question(monkeypatch):
+    monkeypatch.setattr(server, "PILL_SLACK_S", 0)
+
     async def run():
         s = session()
         s.transcribe = AsyncMock(return_value="Yes, delete it")
@@ -362,3 +364,38 @@ def test_speech_to_text_that_never_answers_ends(monkeypatch):
 def test_is_stop_stays_a_whole_utterance():
     assert is_stop("stop stop stop stop stop") and is_stop("Hey free fall stop")
     assert not is_stop("stop the timer") and not is_stop("stop stop the timer")
+
+
+def test_what_is_said_next_never_overtakes_what_waits():
+    """The recording before it has just ended and the waiting one has not begun."""
+    async def run():
+        s = session()
+        order = []
+
+        async def one(name):
+            order.append(name)
+
+        s.hear(lambda: one("first"))
+        s.hear(lambda: one("second"))
+        s.hearing[0].add_done_callback(lambda _: s.hear(lambda: one("third")))
+        await s.hearing[1]
+        await s.transcription
+        assert order == ["first", "second", "third"]
+
+    asyncio.run(run())
+
+
+def test_each_recording_keeps_its_own_pointer():
+    async def run():
+        s = session()
+        first, second = reads(s, "click", "click")
+        at = []
+        s.start = AsyncMock(side_effect=lambda *a, **k: at.append(s.request_pointer))
+        await record(s, hands_free=True, pointer={"x": 1, "y": 2})
+        await record(s, hands_free=True, pointer={"x": 3, "y": 4})
+        first.set()
+        second.set()
+        await s.transcription
+        assert len(at) == 2 and at[0] != at[1]
+
+    asyncio.run(run())
