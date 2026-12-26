@@ -945,7 +945,8 @@ final class CoreStepper {
                 return ("Press return in \(app) (\(dialog.prefix(90)))", true)
             }
             // Return in a message box sends it: its window has the button for that.
-            if target.isEmpty, isText, r.subrole != "AXSearchField", let send = sendButton(near: f) { return ("Press \(shown) (\(send)) in \(app)", true) }
+            // In a tall text it is a new line: a page, a letter, code.
+            if target.isEmpty, isText, r.subrole != "AXSearchField", r.role != "AXTextArea" || (r.frame?.height ?? 0) < 160, let send = sendButton(near: f) { return ("Press \(shown) (\(send)) in \(app)", true) }
             // Many message boxes have no such button. They are low, and belong to no file.
             if target.isEmpty, r.role == "AXTextArea", dialog.isEmpty,
                URL(string: window?.attr(kAXDocumentAttribute) as? String ?? "")?.isFileURL != true,

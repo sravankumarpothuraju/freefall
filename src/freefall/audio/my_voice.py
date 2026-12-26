@@ -48,6 +48,13 @@ LIMITS = ((0.0, 0.50, 0.22), (0.7, 0.50, 0.27), (1.0, 0.50, 0.30), (1.5, 0.50, 0
 PIECE_CHECK_S = 2.0
 PIECE_OTHER = 0.35
 
+# "Yes" is half a second: too little to know a voice by a profile of long
+# sentences. Beside an earlier yes that was surely the user's it is enough.
+# On 10 computer voices: the user's own 95% (before 60%), another's 0 of 360.
+ANSWER_SAME = 0.55
+ANSWER_S = 2.0  # longer answers are judged by the profile alone
+ANSWERS_KEPT = 6
+
 
 class MyVoiceError(RuntimeError):
     """Cannot check or learn a voice. The message is for the user."""
@@ -91,15 +98,16 @@ def _digest() -> str:
     return next(iter(local_speech.model(MODEL).files.values()))[2]
 
 
-def _profile():
-    """The pieces of the user's voice, one unit row each."""
+def _profile(part="voice"):
+    """The pieces of the user's voice, one unit row each. `part`: "answers" for
+    the short answers that were surely the user's."""
     import numpy as np
 
     try:
         saved = json.loads(path().read_text(encoding="utf-8"))
         if saved["version"] != VERSION or saved["model"] != _digest():
             raise MyVoiceError(OLD_PROFILE)
-        rows = np.frombuffer(base64.b64decode(saved["voice"], validate=True), "<f4").reshape(-1, saved["size"])
+        rows = np.frombuffer(base64.b64decode(saved[part], validate=True), "<f4").reshape(-1, saved["size"])
         if not len(rows) or not np.isfinite(rows).all():
             raise ValueError
         return rows
@@ -235,6 +243,32 @@ def measure(pcm: bytes, rate: int) -> tuple[str, str]:
     return whose, f"match {value:.2f}{also}, {seconds:.1f} s of speech"
 
 
+def measure_yes(pcm: bytes, rate: int) -> tuple[str, str]:
+    """`measure` for a yes to a question. One that the profile itself knows as
+    the user's is kept (its vector, no sound) to know the next, shorter one."""
+    import numpy as np
+
+    whose, how = measure(pcm, rate)
+    wave = speech(pcm, rate)
+    if whose == "other" or not RATE * SHORT_S <= len(wave) <= RATE * ANSWER_S:
+        return whose, how
+    try:
+        known = _profile("answers")
+    except MyVoiceError:
+        known = None  # none yet
+    with _lock:
+        one = np.asarray(_embed(wave), "<f4")
+    if whose == "me":
+        kept = one[None] if known is None else np.concatenate([known, one[None]])[-ANSWERS_KEPT:]
+        try:
+            _save(_profile(), kept)
+        except MyVoiceError:
+            pass  # only the next short yes is harder
+        return whose, how
+    near = -1.0 if known is None else float((known @ one).max())
+    return "me" if near >= ANSWER_SAME else whose, f"{how}, beside earlier answers {near:.2f}"
+
+
 def without_others(pcm: bytes, rate: int) -> bytes | None:
     """A recording that is the user's as a whole but not in every part: the
     same with those parts silent, or None when that is not the case. A part
@@ -287,12 +321,13 @@ def learn(pcm: bytes, rate: int) -> None:
     _save(rows[same])
 
 
-def _save(rows) -> None:
+def _save(rows, answers=None) -> None:
     saved = {
         "version": VERSION,
         "model": _digest(),
         "size": int(rows.shape[1]),
         "voice": base64.b64encode(rows.tobytes()).decode(),
+        **({} if answers is None else {"answers": base64.b64encode(answers.astype("<f4").tobytes()).decode()}),
     }
     target = path()
     try:

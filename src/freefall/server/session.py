@@ -1009,13 +1009,13 @@ class Session:
         else:
             await self.emit("audio.wake", recording=recording)
 
-    async def whose(self, pcm):
+    async def whose(self, pcm, *, yes=False):
         """"me", "other" or "unsure"; "unknown" when the voice cannot be checked,
         which is said on screen: nothing is started, and nothing fails silently."""
         if not self.only_my_voice:
             return "me"
         try:
-            whose, how = await asyncio.to_thread(my_voice.measure, pcm, 24000)
+            whose, how = await asyncio.to_thread(my_voice.measure_yes if yes else my_voice.measure, pcm, 24000)
         except Exception as exc:
             log(f"only my voice: could not check ({type(exc).__name__})")
             if self.clock.now() - self.voice_told > VOICE_TOLD_S:
@@ -1300,8 +1300,8 @@ class Session:
         """One short "yes" is often too short to tell whose voice it is. Said
         again to the same question, the answers are judged together, at the
         same limit. A clearly other voice starts over."""
-        if whose is None:
-            whose = await self.whose(pcm)
+        if whose is None or whose == "unsure":
+            whose = await self.whose(pcm, yes=True)
         if whose == "me":
             return True
         asked, before = self.unsure_yes

@@ -337,12 +337,12 @@ def test_identity_retries_use_only_same_question_audio(reply):
         s.ask_who("add three blank lines")
         await asyncio.sleep(0)
         s.transcribe.return_value = reply
-        s.whose = AsyncMock(side_effect=["unsure", "other", "unsure", "unsure", "me"])
+        s.whose = AsyncMock(side_effect=["unsure"] * 2 + ["other"] + ["unsure"] * 4 + ["me"])  # an unsure yes is compared with earlier ones too
         await say(s, ME)
         await say(s, OTHER)
         await say(s, ME)
         s.start.assert_not_awaited()
-        assert s.whose.await_count == 3
+        assert s.whose.await_count == 5
         await say(s, ME)
         s.whose.assert_awaited_with(ME + ME)
         for _ in range(5):
@@ -409,3 +409,26 @@ def test_a_noise_beside_the_users_words_does_not_drop_them(again, starts, monkey
         await asyncio.sleep(0)
 
     asyncio.run(run())
+
+
+def test_a_short_yes_is_known_by_an_earlier_one():
+    """Dec 26: every first "Yes." (0.5 s, match 0.24 to 0.41) had to be said again."""
+    learned()
+    kept = my_voice._profile().copy()
+    assert my_voice.measure_yes(BOTH, RATE)[0] == "unsure"  # nothing known yet
+    with pytest.raises(my_voice.MyVoiceError):
+        my_voice._profile("answers")
+    assert my_voice.measure_yes(ME[:RATE * 2], RATE)[0] == "me"
+    assert len(my_voice._profile("answers")) == 1 and (my_voice._profile() == kept).all()
+    real = my_voice._embedder
+    quick = ME[:RATE]  # half a second
+    for near, whose in ((0.6, "me"), (0.5, "unsure")):  # 0.4 by the profile: unsure
+        my_voice._save(kept, np.array([[0.0, 1.0, 0.0]], np.float32))
+        my_voice._embedder = lambda w, n=near: np.array([0.4, n, (1 - 0.16 - n * n) ** 0.5], np.float32)
+        assert my_voice.measure_yes(quick, RATE)[0] == whose
+        assert len(my_voice._profile("answers")) == 1  # only a yes the profile knows is learned from
+    my_voice._embedder = real
+    assert my_voice.measure_yes(OTHER[:RATE * 2], RATE)[0] == "other"
+    learned()  # a new recording starts over
+    with pytest.raises(my_voice.MyVoiceError):
+        my_voice._profile("answers")
