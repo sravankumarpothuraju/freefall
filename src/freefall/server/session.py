@@ -244,6 +244,7 @@ def _point(value):
 
 
 ADDED_LINES_S = 90.0  # how long "remove the blank lines" means the ones just added
+BOX_SEEN_S = 0.6  # the wait for a small window of the editor to be reported
 ADDED_LOOK_S = 0.8  # the editor has drawn them by then
 
 
@@ -1938,8 +1939,12 @@ class Session:
                         if item.kind == "line" and part[0].startswith("press cmd+"):
                             focus_before = self.focus_seen()
                         if item.kind == "line" and part[0] == "press return":
-                            now = self.focus_seen()
-                            if not self.line_return and (not now or now == focus_before):
+                            # The report that the box has the keys comes a moment later.
+                            seen_by = self.clock.now() + BOX_SEEN_S
+                            while (now := self.focus_seen()) in ({}, focus_before) and self.clock.now() < seen_by:
+                                await asyncio.sleep(0.05)
+                            if not now or now == focus_before:
+                                self.line_return = False
                                 self.must_ask = "could not see the box that opens"
                     expected += len(part)
                     if intent.parts or intent.kind == "pair":

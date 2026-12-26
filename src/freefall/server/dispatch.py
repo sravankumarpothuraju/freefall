@@ -294,8 +294,9 @@ class WireGate(SafetyGate):
         focus = self.s.focus_seen()
         return focus.get("role") not in ("AXSecureTextField", "AXButton") and not focus.get("context")
 
-    async def assess(self, cmd, frame=None, context="", under="", targets=(), held=(),
-                     allow_fast=True, app=None, screen=(), blind=""):
+    async def assess(self, cmd, *args, **kwargs):
+        targets, held = kwargs.get("targets") or (), kwargs.get("held") or ()
+        allow_fast = kwargs.get("allow_fast", True)
         rule = self.rule_check(cmd, held)
         if rule is not None and rule.action == "deny":
             return rule
@@ -316,7 +317,8 @@ class WireGate(SafetyGate):
         if allow_fast and rule is None and cmd.verb == "press":
             keys = frozenset(cmd.args["keys"])
             if keys in EDITOR_MOVES or keys in EDITOR_KEYS:
-                focus = self.editor_focus(cmd, targets, held=held, under=under, context=context, screen=screen)
+                focus = self.editor_focus(cmd, targets, held=held, under=kwargs.get("under", ""),
+                                          context=args[1] if len(args) > 1 else "", screen=kwargs.get("screen") or ())
                 if focus:
                     cmd.args["focus"] = focus
                     cmd.args["front"] = self.s.state["frontmost_app"]
@@ -327,7 +329,7 @@ class WireGate(SafetyGate):
         if cmd.raw in ("press return", "press space"):
             self.assessed[id(cmd)] = self.s.focus_seen()
             self.pin_focus(cmd, targets)
-        v = await super().assess(cmd, frame, context, under, targets, held, allow_fast, app, screen, blind)
+        v = await super().assess(cmd, *args, **kwargs)
         if "decider failed" in (v.backend or ""):
             await self.checker_failed(v.backend)
         if v.action != "deny" and not v.force and (why := self.final(cmd, targets)):

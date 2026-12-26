@@ -428,18 +428,32 @@ def test_a_yes_does_not_follow_the_editor_into_a_password_box(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("focus,asks", [(None, 0), (dict(role="AXSecureTextField", title="Password"), 1)])
-def test_go_to_a_line_number_asks_nothing(monkeypatch, focus, asks):
+@pytest.mark.parametrize("opened,asks", [
+    (dict(role="AXTextField", title="Go to Line:Column"), None),  # the box was seen: nothing to ask
+    (None, True),  # it was not: one spoken yes
+    (dict(role="AXSecureTextField", title="Password"), False),
+])
+def test_go_to_a_line_number(monkeypatch, opened, asks):
     async def run():
         async with replay(monkeypatch) as c:
-            c.set_front(IDE, BUNDLE, focus)
-            await c.report()
+            post = c.post
+
+            async def boxed(command):
+                await post(command)
+                if command["line"] == "press cmd+l" and opened:
+                    c.focus = opened
+                    await c.report()
+
+            c.post = boxed
             await c.speak("Go to line number 18")
-            if asks:
-                assert not (await c.next("confirm.request"))["voice"]
-                return
+            if asks is not None:
+                q = await c.next("confirm.request")
+                assert q["voice"] == asks
+                if not asks:
+                    return
+                assert await c.answer(q, "yes", 1500) == "yes"
             await c.finish()
-            assert c.lines == ["press cmd+l", "wait 400", 'type "18"', "press return"] or c.lines[-1] == "press return"
-            assert (len(c.questions), c.risk_calls) == (0, 0)
+            assert c.lines[0] == "press cmd+l" and c.lines[-2:] == ['type "18"', "press return"]
+            assert (len(c.questions), c.risk_calls) == ((0, 0) if asks is None else (1, 1))
 
     asyncio.run(run())
