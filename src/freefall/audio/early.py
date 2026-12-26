@@ -84,7 +84,7 @@ class EarlyTranscriber:
 
     stt: STT
     rate: int
-    pause_ms: int = 250
+    pause_ms: int = 200
     min_voice_ms: int = 150  # less is a mouse click or a knock, not words: no early run for it
     margin_db: float = 12.0  # above the noise floor counts as voice
     min_db: float = -45.0  # absolute floor for voice
@@ -135,8 +135,11 @@ class EarlyTranscriber:
             self._silent = 0
             if self._snap_len is not None and self._valid:
                 # They went on talking, maybe softly: the early transcript is
-                # incomplete.
+                # incomplete. Stop it now: the model does one run at a time, so
+                # the next pause (or the end) would wait behind it.
                 self._valid = False
+                if self._task is not None:
+                    self._task.cancel()
                 self.stats.discarded += 1
         if (
             self._heard
@@ -156,6 +159,11 @@ class EarlyTranscriber:
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
+
+    @property
+    def quiet_ms(self) -> float:
+        """How long the speaker has been quiet."""
+        return self._silent * 1000 / self.rate
 
     def preview(self) -> str | None:
         """Read a finished, still valid run without consuming it."""
@@ -177,8 +185,7 @@ class EarlyTranscriber:
         if task is None:
             return None
         if not valid:
-            # Superseded. A local model cannot be interrupted mid-run (it holds
-            # one lock), so the full transcription simply queues behind it.
+            # Superseded: a local model stops at its next step (local_speech.Job).
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             return None

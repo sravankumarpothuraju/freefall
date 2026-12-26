@@ -25,7 +25,7 @@ from ..audio import local_speech, my_voice
 from ..audio.local_speech import Hints, LocalSpeechError, LocalTranscription, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, describe_recording, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, describe_recording, heard_speech, is_stop, whole_question
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK, UNCONFIRMED
 from ..brain.prompt import BACKGROUND_HINT
@@ -53,6 +53,9 @@ from . import core_run, routines
 from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, normalized, stops_task, too_late, wake_request
 from .windows import WindowFocus
 
+# Quiet after a whole question that ends the request. The app waits 1.2 s for
+# other sentences; pauses inside one were up to 0.9 s in the replay.
+QUESTION_PAUSE_MS = 900
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
@@ -797,8 +800,11 @@ class Session:
             self.preview_seq = seq
         # Check on the next audio chunks. Only audio.end can submit the request.
         if self.preview_seq is not None and (text := self.early.preview()):
+            short = instant.short_pause(text, self.platform) or (self.audio_busy and is_stop(text))
+            if not short and whole_question(text) and self.early.quiet_ms < QUESTION_PAUSE_MS:
+                return  # looked at again with the next audio
             snapshot, self.preview_seq = self.preview_seq, None
-            if instant.short_pause(text, self.platform):
+            if short or whole_question(text):
                 return snapshot
 
     def listener(self, spec, *, wake=False):

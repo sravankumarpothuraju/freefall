@@ -250,8 +250,9 @@ def test_push_to_talk_that_continues_after_a_pause_is_transcribed_in_full(monkey
             return total
 
     total = asyncio.run(run())
-    # The early run, then the whole recording.
-    assert len(stt.calls) == 2 and stt.calls[-1] == total, stt.calls
+    # The whole recording is what counts. The early run may be dropped before
+    # it began: this audio arrives faster than speech.
+    assert len(stt.calls) <= 2 and stt.calls[-1] == total, stt.calls
 
 
 def test_early_transcription_is_off_for_cloud_speech_by_default(monkeypatch):
@@ -377,3 +378,117 @@ def test_short_pause_is_only_a_hint_for_the_snapshot(monkeypatch, known):
         assert await s.early.take() is None
 
     asyncio.run(run())
+
+
+def test_talking_again_stops_the_early_run_at_once():
+    async def run():
+        stt = CountingSTT("open the file", delay=5)
+        early = EarlyTranscriber(stt, RATE)
+        feed_all(early, voiced(600), quiet(300))
+        first = early._task
+        await asyncio.sleep(0.01)
+        feed_all(early, voiced(100))
+        await asyncio.sleep(0.01)
+        assert first.cancelled()  # it would hold the one speech model
+        # So the next pause starts its own run instead of waiting.
+        stt.delay = 0
+        feed_all(early, voiced(300), quiet(300))
+        assert early._task is not first
+        assert await early.take() == "open the file"
+        assert (early.stats.started, early.stats.discarded, early.stats.used) == (2, 1, 1)
+
+    asyncio.run(run())
+
+
+def test_a_dropped_local_transcription_stops_the_model(monkeypatch):
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from freefall.audio import local_speech
+
+    began, calls = threading.Event(), []
+
+    class Session:
+        def run(self, names, feed, options):
+            calls.append(feed)
+            began.set()
+            for _ in range(500):  # ONNX Runtime looks at `terminate` between its steps
+                if options.terminate and feed == "old":
+                    raise RuntimeError("terminated")
+                if feed == "new":
+                    return "new"
+                time.sleep(0.01)
+
+    class Model:
+        spec, job = "whisper:small", None
+
+        def __init__(self):
+            self.session = local_speech.Droppable(Session(), lambda: SimpleNamespace(terminate=False), lambda: self.job)
+
+        def transcribe(self, pcm, rate, language_hint, hints):
+            return self.session.run(None, pcm)
+
+    monkeypatch.setattr(local_speech, "_model", Model())
+
+    async def run():
+        stt = local_speech.LocalTranscription("whisper:small")
+        old = asyncio.create_task(stt.transcribe("old", RATE))
+        await asyncio.to_thread(began.wait, 2)
+        waiting = asyncio.create_task(stt.transcribe("never", RATE))
+        await asyncio.sleep(0.02)
+        waiting.cancel()
+        old.cancel()
+        t0 = time.perf_counter()
+        assert await stt.transcribe("new", RATE) == "new"
+        assert time.perf_counter() - t0 < 1
+        assert calls == ["old", "new"]  # one dropped before its turn never runs
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text,busy,at", [
+    ("What is the weather in Boston today?", False, 900),
+    ("Stop.", True, 200),
+    ("Stop.", False, None),  # nothing to stop: it may be "stop ... the timer"
+    ("Close this tab.", False, None),  # a whole sentence, but half an action could run
+    ("Open the file and", False, None),
+])
+def test_what_may_end_the_request_sooner(monkeypatch, text, busy, at):
+    from freefall.server.session import Session
+
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a: CountingSTT(text))
+
+    async def run():
+        s = Session(Config(stt_early="on"))
+        s.capabilities, s.platform = {"audio.short_pause"}, "macos"
+        s.turn_busy = lambda: busy
+        hints = []
+
+        async def emit(kind, **data):
+            hints.append((now, data["seq"]))
+
+        s.emit = emit
+        await s.receive(HEADER.pack(2, 0, 1) + voiced(600))
+        for i in range(1, 38):
+            now = i * 30
+            await s.receive(HEADER.pack(2, 0, 1 + i) + quiet(30))
+            await asyncio.sleep(0.001)
+        if at is None:
+            assert not hints
+        else:
+            assert len(hints) == 1 and at <= hints[0][0] <= at + 90
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text,whole", [
+    ("What is the weather in Boston today?", True), ("What's on my calendar tomorrow?", True),
+    ("Could you open Notes for me?", False), ("Will you send it now?", False), ("Send it to who?", False),
+    ("What is the weather in Boston", False), ("What is the weather, and the time?", False),
+    ("What is the time...?", False), ("Is it on? Send it now?", False), ("Why?", False),
+])
+def test_only_a_question_for_information_is_whole(text, whole):
+    from freefall.audio.utterance import whole_question
+
+    assert whole_question(text) is whole

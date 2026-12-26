@@ -140,6 +140,21 @@ _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
 
+# A question for information: the first word, never "can" or "could you", which
+# ask for an action.
+_QUESTION = re.compile(r"(?:what|where|when|who|whose|why|how|which|is|are|was|were|do|does|did|has|have)(?:['’]\w+)?\s", re.I)
+
+
+def whole_question(text: str) -> bool:
+    """One finished question. Ending the recording on it a little sooner risks
+    at most an answer to half of it, never half of an action."""
+    said = clean_transcript(text)
+    return (
+        said.endswith("?") and len(said.split()) >= 4 and _QUESTION.match(said) is not None
+        and not re.search(r"[.?!…,;:]\s|\.\.", said)
+    )
+
+
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
