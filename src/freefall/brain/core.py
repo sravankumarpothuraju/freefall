@@ -484,7 +484,7 @@ class Core:
             state, late = await self.again(state)
             moved = moved or late
             still = 0 if moved else still + 1
-            if still >= 2:
+            if still >= 3:
                 break
             here = show(state)
             seen[here] = seen.get(here, 0) + 1
@@ -542,7 +542,7 @@ class Core:
                 ran += 1
                 if line.verb == "look":
                     self.frame = await self.picture() if self.picture and not self.shown else None
-                    self.steps.append("look -> " + ("the picture is attached" if self.frame else "no picture is available"))
+                    self.steps.append("look -> " + ("the picture is attached" if self.frame else "you just had the picture: act on it, or say what you can not find" if self.shown else "no picture is available"))
                     return None, state, moved or bool(self.frame), "" if self.frame else "I could not see it."
                 numbered = line.verb == "text" or "n" in line.args or "x" in line.args
                 # The same #N of another state is another thing.
@@ -608,7 +608,8 @@ class Core:
                     self.idle, self.failed = NOTHING, line.verb
                     if self.problem:
                         self.problem = "The next try changed nothing on the screen."
-                    self.steps.append(f"{line.raw} -> nothing changed on the screen{REST}")
+                    end_ = "; it is at that end already, or another part has the focus: the other direction may be what they want" if line.verb == "scroll" else ""
+                    self.steps.append(f"{line.raw} -> nothing changed on the screen{end_}{REST}")
                     return None, state, moved, "Nothing changed on the screen."
         finally:
             with suppress(Exception):

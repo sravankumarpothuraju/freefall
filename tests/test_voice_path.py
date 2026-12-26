@@ -49,7 +49,7 @@ async def running(s):
 
 @pytest.mark.parametrize("said", [
     "Stop.", "stop stop stop stop", "Hey Freefall, stop", "Hey free fall, stop.", "stop this", "Wait!", "wait, stop", "no no stop",
-    "never mind", "stop it now", "stop the task", "okay stop", "please stop doing that", "He was in the car. Stop. And then they",
+    "never mind", "stop it now", "stop the task", "okay stop", "Stop scrolling.", "stop scrolling now", "please stop doing that", "He was in the car. Stop. And then they",
     "रुको", "arrête",
 ])
 def test_said_during_a_task_it_stops_it(said):

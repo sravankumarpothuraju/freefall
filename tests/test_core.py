@@ -112,8 +112,8 @@ def test_a_line_that_did_nothing_stops_the_batch_and_is_not_run_again():
     mac = Mac({}, {"window": "List"})
     c = core(mac, [["press #1\n", 'type "x"\ndone'], ["press #1\ndone"], ['menu "File > New"\ndone']])
     out = run(c)
-    assert [line["verb"] for line, _ in mac.got] == ["press"]  # the second try never reached the Mac
-    assert out.status == "failed" and "nothing changed" in c.seen[1]
+    assert [line["verb"] for line, _ in mac.got] == ["press", "menu"]  # the second try never reached the Mac
+    assert out.status == "done" and "nothing changed" in c.seen[1]
 
 
 def test_a_failure_is_told_to_the_model_which_takes_another_way():
@@ -145,10 +145,17 @@ def test_another_question_after_the_yes_is_not_a_yes():
     assert len(c.asked) == 1 and len(mac.got) == 2
 
 
-def test_two_rounds_without_a_change_end_it():
-    mac = Mac({}, {})
-    out = run(core(mac, [["press #1\n"], ['keys "tab"\n'], ["done"]]))
-    assert out.status == "failed" and out.rounds == 2
+def test_three_rounds_without_a_change_end_it():
+    mac = Mac({}, {}, {})
+    out = run(core(mac, [["press #1\n"], ['keys "tab"\n'], ['keys "space"\n'], ["done"]]))
+    assert out.status == "failed" and out.rounds == 3
+
+
+def test_a_scroll_at_the_end_says_so_and_the_other_way_is_tried():
+    mac = Mac({}, {"window": "moved"})
+    c = core(mac, [["scroll down\n"], ["scroll up\ndone"]])
+    assert run(c).status == "done"
+    assert "at that end already" in c.steps[0]
 
 
 def test_done_if_waits_for_the_words(monkeypatch):
@@ -162,7 +169,7 @@ def test_done_if_waits_for_the_words(monkeypatch):
 
 def test_gone_is_no_proof_for_words_that_were_never_there():
     mac = Mac()
-    c = core(mac, [['done_if "Report.pdf" gone'], ['done_if "Report.pdf" gone']])
+    c = core(mac, [['done_if "Report.pdf" gone'], ['done_if "Report.pdf" gone'], ['done_if "Report.pdf" gone']])
     assert run(c).status == "failed"
 
 
@@ -180,7 +187,7 @@ def test_done_after_a_failed_step_is_not_done():
 
 def test_another_app_in_front_is_not_proof_something_is_gone():
     mac = Mac({"app": "Calculator", "window": "Calculator", "elements": [], "text": None})
-    c = core(mac, [['menu "File > New"\ndone_if "Share" gone'], ['done_if "Share" gone'], ['done_if "Share" gone']])
+    c = core(mac, [['menu "File > New"\ndone_if "Share" gone'], ['done_if "Share" gone'], ['done_if "Share" gone'], ['done_if "Share" gone']])
     assert run(c).status == "failed"
 
 

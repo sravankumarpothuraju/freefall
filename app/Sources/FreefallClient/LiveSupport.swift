@@ -136,6 +136,8 @@ public enum AXSearch {
         var out: [(node: AXNode, layer: String)] = []
         func add(_ n: AXNode) {
             guard let layer = ElementContext.layer(role: n.role, subrole: n.subrole) else { return }
+            // macOS calls every window in the Dock a dialog.
+            if n.attr(kAXMinimizedAttribute) as? Bool == true { return }
             guard let f = n.frame, f.width > 1, f.height > 1 else { return }
             if out.contains(where: { CFEqual($0.node.element, n.element) }) { return }
             out.append((n, layer))

@@ -170,6 +170,8 @@ final class CoreStepper {
         return out.joined(separator: " · ")
     }
 
+    static func notInDock(_ w: AXNode) -> Bool { w.attr(kAXMinimizedAttribute) as? Bool != true }
+
     func look() -> (CoreState?, String?) {
         guard AXPermission.trusted else { return (nil, "no_accessibility_permission") }
         guard let app = frontApp() else { return (nil, "no_front_app") }
@@ -188,7 +190,9 @@ final class CoreStepper {
         }
         let root = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(root.element, 1.0)
-        let window = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) ?? root.windows.first
+        // A window in the Dock can still be the focused one; nobody sees it.
+        let window = [root.node(kAXFocusedWindowAttribute), root.node(kAXMainWindowAttribute)].compactMap { $0 }.first(where: Self.notInDock)
+            ?? root.windows.first(where: Self.notInDock)
         state.window = String((window?.title ?? "").prefix(160))
         state.saved = Self.lastWritten(window)
         // A vault is never read.

@@ -1282,10 +1282,11 @@ class Session:
                 and "confirm.voice" in self.capabilities and self.live is None and voice_stays_local(self.cfg))
 
     async def answer_audio(self, key, recording, pcm):
-        verdict, unsure, stop, instead = "unclear", False, False, ""
+        verdict, unsure, stop, instead, count = "unclear", False, False, "", 0
         if heard_speech(pcm, 24000):
             try:
                 text = await self.transcribe(pcm)
+                count = len(text.split())
                 # From any voice, and the whole task: a plain "no" only declines this step.
                 stop = is_stop(wake_request(text) or text)
                 verdict = "no" if stop else answer_verdict(text, self.questions.get(key, ""))
@@ -1297,7 +1298,7 @@ class Session:
                     instead = wake_request(text) or text
             except Exception as exc:
                 log(f"answer: could not be heard ({type(exc).__name__})")  # the pill stays clickable
-        log(f"answer: {'yes, but not sure whose voice' if unsure else verdict}, {len(pcm) / 48000:.1f} s")
+        log(f"answer: {'yes, but not sure whose voice' if unsure else verdict}, {len(pcm) / 48000:.1f} s, {count} words")
         if self.can_answer(key):
             await self.emit("confirm.heard", confirm_id=key, verdict=verdict, recording=recording)
             if unsure:
