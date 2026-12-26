@@ -104,7 +104,7 @@ class CoreRun:
 
     def history(self) -> list[str]:
         now = real_now()
-        self.s.core_history = [h for h in self.s.core_history if now - h[0] < KEPT_S][-KEPT:]
+        self.s.core_history[:] = [h for h in self.s.core_history if now - h[0] < KEPT_S][-KEPT:]
         return [h[1] for h in self.s.core_history]
 
     async def run(self) -> Outcome:

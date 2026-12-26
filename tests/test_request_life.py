@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from freefall.config import Config
+from freefall.server import Hub, core_run
+from freefall.server.core_run import CoreRun
 from freefall.server.session import Session
 from test_early_stt import HEADER, voiced
 
@@ -219,5 +222,69 @@ def test_a_yes_from_before_was_that_you_is_no_answer_to_it():
         assert not s.pending[s.who[0]].done()
         s.start.assert_not_awaited()
         await s.stop()
+
+    asyncio.run(run())
+
+
+class Wire:
+    """One connection of the app: hands over what it was given, keeps what came back."""
+
+    def __init__(self, *events):
+        self.request, self.events, self.sent = SimpleNamespace(path="/v1/session"), list(events), []
+
+    async def recv(self):
+        return self.events.pop(0)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.events:
+            raise StopAsyncIteration
+        return self.events.pop(0)
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+    async def close(self, *args):
+        self.sent.append({"type": "closed", "data": args})
+
+
+CREATE = json.dumps({"type": "session.create", "data": {}})
+
+
+def test_one_failed_event_does_not_end_the_connection(monkeypatch):
+    async def run():
+        seen = []
+
+        async def receive(self, msg):
+            seen.append(msg)
+            if msg == "bad":
+                raise RuntimeError("no such model")
+
+        monkeypatch.setattr(Session, "receive", receive)
+        ws = Wire(CREATE, "bad", "good")
+        await Hub(Config()).websocket(ws)
+        assert seen == ["bad", "good"]
+        assert ws.sent[-1]["data"]["code"] == "bad_event"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("owner", [True, False])
+def test_undo_that_still_means_the_last_request_after_a_reconnect(monkeypatch, owner):
+    async def run():
+        seen = []
+
+        async def receive(self, msg):
+            seen.append(CoreRun(self, None).history())
+            self.core_history.append((core_run.real_now(), msg))
+
+        monkeypatch.setattr(Session, "receive", receive)
+        hub = Hub(Config())
+        monkeypatch.setattr(hub, "owner_proof", lambda data: "proof" if owner else None)
+        await hub.websocket(Wire(CREATE, "one"))
+        await hub.websocket(Wire(CREATE, "two"))
+        assert seen == [[], ["one"] if owner else []]
 
     asyncio.run(run())
