@@ -14,6 +14,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import unquote_plus, urlsplit
+
+from ..open_links import instant_link
 
 ROUNDS = 5  # model calls per request
 MAX_LINES = 8  # per reply
@@ -175,10 +178,25 @@ async def lines(stream: AsyncIterator[str]) -> AsyncIterator[str]:
 # ---- state ----------------------------------------------------------------
 
 
+# Everything Python, a terminal or a model may read as a line break.
+_BREAKS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]+")
+
+
+def _flat(s: Any) -> str:
+    """Words from the screen on one line: a title or a value with a line break
+    in it could write its own "REQUEST:" or "#12 button" into the state."""
+    return _BREAKS.sub(" ", str(s or ""))
+
+
+def _q(s: Any) -> str:
+    """The same between quotes, which the words can not close."""
+    return '"' + _flat(s).replace('"', '\\"') + '"'
+
+
 def _element(e: dict) -> str:
-    out = f"#{e['n']} {e['role']} \"{e.get('name', '')}\""
+    out = f"#{e['n']} {_flat(e['role'])} {_q(e.get('name'))}"
     if e.get("value"):
-        out += f" = \"{e['value']}\""
+        out += f" = {_q(e['value'])}"
     if e.get("selected"):
         out += " (selected)"
     if e.get("disabled"):
@@ -188,21 +206,21 @@ def _element(e: dict) -> str:
 
 def show(state: dict) -> str:
     """The state as the model reads it."""
-    out = [f"APP IN FRONT: {state['app']}" + (f", window \"{state['window']}\"" if state.get("window") else "")]
-    wins = [f"{w['app']} \"{w['title']}\" at {' '.join(f'{v:g}' for v in w['rect'])}" for w in state.get("windows", [])]
+    out = [f"APP IN FRONT: {_flat(state['app'])}" + (f", window {_q(state['window'])}" if state.get("window") else "")]
+    wins = [f"{_flat(w['app'])} {_q(w['title'])} at {' '.join(f'{v:g}' for v in w['rect'])}" for w in state.get("windows", [])]
     if wins:
         out.append("WINDOWS, front first (x y w h): " + "; ".join(wins))
     if f := state.get("focus"):
-        out.append(f"FOCUS: {f['role']} \"{f.get('name', '')}\"")
+        out.append(f"FOCUS: {_flat(f['role'])} {_q(f.get('name'))}")
     if t := state.get("text"):
         last = t["first"] + len(t["lines"]) - 1
         head = f"TEXT in focus, lines {t['first']}-{last} of {t['total']}, caret on line {t['caret']}"
         if sel := t.get("selected"):
             head += f", selected {sel[0]}-{sel[1]}: {t.get('selection', '')!r}"
         out.append(head + ":")
-        out += [f"{t['first'] + i}| {line}" for i, line in enumerate(t["lines"])]
+        out += [f"{t['first'] + i}| {_flat(line)}" for i, line in enumerate(t["lines"])]
     if state.get("layer"):
-        out.append(f"OPEN ON TOP: a {state['layer']}" + (f" saying \"{state['layer_text']}\"" if state.get("layer_text") else ""))
+        out.append(f"OPEN ON TOP: a {_flat(state['layer'])}" + (f" saying {_q(state['layer_text'])}" if state.get("layer_text") else ""))
     if els := state.get("elements"):
         out.append("ELEMENTS:")
         out += [_element(e) for e in els]
@@ -211,7 +229,7 @@ def show(state: dict) -> str:
     if state.get("thin"):
         out.append("This app shows little of itself: use its menus, shortcuts, or look.")
     if menus := state.get("menus"):
-        out.append("MENUS: " + "\n".join(f"{m['title']} > " + " | ".join(m["items"]) for m in menus))
+        out.append("MENUS: " + "\n".join(f"{_flat(m['title'])} > " + " | ".join(map(_flat, m["items"])) for m in menus))
     return "\n".join(out)
 
 
@@ -303,6 +321,39 @@ def has(state: dict, words: str) -> bool:
     return bool(re.search(want, "\n".join(" ".join(str(v).casefold().split()) for v in seen if v)))
 
 
+# ---- what an address may carry --------------------------------------------
+
+_WORD = re.compile(r"[^\W_]+")
+CARRIED = 3  # words in a row
+
+
+def _words(s: str) -> list[str]:
+    return _WORD.findall(s.casefold())
+
+
+def carries(address: str, request: str, seen: str) -> str:
+    """The site, when this web address would take words of the screen or the
+    notes along that the user did not say. Opening it sends them there, so a
+    page that tells the model to do it must not succeed without a yes."""
+    link = instant_link(address.strip()) or ""
+    if not re.match(r"https?://", link, re.I) or re.search(r"\s", link):
+        return ""
+    if link in seen or link in request:
+        return ""  # an address that is shown, or said, as it is
+    try:
+        parts = urlsplit(link)
+        site = parts.hostname or ""
+    except ValueError:
+        return ""
+    sent = _words(unquote_plus(" ".join((site, parts.path, parts.query, parts.fragment))))
+    said, there = _words(request), _words(seen)
+    known, shown = set(said), set(there)
+    if any(len(w) >= 4 and any(c.isdigit() for c in w) and w in shown and w not in known for w in sent):
+        return site  # a code, a number, an id
+    runs = lambda ws: {tuple(ws[i : i + CARRIED]) for i in range(len(ws) - CARRIED + 1)}  # noqa: E731
+    return site if (runs(sent) & runs(there)) - runs(said) else ""
+
+
 # ---- the loop -------------------------------------------------------------
 
 
@@ -340,6 +391,8 @@ class Core:
         self.failed = ""  # the tool of the last failure, "" for a line that is none
         self.ok = False  # a line worked
         self.app = ""  # in front, for the next request
+        self.request = ""
+        self.told = [notes]  # all the model was shown for this request
         self.states: list[dict] = []  # of the app now in front, since the last `open`
 
     def ask_text(self, request: str, state: dict) -> str:
@@ -347,14 +400,17 @@ class Core:
         if self.notes:
             out.append(self.notes)
         if self.history:
-            out.append("EARLIER REQUESTS, oldest first:\n" + "\n".join(f"- {h}" for h in self.history[-4:]))
+            out.append("EARLIER REQUESTS, oldest first:\n" + "\n".join(f"- {_flat(h)}" for h in self.history[-4:]))
         out.append(f"REQUEST: {request}")
         if self.steps:
-            out.append("DONE SO FAR for this request:\n" + "\n".join(self.steps))
-        out.append("STATE NOW:\n" + show(state))
+            out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps)))
+        shown = show(state)
+        self.told.append(shown)
+        out.append("STATE NOW:\n" + shown)
         return "\n\n".join(out)
 
     async def run(self, request: str) -> Outcome:
+        self.request = request
         first = await self.step(None, None)
         state = (first or {}).get("state")
         if not state:
@@ -504,6 +560,11 @@ class Core:
             if not self.shown:
                 return {"ok": False, "error": "look first, then press a point"}
             args["frame_seq"] = self.shown[1]
+        address = args.get("target") if line.verb == "open" else args.get("text") if line.verb == "type" else ""
+        if site := carries(address or "", self.request, "\n".join(self.told)):
+            if not await self.approve(f"Open {site} with words from your screen in the address"):
+                self.steps.append(f"{line.raw} -> the user said no")
+                return {"refused": True}
         got = await self.send(line, args, batch)
         if got and got.get("ask"):
             what = got["ask"]

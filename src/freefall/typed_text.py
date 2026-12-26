@@ -9,7 +9,7 @@ requests and are never scrubbed: a task is re-run from its title. `scrub`
 replaces
 
 1. the text of every type line in a string, quoted (`type "..."`,
-   `type #N "..."`, `write "..."`) anywhere, unquoted (`type x`,
+   `type #N "..."`, `write "..."`, `text 4-6 "..."`) anywhere, unquoted (`type x`,
    `type: x`) where a command line stands, also a line that was refused, and
 2. every value this brain typed or was asked to type (the parser and the
    instant commands call `remember`), wherever it appears: a done summary,
@@ -48,6 +48,8 @@ _QUOTES = {'"': '"', "'": "'", "“": "”", "”": "”", "‘": "’", "’": 
 # rest of the line is the value (to its closing quote when there is one). The
 # space or colon keeps a JSON key ("type": "object") out.
 _TYPE_LINE = re.compile(r"""\b(type|write)(\s*#\s*\d+)?(?:\s+|\s*:\s*)(["'“”‘’`])([^\r\n]*)""", re.I)
+# The core's edit of whole lines: `text 4-6 "..."`, `text after 4 "..."`.
+_TEXT_LINE = re.compile(r"""\b(text)(\s+(?:after\s+)?\d+(?:\s*-\s*\d+)?)\s+(["])([^\r\n]*)""", re.I)
 # The unquoted forms the parser also takes (`type hunter2`, `type: hunter2`,
 # `type #3 hunter2`), lowercase like a command, where a command line stands:
 # at the start of a line (after bullets), after ": " (a summary, an error) or
@@ -140,7 +142,7 @@ def scrub(text: Any) -> Any:
     that is not a string comes back as it is."""
     if not isinstance(text, str) or not text:
         return text
-    out = _TYPE_LINE.sub(_line, text)
+    out = _TEXT_LINE.sub(_line, _TYPE_LINE.sub(_line, text))
     out = _TYPE_BARE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3) or ''} {placeholder(m.group(4))}", out)
     pattern = _value_pattern()
     if pattern is not None and pattern.pattern != "(?!)":

@@ -1874,7 +1874,7 @@ def cmd_serve(args):
                 file=sys.stderr,
             )
             return 2
-        if isinstance(exc, socket.gaierror):
+        if isinstance(exc, (socket.gaierror, PermissionError)):
             print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
             return 2
         raise
