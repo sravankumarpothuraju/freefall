@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
@@ -219,7 +220,8 @@ struct PillContent: View {
     }
 }
 
-/// Owns the overlay windows and steps the model at 60 Hz.
+/// Owns the overlay windows and steps the model at 60 Hz while something on
+/// it moves. At rest no timer runs: the model, a drawing or the pointer wakes it.
 public final class OverlayController {
     public let model: BuddyModel
     /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
@@ -227,6 +229,9 @@ public final class OverlayController {
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+    private var shown = false
+    private var changes: [AnyCancellable] = []
+    private var pointerMonitors: [Any] = []
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -235,10 +240,18 @@ public final class OverlayController {
     public func show() {
         drawing.show()
         rebuild()
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        shown = true
+        model.wake = { [weak self] in self?.wake() }
+        changes = [model.objectWillChange.sink { [weak self] in self?.wake() },
+                   drawing.store.objectWillChange.sink { [weak self] in self?.wake() }]
+        if pointerMonitors.isEmpty {
+            let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+            pointerMonitors = [
+                NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] _ in self?.wake() },
+                NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] e in self?.wake(); return e },
+            ].compactMap { $0 }
+        }
+        wake()
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -249,7 +262,24 @@ public final class OverlayController {
         }
     }
 
+    /// Runs the frame timer until everything rests again.
+    func wake() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.wake() }
+            return
+        }
+        guard shown, timer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
     public func hide() {
+        shown = false
+        changes = []
+        model.wake = nil
+        pointerMonitors.forEach { NSEvent.removeMonitor($0) }
+        pointerMonitors = []
         timer?.invalidate()
         timer = nil
         panels.forEach { $0.orderOut(nil) }
@@ -299,6 +329,10 @@ public final class OverlayController {
         let overPill = pill?.contains(pointer) ?? false
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
+        }
+        if drawing.store.items.isEmpty, model.resting(pointer: pointer) {
+            timer?.invalidate()
+            timer = nil
         }
     }
 }

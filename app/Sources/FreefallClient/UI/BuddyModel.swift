@@ -122,20 +122,22 @@ public final class BuddyModel: ObservableObject {
         didSet {}
     }
 
-    public var followPointer = true
+    public var followPointer = true { didSet { wake?() } }
+    /// Something is about to move: the overlay starts its frame timer again.
+    var wake: (() -> Void)?
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
-    var flight: Flight?
+    var flight: Flight? { didSet { if flight != nil { wake?() } } }
     var landing: [(Double, () -> Void)] = []
     var velocity = CGPoint.zero
     var lastAdvance: Double = 0
     var lastStateChange: Double = 0
     var errorStart: Double?
     var stateReset: Double?
-    var rawLevel: Double = 0
+    var rawLevel: Double = 0 { didSet { if rawLevel != oldValue { wake?() } } }
 
     public init() {
         let p = Displays.pointer
@@ -386,6 +388,18 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Frame step
 
+    /// Nothing on the overlay moves or counts down, so no frame is needed
+    /// until something is shown or the pointer moves. Drawing the screen-wide
+    /// overlay 60 times a second all day kept the Mac hot.
+    func resting(pointer: CGPoint, now t: Double = BuddyModel.now) -> Bool {
+        guard state == .idle || state == .paused, confirm == nil, bubble == nil, flight == nil, tracePath == nil,
+              landing.isEmpty, ink.isEmpty, ripple == nil, burstStart == nil, stateReset == nil, holdUntil == nil,
+              rawLevel == 0, micLevel < 0.01, lastAdvance > 0 else { return false }
+        guard visible, followPointer else { return true }
+        let away = hypot(pointer.x + Theme.Buddy.restOffset.width - pose.tip.x, pointer.y + Theme.Buddy.restOffset.height - pose.tip.y)
+        return away < 0.5 && hypot(velocity.x, velocity.y) < 2
+    }
+
     public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
@@ -433,8 +447,8 @@ public final class BuddyModel: ObservableObject {
             landing.removeAll { $0.0 <= t }
             due.forEach { $0.1() }
         }
-        // idle breathing 2 s after the last state change
-        if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
+        // breathing 2 s after the last state change, while it does something
+        if !Theme.Motion.reduce, flight == nil, state != .idle, state != .paused, t - lastStateChange > 2 {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
         } else {
             p.breath = 0

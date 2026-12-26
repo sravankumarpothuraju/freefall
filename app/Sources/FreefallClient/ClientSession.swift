@@ -29,6 +29,10 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    /// Seconds with nothing asked, running or listening after which the screen
+    /// capture and the state reports stop, until the next request. nil: never
+    /// (freefall-client, whose callers may look at any time).
+    public var restAfter: Double?
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -342,6 +346,8 @@ public final class ClientSession {
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
+        restTimer?.invalidate()
+        closed = true
         capturing = true  // no more retries
         capturer?.stop()
         // Electron apps and browsers asked for their accessibility tree go
@@ -404,8 +410,88 @@ public final class ClientSession {
         } else if config.blankFrames {
             startBlankFrames()
         }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        startStateReports()
+        keepAwake()
         return true
+    }
+
+    private func startStateReports() {
+        stateTimer?.invalidate()
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+    }
+
+    // MARK: rest
+
+    /// Nothing was asked for a while: no capture, no Accessibility reads and
+    /// no timer. The brain hears it as held frames, so it never acts on a
+    /// picture from before the rest.
+    private(set) var resting = false
+    private var restTimer: Timer?
+    private var closed = false
+    static let restNote = "the screen is not captured while nothing is asked"
+    /// Starts capture again after a rest; replaced in tests (no screen).
+    lazy var resumeCapture: () -> Void = { [unowned self] in self.restartCapture() }
+
+    var needsScreen: Bool {
+        live != nil || planning || busy || inputUnfinished || openedForTask != nil || insertPending
+            || overlay?.model.confirm != nil || microphoneOpen?() == true
+    }
+
+    /// Something was asked, or the brain is working: capture now, and look
+    /// again after `restAfter` seconds whether it is still needed.
+    func keepAwake() {
+        guard let after = config.restAfter, brainVerified, !closed else { return }
+        restTimer?.invalidate()
+        restTimer = Timer.scheduledTimer(withTimeInterval: after, repeats: false) { [weak self] _ in self?.restIfIdle() }
+        guard resting else { return }
+        screenFrameAt = lastScreenFrameAt
+        resting = false
+        framesHeld = nil
+        lastCaptureFailure = nil
+        lastState = nil
+        publishState(force: true)  // before the request itself
+        startStateReports()
+        if config.captureEnabled { resumeCapture() }
+    }
+
+    func restIfIdle() {
+        guard !closed, !resting else { return }
+        guard !needsScreen else { keepAwake(); return }
+        restTimer?.invalidate()
+        stateTimer?.invalidate()
+        resting = true
+        capturing = false
+        capturer?.stop()
+        pendingElements = nil
+        lastFocus = nil  // the next request reads it anew
+        lastState = nil
+        publishState(force: true)
+        events.log("nothing asked: screen capture rests")
+    }
+
+    /// A new capturer in place of one that stopped. It keeps the process
+    /// Private mode is bound to until it binds itself.
+    private func restartCapture() {
+        let bound = capturer?.bound
+        capturer?.stop()
+        startCapture()
+        capturer?.bound = bound
+    }
+
+    private var lastRestart = -Double.infinity
+
+    /// macOS ended the stream (sleep, lock, a display unplugged). Before, no
+    /// frame came again until Freefall was restarted. In a rest the next
+    /// request starts a new one; else now, at most once in 5 s.
+    func captureLost(_ source: ScreenCapturer) {
+        guard !closed, !resting, capturer === source, !source.stopped else { return }
+        capturing = false
+        let wait = max(1, 5 - (clock.now() - lastRestart))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, !self.closed, !self.resting, self.capturer === source else { return }
+            self.lastRestart = self.clock.now()
+            self.resumeCapture()
+        }
     }
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
@@ -429,6 +515,9 @@ public final class ClientSession {
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
             DispatchQueue.main.async { self?.heldFrames(why, since: since) }
+        }
+        c.onLost = { [weak self, weak c] in
+            DispatchQueue.main.async { if let c { self?.captureLost(c) } }
         }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
@@ -489,7 +578,7 @@ public final class ClientSession {
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing else { return }
+                guard let self, self.connection.isOpen, !self.capturing, !self.resting else { return }
                 self.capturer?.stop()
                 self.events.log("capture: retrying target app")
                 self.startCapture()
@@ -520,6 +609,7 @@ public final class ClientSession {
     public func resumeInput() {
         stopped = false
         tap?.resetKillSwitch()
+        keepAwake()
     }
 
     /// `replay: true` (History's replay) asks the brain to start it as a
@@ -614,6 +704,7 @@ public final class ClientSession {
 
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk(keepForFallback: Bool = true) {
+        keepAwake()  // the first frame is there by the time the user has spoken
         dropFallback()
         talk.begin(keeping: keepForFallback && config.onDeviceSpeech != nil)
     }
@@ -639,6 +730,7 @@ public final class ClientSession {
 
     public func taskAction(_ type: String, id: String) {
         voiceRequest = false
+        keepAwake()
         send(type, ["task_id": id])
     }
 
@@ -688,8 +780,7 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
-        stopped = false
-        tap?.resetKillSwitch()
+        resumeInput()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
     }
 
@@ -782,7 +873,7 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
-        guard connection.isOpen, mayTalk else { return }
+        guard connection.isOpen, mayTalk, !resting else { return }
         lastCaptureFailure = nil
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
@@ -905,11 +996,13 @@ public final class ClientSession {
     /// When ScreenCaptureKit last delivered a real frame (never the gray
     /// self-test frames). Proof that Screen Recording works even when
     /// `CGPreflightScreenCaptureAccess()` says it does not.
-    public private(set) var lastScreenFrameAt: Date?
+    /// A rest after a real frame says nothing new, so the proof still holds.
+    public var lastScreenFrameAt: Date? { resting ? screenFrameAt.map { _ in Date(timeIntervalSinceNow: -1) } : screenFrameAt }
+    private var screenFrameAt: Date?
 
     /// Called on the main queue for every captured screen frame.
     public func noteScreenFrame(at date: Date = Date()) {
-        lastScreenFrameAt = date
+        screenFrameAt = date
     }
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
@@ -939,7 +1032,7 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
+        if AXPermission.trusted, !readingFocus, !resting {
             readingFocus = true
             let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
             let after = lastRanCmd
@@ -965,8 +1058,8 @@ public final class ClientSession {
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
-            frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
-        s.frames_held = framesHeld?.why.rawValue
+            frontPID: front?.processIdentifier, keysPID: executor.keysPID)
+        s.frames_held = framesHeld?.why.rawValue ?? (resting ? Self.restNote : nil)
         s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
@@ -987,6 +1080,13 @@ public final class ClientSession {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
         guard mayTalk || env.type == EventType.sessionCreated else { return }
+        switch env.type {
+        case EventType.commands, EventType.coreStep, EventType.confirmRequest, EventType.axQuery, EventType.audioWake, EventType.audioHeard:
+            keepAwake()
+        case EventType.taskUpdated where (try? env.payload(TaskUpdated.self))?.state == "active": keepAwake()
+        case EventType.labelUpdated where ["Thinking", "Working"].contains((try? env.payload(LabelUpdated.self))?.label): keepAwake()
+        default: break
+        }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
