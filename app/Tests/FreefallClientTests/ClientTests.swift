@@ -1155,7 +1155,7 @@ import Testing
         let m = BuddyModel()
         var t = 100.0
         m.clock = { t }
-        m.injectedReason = { nil }  // no input from Freefall in this test
+        m.injectedReason = { _ in nil }  // no input from Freefall in this test
         var answers: [(String, Bool)] = []
         m.onConfirm = { id, ok in answers.append((id, ok)) }
         m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)

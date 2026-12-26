@@ -228,12 +228,16 @@ public final class BuddyModel: ObservableObject {
     var clock: () -> Double = { BuddyModel.now }
     /// Why the input being handled now cannot be the user's (it was posted
     /// by Freefall, or the executor is acting), or nil.
-    var injectedReason: () -> String? = { BuddyModel.liveInjectedReason() }
+    var injectedReason: (ConfirmSource) -> String? = { BuddyModel.liveInjectedReason($0) }
     /// Local log lines (approvals and ignored approvals, with their source).
     public var onLog: ((String) -> Void)?
 
-    static func liveInjectedReason() -> String? {
-        if let e = (NSApp as NSApplication?)?.currentEvent, InjectedInput.isOurs(e.cgEvent) {
+    /// `currentEvent` stays the last event the app saw, also from the overlay's
+    /// mouse monitor. A move presses nothing, and a spoken answer is no event:
+    /// the pointer Freefall had moved made every later spoken yes count for
+    /// nothing (Dec 26 voice test).
+    static func liveInjectedReason(_ source: ConfirmSource, event: @autoclosure () -> NSEvent? = (NSApp as NSApplication?)?.currentEvent) -> String? {
+        if source != .voice, let e = event(), e.type != .mouseMoved, InjectedInput.isOurs(e.cgEvent) {
             return "the event was posted by Freefall"
         }
         return InjectedInput.shared.posting ? "Freefall was posting input" : nil
@@ -299,8 +303,9 @@ public final class BuddyModel: ObservableObject {
         guard let c = confirm else { return }
         if source == .voice && !c.acceptsVoice(at: clock()) { return }
         if approved {
-            if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
+            if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason(source)) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
+                Self.confirmLog.notice("approval by \(source.rawValue, privacy: .public) ignored: \(why, privacy: .public)")
                 return
             }
             onLog?("confirmation \(c.id) approved (\(source.rawValue))")

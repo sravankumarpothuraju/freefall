@@ -939,7 +939,8 @@ final class CoreStepper {
         let window = f.node(kAXWindowAttribute) ?? root.node(kAXFocusedWindowAttribute)
         var target = isText || Self.rows.contains(r.role) || r.role == "AXList" || r.role == "AXTable" || r.role == "AXOutline" ? "" : own
         if key == "return", !AXNode.pressRoles.contains(r.role) {
-            let button = window?.node(kAXDefaultButtonAttribute) ?? AXSearch.transientRoots(root, windows: window.map { [$0] } ?? []).last?.node.node(kAXDefaultButtonAttribute)
+            // Return in a text with many lines is a new line, whatever button the window has.
+            let button = r.role == "AXTextArea" && mods.isEmpty ? nil : window?.node(kAXDefaultButtonAttribute) ?? AXSearch.transientRoots(root, windows: window.map { [$0] } ?? []).last?.node.node(kAXDefaultButtonAttribute)
             if let b = button.flatMap(Read.init) { target = b.name } else if !dialog.isEmpty, StepRisk.word(in: dialog, dialog: true) != nil {
                 return ("Press return in \(app) (\(dialog.prefix(90)))", true)
             }

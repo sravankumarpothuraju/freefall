@@ -22,7 +22,7 @@ import FreefallCore
         let m = BuddyModel()
         let b = Box()
         m.clock = { b.t }
-        m.injectedReason = { b.injected }
+        m.injectedReason = { _ in b.injected }
         m.onConfirm = { id, ok in b.answers.append((id, ok)) }
         m.onLog = { b.log.append($0) }
         m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
@@ -208,6 +208,22 @@ import FreefallCore
         #expect(replies == [false])
     }
 
+    /// Freefall moved the pointer or clicked for an earlier step; then it asks.
+    @Test func anOldEventOfFreefallDoesNotSilenceTheUser() throws {
+        func ours(_ type: CGEventType) throws -> NSEvent {
+            let e = try #require(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: .zero, mouseButton: .left))
+            e.setIntegerValueField(.eventSourceUserData, value: Freefall.eventTag)
+            return try #require(NSEvent(cgEvent: e))
+        }
+        let move = try ours(.mouseMoved), click = try ours(.leftMouseUp)
+        let posting = InjectedInput.shared.posting  // other tests run beside this one
+        for e in [move, click] { #expect(posting || BuddyModel.liveInjectedReason(.voice, event: e) == nil) }
+        for s in [BuddyModel.ConfirmSource.key, .click, .accessibility] {
+            #expect(posting || BuddyModel.liveInjectedReason(s, event: move) == nil)
+            #expect(BuddyModel.liveInjectedReason(s, event: click) != nil)  // a click of its own approves nothing
+        }
+    }
+
     @Test func verdictIsBoundToOneRecordingAndOnePill() throws {
         let m = BuddyModel()
         var now = 100.0
@@ -215,7 +231,7 @@ import FreefallCore
         var injected: String?
         m.clock = { now }
         m.canHearAnswer = { true }
-        m.injectedReason = { injected }
+        m.injectedReason = { _ in injected }
         m.voiceWindow = { $0 != nil }
         m.onConfirm = { _, ok in replies.append(ok) }
         func heard(_ token: String, _ verdict: String, id: String = "p") throws {
@@ -266,7 +282,7 @@ import FreefallCore
         var now = 100.0
         var replies = [Bool]()
         m.clock = { now }
-        m.injectedReason = { nil }  // other tests run beside this one
+        m.injectedReason = { _ in nil }  // other tests run beside this one
         m.canHearAnswer = { true }
         m.voiceWindow = { $0 != nil }
         m.onConfirm = { _, ok in replies.append(ok) }

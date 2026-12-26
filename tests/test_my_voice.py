@@ -316,6 +316,9 @@ def test_a_mixed_recording_starts_nothing_and_asks_who(monkeypatch):
 
     async def run():
         s = session("Freefall has reopened and this call is also on.")
+        # Without the other voice, its words are gone too.
+        said = iter(["Freefall has reopened and this call is also on.", "Freefall has reopened"])
+        s.transcribe = AsyncMock(side_effect=lambda *a, **k: next(said))
         await say(s, ME + OTHER)
         await asyncio.sleep(0)
         s.start.assert_not_awaited()
@@ -379,5 +382,30 @@ def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard,
         await s.receive(json.dumps({"type": "input.audio.end", "data": {"confirm_id": "pill", "recording": "r2"}}))
         await s.transcription
         assert s.sent[-1] == ("confirm.heard", {"confirm_id": "pill", "verdict": "yes", "recording": "r2"})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("again, starts", [("Open the calculator.", True), ("Open the calculator and buy it now", False), ("", False)])
+def test_a_noise_beside_the_users_words_does_not_drop_them(again, starts, monkeypatch):
+    """Dec 26: "not sure who spoke, nothing started (match 0.73, lowest part 0.05)" for the user's own request."""
+    learned()
+    real = my_voice._embedder
+    monkeypatch.setattr(my_voice, "_embedder", lambda w: real(w) if len(w) <= 2 * my_voice.RATE else np.array([1, 0, 0], np.float32))
+    mine = my_voice.without_others(ME + OTHER, RATE)
+    left = np.frombuffer(mine, "<i2")
+    assert abs(len(mine) - len(ME + OTHER)) < RATE // 10 and np.abs(left[-RATE:]).max() == 0 and np.abs(left[:RATE]).max() > 1000
+    assert my_voice.without_others(ME + ME, RATE) is None
+
+    async def run():
+        s = session("Open the calculator")
+        said = iter(["Open the calculator", again])
+        s.transcribe = AsyncMock(side_effect=lambda *a, **k: next(said))
+        await say(s, ME + OTHER)
+        await asyncio.sleep(0)
+        assert s.start.await_count == (1 if starts else 0)
+        assert ("confirm.request" in kinds(s)) is not starts
+        s.drop_who()
+        await asyncio.sleep(0)
 
     asyncio.run(run())

@@ -1304,7 +1304,7 @@ private let quietPCM = Data(count: 1920)
     let s = wakeState(FakeMic())
     let room = Room(s), client = s.session!, m = s.overlay.model
     m.clock = { [unowned room] in room.now }
-    m.injectedReason = { nil }
+    m.injectedReason = { _ in nil }
     var replies = [Bool]()
     m.onConfirm = { _, ok in replies.append(ok) }
     m.requestConfirm(id: "pill", summary: "Close Notes", countdown: 30, voice: true)

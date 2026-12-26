@@ -118,6 +118,12 @@ def forget() -> None:
 
 def speech(pcm: bytes, rate: int):
     """The spoken parts as 16 kHz float samples, without the quiet around them."""
+    frames, keep = _spoken(pcm, rate)
+    return frames[keep].reshape(-1)
+
+
+def _spoken(pcm: bytes, rate: int):
+    """All of it in frames of 16 kHz samples, and which of them are speech."""
     import numpy as np
 
     wave = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
@@ -126,7 +132,7 @@ def speech(pcm: bytes, rate: int):
         wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
     count = len(wave) // FRAME
     if not count:
-        return wave[:0]
+        return wave[:0].reshape(0, FRAME), np.zeros(0, bool)
     frames = wave[: count * FRAME].reshape(count, FRAME)
     level = 20 * np.log10(np.sqrt((frames**2).mean(axis=1)) + 1e-9)
     loud = level > max(SILENCE_DBFS, float(np.percentile(level, 95)) - DROP_DB)
@@ -135,7 +141,7 @@ def speech(pcm: bytes, rate: int):
         if last is not None and i - last <= GAP:
             keep[last:i] = True
         last = i
-    return frames[keep].reshape(-1)
+    return frames, keep
 
 
 class Embedder:
@@ -227,6 +233,39 @@ def measure(pcm: bytes, rate: int) -> tuple[str, str]:
                 whose = "unsure"
     also = f", lowest part {lowest:.2f}" if lowest < value else ""
     return whose, f"match {value:.2f}{also}, {seconds:.1f} s of speech"
+
+
+def without_others(pcm: bytes, rate: int) -> bytes | None:
+    """A recording that is the user's as a whole but not in every part: the
+    same with those parts silent, or None when that is not the case. A part
+    can be another person, or a noise in the room; who hears no other words
+    without it knows that it was a noise."""
+    import numpy as np
+
+    rows = _profile()
+    frames, keep = _spoken(pcm, rate)
+    wave = frames[keep].reshape(-1)
+    size = int(PIECE_CHECK_S * RATE)
+    if len(wave) < size * 3 // 2:
+        return None
+    with _lock:
+        if verdict(score(rows, _embed(wave)), len(wave) / RATE) != "me":
+            return None
+        starts = [*range(0, len(wave) - size, size // 2), len(wave) - size]
+        mine = [score(rows, _embed(wave[i : i + size])) >= PIECE_OTHER for i in starts]
+    other = np.zeros(len(wave), bool)
+    for good in (False, True):  # what a good part covers stays
+        for i, ok in zip(starts, mine):
+            if ok is good:
+                other[i : i + size] = not good
+    if not other.any() or other.all():
+        return None
+    wave = np.where(other, 0, wave)
+    frames = frames.copy()
+    frames[keep] = wave.reshape(-1, FRAME)
+    out = frames.reshape(-1)
+    at = np.arange(int(len(out) * rate / RATE)) * RATE / rate
+    return (np.clip(np.interp(at, np.arange(len(out)), out), -1, 1) * 32767).astype("<i2").tobytes()
 
 
 def learn(pcm: bytes, rate: int) -> None:

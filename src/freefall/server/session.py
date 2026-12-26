@@ -1029,6 +1029,22 @@ class Session:
             log(f"only my voice: {'another voice' if whose == 'other' else 'not sure who spoke'}, nothing started ({how})")
         return whose
 
+    async def only_noise_beside(self, pcm, text) -> bool:
+        """Whether the parts that do not sound like the user hold no words:
+        without them the same is heard. Then it was a noise in the room, and
+        the request is the user's own."""
+        try:
+            mine = await asyncio.to_thread(my_voice.without_others, pcm, 24000)
+            if mine is None:
+                return False
+            again = clean_transcript(await self.transcribe(mine, request=True))
+        except Exception as exc:
+            log(f"only my voice: could not listen again ({type(exc).__name__})")
+            return False
+        same = normalized(wake_request(again) or again) == normalized(text)
+        log(f"only my voice: {'the same words' if same else 'other words'} without the unsure part")
+        return same
+
     def ask_who(self, text):
         """Hold the request until a click or a verified voice reply."""
         self.drop_who()
@@ -1165,6 +1181,8 @@ class Session:
                     if not running and not self.who:
                         await self.emit("audio.heard", text="", close=False)
                     return
+                if whose == "unsure" and pcm and await self.only_noise_beside(pcm, text):
+                    whose = "me"
                 if whose == "unsure":
                     if not running and not self.turn_busy() and not too_late(words):
                         self.ask_who(text)
