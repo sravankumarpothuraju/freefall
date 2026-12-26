@@ -145,19 +145,82 @@ public struct CoreMenu: Codable, Equatable, Sendable {
     }
 }
 
-/// What asks first. The only word list of the core.
+/// What asks first. The only word lists of the core. A name is read as a
+/// command: its verb comes first, or after "and"; the rest is what it acts on.
+/// The lists were measured on the menus, buttons and dialogs of real apps.
 public enum StepRisk {
+    /// These count anywhere in a name, except behind a verb that only looks.
     static let words: Set<String> = [
         "close", "closes", "quit", "delete", "deletes", "discard", "erase", "remove", "removes", "trash", "uninstall",
         "send", "sends", "submit", "post", "publish", "tweet", "reply", "commit", "push", "merge", "deploy",
         "pay", "buy", "purchase", "checkout", "transfer", "donate", "subscribe", "unsubscribe",
-        "revert", "rollback", "reset", "logout", "shutdown", "restart", "terminate", "kill",
-        "force", "revoke", "deactivate", "overwrite",
+        "revert", "rollback", "reset", "logout", "signout", "logoff", "shutdown", "restart", "reboot", "terminate", "kill",
+        "force", "revoke", "deactivate", "overwrite", "wipe", "purge", "destroy", "wastebasket",
     ]
-    static let phrases = ["log out", "sign out", "shut down", "place order", "place your order", "don t save", "dont save", "move to bin", "empty bin"]
+    static let phrases = [
+        "log out", "log off", "sign out", "sign off", "shut down", "power off", "roll back", "hang up", "place order", "place your order",
+        "without saving", "to bin", "to the bin", "to recycle bin", "to the recycle bin", "go live", "start over", "pre order", "make public", "create pull request",
+    ]
+    /// These are names of things as often as commands: only as the verb.
+    static let losing: Set<String> = [
+        "abandon", "abort", "forget", "unpair", "eject", "unmount", "disconnect", "leave", "relaunch", "unshare",
+        "unpublish", "unregister", "deregister", "deauthorize", "unfriend", "unfollow", "decline", "reject", "amend", "rebase", "squash", "stash",
+        "shelve", "prune", "truncate", "evict", "unsend", "unlink", "undeploy", "invalidate", "recreate", "reinstall",
+    ]
+    static let sending: Set<String> = [
+        "approve", "redeem", "renew", "withdraw", "refund", "retweet", "repost", "broadcast", "dial", "redial", "burn", "resend",
+    ]
+    /// A verb that is only a risk with one of these after it.
+    static let withObject: [String: Set<String>] = [
+        "cancel": ["order", "subscription", "meeting", "event", "booking", "reservation", "membership", "plan", "account", "payment",
+                   "transfer", "appointment", "request", "invitation", "invite", "upload", "download", "downloads", "job", "build", "ticket", "call"],
+        "end": ["call", "meeting", "session", "task", "process", "chat", "conversation", "all", "now", "subscription", "webinar", "poll"],
+        "stop": ["sharing", "server", "process", "processes", "container", "instance", "service", "machine", "vm", "syncing", "sync", "backup", "task", "tasks", "all"],
+        "replace": ["all", "existing", "original", "file", "files", "folder", "subfolders", "database", "permissions", "selected", "both"],
+        "drop": ["commit", "commits", "changes", "table", "tables", "key", "index", "schema", "database", "all"], "dismiss": ["draft"], "move": ["shared"],
+        "block": ["person", "number", "user", "contact", "caller", "sender", "app"], "turn": ["security", "firewall", "encryption", "filevault", "protection"],
+        "upload": ["to", "all", "now", "anyway"], "share": ["location", "screen", "eta", "anyway", "indefinitely", "github", "gitlab", "publicly"],
+        "call": ["me", "back", "number", "contact", "now", "voicemail"], "start": ["call"],
+        "restore": ["default", "defaults", "original", "factory", "backup", "version", "settings"],
+        "format": ["disk", "drive", "volume", "partition"],
+        "empty": ["trash", "bin", "cache", "caches", "junk", "spam", "deleted", "all", "folder"],
+        "confirm": ["order", "payment", "booking", "deletion", "removal", "transaction"],
+        "accept": ["invitation", "invite", "request", "terms", "offer", "call", "yours", "theirs"],
+        "complete": ["order", "booking", "payment"], "order": ["now"], "book": ["now"], "report": ["spam", "junk", "abuse", "phishing"],
+    ]
+    /// A button with only this on it. "Clear" is not here: it empties a search box.
+    static let alone: Set<String> = ["exit", "empty", "confirm", "accept", "call", "block"]
     /// Only on a button of a dialog: "Replace" in a menu opens a search.
-    static let dialogWords: Set<String> = ["replace", "allow", "accept", "agree", "authorize", "install"]
+    static let dialogWords: Set<String> = ["replace", "allow", "accept", "agree", "authorize", "install", "trust", "grant"]
+    /// What the text of a dialog says will happen.
+    static let consequences: Set<String> = [
+        "deleted", "deleting", "erased", "erasing", "erases", "removed", "removing", "replaced", "replacing", "overwritten", "overwriting", "overwrites",
+        "discarded", "discarding", "closing", "quitting", "restarting", "reverting", "reverted", "resetting", "uninstalling", "merging",
+        "sending", "publishing", "submitting", "pushing", "lose", "lost", "losing", "unsaved", "undone", "irreversible", "permanently", "charged", "canceled",
+    ]
+    static let aboutSaving: Set<String> = ["unsaved", "lose", "lost", "closing", "quitting"]
     static let terminals = ["terminal", "iterm", "warp", "alacritty", "ghostty", "kitty", "wezterm", "console", "shell"]
+
+    /// These only look or take back, whatever they are about: "Show Deleted", "Undo Send".
+    static let looking: Set<String> = [
+        "show", "hide", "view", "find", "search", "undo", "redo", "copy", "select", "deselect", "sort", "group", "filter", "preview", "expand", "collapse",
+        "highlight", "jump", "reveal", "navigate", "browse", "compare", "about", "learn", "open", "reopen", "configure", "customize", "edit", "unhide",
+    ]
+    /// Taking these away loses nothing: they are how something is shown.
+    static let marks: Set<String> = ["search", "selection", "filter", "filters", "formatting", "format", "formats", "sort", "sorting", "grouping", "highlight", "highlights",
+                                     "highlighting", "underline", "bold", "italic", "sidebar", "toolbar", "zoom"]
+    /// "Reset Column Width" is about the view, "Remove Column" is not.
+    static let sizes: Set<String> = ["view", "size", "position", "layout", "scale", "rotation", "width", "widths", "height", "camera", "window"]
+    static let fillers: Set<String> = ["the", "all", "current", "actual", "from", "text", "font", "column", "columns", "field", "to"]
+    static let closers: Set<String> = ["sidebar", "menu", "search", "find", "bar", "toolbar", "popover", "the", "tooltip", "inspector"]
+    /// "Exit Full Screen" leaves a way of showing, "Exit Excel" the app.
+    static let modes: Set<String> = ["full", "fullscreen", "mode", "view", "presentation", "show", "slideshow", "preview", "focus", "group", "search", "selection", "zoom", "tour", "picture", "screen", "node", "nodes", "code"]
+    /// "Commit Details" and "Push Notifications" are things, not commands.
+    static let nouns: Set<String> = ["commit", "push", "merge", "purchase", "trash", "post", "force", "transfer"]
+    static let nounEnds: Set<String> = ["notification", "notifications", "details", "history", "options", "settings", "preferences", "info", "information", "template", "tool", "tools", "log",
+                                        "processing", "touch", "status", "type", "id", "hash", "date", "author"]
+    /// Words before the verb that do not change what it does.
+    static let before: Set<String> = ["yes", "ok", "please", "always", "permanently", "immediately", "automatically", "just", "now", "then", "git"]
 
     public static func words(in text: String) -> [String] {
         text.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init)
@@ -165,21 +228,90 @@ public enum StepRisk {
 
     /// The word that makes `text` risky, nil when none does.
     public static func word(in text: String, dialog: Bool = false) -> String? {
-        let said = words(in: text)
-        if let hit = said.first(where: { words.contains($0) || (dialog && dialogWords.contains($0)) }) { return hit }
-        if said == ["exit"] { return "exit" }  // not "Exit Full Screen"
+        if dialog, isSentence(text) { return inSentences(text) }
+        return command(text, dialog: dialog, menu: false)
+    }
+
+    /// The text of a dialog, not the name of a button.
+    static func isSentence(_ text: String) -> Bool {
+        text.contains("?") || text.contains(". ") || (text.hasSuffix(".") && !text.hasSuffix("..")) || words(in: text).count > 8
+    }
+
+    private static func inSentences(_ text: String) -> String? {
+        let whole = " " + words(in: text).joined(separator: " ") + " "
+        // Asked whether to save: the button that loses it says so by its name.
+        let offersSave = ["save changes", "save your changes", "save the changes", "save them", "save it"].contains { whole.contains(" \($0) ") }
+        for sentence in text.split(whereSeparator: { "?!.\n".contains($0) }) {
+            let said = words(in: String(sentence)), line = " " + said.joined(separator: " ") + " "
+            // "Your changes will be lost if you don't save them": the button for that says so itself.
+            if line.contains(" if you don t ") || line.contains(" if you do not ") { continue }
+            if let hit = said.first(where: { words.contains($0) || ($0 != "trust" && dialogWords.contains($0))
+                || (consequences.contains($0) && !(offersSave && aboutSaving.contains($0))) || losing.contains($0) }) { return hit }
+            if let hit = (phrases + ["do you trust", "already exists", "don t save", "signed out", "logged out", "can t undo", "cannot undo"]).first(where: { line.contains(" \($0) ") }) { return hit }
+        }
+        return nil
+    }
+
+    private static func command(_ text: String, dialog: Bool, menu: Bool) -> String? {
+        let all = words(in: text.replacingOccurrences(of: "&", with: " and "))
+        guard let first = all.first else { return nil }
+        if first == "undo" || first == "redo" { return nil }
+        // "Git: Push" is about the push.
+        if let colon = text.range(of: ": ", options: .backwards), let hit = command(String(text[colon.upperBound...]), dialog: dialog, menu: menu) { return hit }
+        for part in all.split(whereSeparator: { $0 == "and" || $0 == "then" }) {
+            if let hit = clause(Array(part), only: part.count == all.count, dialog: dialog, menu: menu) { return hit }
+        }
+        return nil
+    }
+
+    private static func clause(_ part: [String], only: Bool, dialog: Bool, menu: Bool) -> String? {
+        let said = Array(part.drop { before.contains($0) })
+        guard let verb = said.first else { return nil }
+        let rest = said.dropFirst()
+        // "Go to Trash" looks, "Go Live" does not.
+        if looking.contains(verb) || (verb == "go" && rest.first == "to") { return nil }
+        // "Couldn't Send" tells, it does nothing.
+        if ["could", "couldn", "cannot", "can"].contains(verb) { return nil }
+        // "Don't Delete" is the way out; "Don't Save" is the way to lose it.
+        let not = verb == "dont" || (verb == "don" && rest.first == "t") || (verb == "do" && rest.first == "not")
+        if not || verb == "never" { return rest.contains("save") || rest.contains("keep") ? "discard" : nil }
+        if !rest.isEmpty {
+            if only, ["reset", "clear", "remove"].contains(verb) {
+                let light = verb == "reset" ? marks.union(sizes) : marks
+                if rest.contains(where: light.contains), rest.allSatisfy({ light.contains($0) || fillers.contains($0) }) { return nil }
+            }
+            if verb == "close", rest.allSatisfy(closers.contains) { return nil }
+            if verb == "send", rest.first == "backward" || rest.first == "backwards" || rest.first == "behind" || (rest.first == "to" && rest.last == "back") { return nil }
+            if let end = rest.first, end == "button" || end == "buttons" { return nil }
+            if verb == "exit" || verb == "leave" { return rest.contains(where: modes.contains) ? nil : verb == "exit" ? "exit" : "discard" }
+            if verb == "clear" { return "discard" }
+        }
+        // In a menu "Reply" opens a draft; on a page it may send one.
+        for (i, w) in said.enumerated() where (words.contains(w) && !(menu && w == "reply")) || (dialog && dialogWords.contains(w)) {
+            let next = i + 1 < said.count ? said[i + 1] : ""
+            if !(nouns.contains(w) && nounEnds.contains(next)), !(w == "commit" && next == "message") { return w }
+        }
+        if losing.contains(verb) { return "discard" }  // not a way to send, for who asks which button does
+        if sending.contains(verb) { return verb }
+        // "Replace in Files…" opens a search, "Replace Files" replaces them.
+        if let objects = withObject[verb], rest.contains(where: objects.contains), verb != "replace" || rest.first != "in" { return ["confirm", "accept", "complete", "order", "book", "upload", "share", "call", "start"].contains(verb) ? verb : "discard" }
+        if rest.isEmpty, only || verb == "exit", alone.contains(verb) { return verb }
         let line = " " + said.joined(separator: " ") + " "
-        return phrases.first { line.contains(" \($0) ") }
+        if let hit = phrases.first(where: { line.contains(" \($0) ") }) { return hit }
+        guard menu else { return nil }
+        if verb == "drop" { return rest.first.map { ["cap", "caps", "shadow", "shadows", "down", "zone"].contains($0) } == true ? nil : "drop" }
+        return verb == "clear" || (verb == "empty" && rest.isEmpty) ? verb : nil
     }
 
-    /// A menu item says what it does by its name, so more words count there
-    /// than on a button, where "Clear" empties a search box.
-    static let menuWords: Set<String> = ["empty", "clear", "wipe", "destroy", "forget", "drop", "unpair"]
-
+    /// A menu item says what it does by its name, so more counts there than on
+    /// a button. The menus above it count too: "Push > origin".
     public static func inMenu(_ path: [String]) -> Bool {
-        word(in: path.joined(separator: " > ")) != nil || words(in: path.last ?? "") == ["exit"]
-            || words(in: path.last ?? "").contains { menuWords.contains($0) }
+        path.indices.contains { i in
+            command(path[i], dialog: false, menu: true) != nil && (i == path.count - 1 || !(path.last.map { command($0, dialog: false, menu: true) == nil && looks($0) } ?? false))
+        }
     }
+
+    private static func looks(_ name: String) -> Bool { words(in: name).first.map(looking.contains) ?? false }
 
     /// Whether a name says by itself that nothing is lost or sent. Only then
     /// does the model's own mark not count; any other name keeps it.
@@ -190,8 +322,10 @@ public enum StepRisk {
     ]
 
     public static func harmless(_ path: [String]) -> Bool {
-        guard !inMenu(path), let first = words(in: path.last ?? "").first else { return false }
-        return harmlessVerbs.contains(first)
+        guard !inMenu(path) else { return false }
+        let said = words(in: path.last ?? "")
+        guard let first = said.first, harmlessVerbs.contains(first) else { return false }
+        return ["show", "hide", "undo", "redo"].contains(first) || !said.contains(where: words.contains)
     }
 
     /// A terminal, by its own name or its panel's: Return there runs a command.

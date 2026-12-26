@@ -900,7 +900,7 @@ def test_a_busy_model_is_left_for_the_other_one_while_nothing_is_written():
     assert chatgpt._busy({"error": {"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}}}})
     assert not chatgpt._busy({"error": {"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 500}}}})
     assert not chatgpt._busy({"error": {"codexErrorInfo": "serverOverloaded"}})
-    assert chatgpt.BUSY_FALLBACK["gpt-6.1-terra"] != "gpt-6.1-terra"
+    assert "gpt-6.1-terra" not in chatgpt.BUSY_FALLBACK["gpt-6.1-terra"]
 
 
 BUSY = {"message": "429", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}}}
@@ -935,7 +935,7 @@ def test_a_busy_model_that_gives_up_is_also_left_for_the_other_one(how, monkeypa
 
     out, models = asyncio.run(go())
     assert out.strip() == "done"
-    assert models == ["gpt-6.1-terra"] + 2 * [chatgpt.BUSY_FALLBACK["gpt-6.1-terra"]]
+    assert models == ["gpt-6.1-terra"] + 2 * [chatgpt.BUSY_FALLBACK["gpt-6.1-terra"][0]]
 
 
 def test_a_stop_before_codex_names_the_turn_still_interrupts_it():

@@ -30,6 +30,8 @@ What Freefall does and does not do here:
 
 Each `stream()` call is one ephemeral thread with one turn: the brain sends a
 fresh system prompt and context every turn, so no history is kept in Codex.
+With `live`, the next thread is started ahead (one at most, used once, holding
+only the fixed instructions), so a request does not wait for its connection.
 One app-server process is shared per event loop and binary.
 """
 
@@ -50,7 +52,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
-from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Delta, Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
 # After the plan arrives, how long to wait for another call made beside it.
@@ -59,6 +61,12 @@ MORE_CALLS_S = 0.15
 # of the plan (model/list, 2026-12-22). The others say "increased usage", so
 # they stay on the normal lane.
 FAST_LANE = frozenset({"gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"})
+# A thread started ahead of its request. Codex opens the connection and sends
+# the fixed instructions when a thread starts, and a turn waits for that: about
+# 1 s (measured). An older one is dropped: its connection may be gone (sleep,
+# another network), and Codex would first have to find that out.
+SPARE_MAX_AGE_S = 90.0
+SPARE_RENEW_S = 30.0  # when a request is about to come, an older one is replaced
 MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
@@ -585,6 +593,8 @@ class CodexClient:
         self._closing: asyncio.Future | None = None
         self.account: dict | None = None
         self.loop = asyncio.get_running_loop()
+        # At most one: (its thread/start parameters, when, the start itself).
+        self._spare: tuple[str, float, asyncio.Future] | None = None
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
@@ -674,6 +684,50 @@ class CodexClient:
         if not self.closed:
             self.closed = True
             self._closing = asyncio.ensure_future(self.close())
+
+    @staticmethod
+    def _spare_fits(spare: tuple[str, float, asyncio.Future], params: dict, max_age: float = SPARE_MAX_AGE_S) -> bool:
+        key, born, start = spare
+        # The wall clock, which also counts the time this computer slept.
+        return (
+            key == json.dumps(params, sort_keys=True)
+            and 0 <= time.time() - born < max_age
+            and not (start.done() and (start.cancelled() or start.exception()))
+        )
+
+    def start_spare(self, params: dict, max_age: float = SPARE_MAX_AGE_S) -> None:
+        """Start the thread of the next request now. It holds the fixed
+        instructions and settings only, nothing about the screen or a request."""
+        if self.closed or (self._spare and self._spare_fits(self._spare, params, max_age)):
+            return
+        self.drop_spare()
+        start = asyncio.ensure_future(self.request("thread/start", params))
+        start.add_done_callback(lambda f: f.cancelled() or f.exception())
+        self._spare = (json.dumps(params, sort_keys=True), time.time(), start)
+
+    def take_spare(self, params: dict) -> asyncio.Future | None:
+        """The thread started ahead, for one request only, or None. One made
+        for other settings, or too long ago, is dropped."""
+        if self._spare and self._spare_fits(self._spare, params):
+            start, self._spare = self._spare[2], None
+            return start
+        self.drop_spare()
+        return None
+
+    def drop_spare(self) -> None:
+        spare, self._spare = self._spare, None
+        if spare is None:
+            return
+
+        def let_go(f: asyncio.Future) -> None:
+            if f.cancelled() or f.exception() or self.closed:
+                return
+            if tid := str(((f.result() or {}).get("thread") or {}).get("id") or ""):
+                with suppress(RuntimeError):  # the event loop is already shutting down
+                    gone = asyncio.ensure_future(self.request("thread/unsubscribe", {"threadId": tid}, timeout=5))
+                    gone.add_done_callback(lambda g: g.cancelled() or g.exception())
+
+        spare[2].add_done_callback(let_go)
 
     def subscribe(self, thread_id: str) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue()
@@ -773,7 +827,9 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame], plain: boo
     return system if plain else TOOL_PREAMBLE + system, items
 
 
-BUSY_FALLBACK = {"gpt-6.1-terra": "gpt-6.2-sol"}
+# Who else to ask while a model is busy, in this order.
+BUSY_FALLBACK = {"gpt-6.1-terra": ("gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna")}
+ALL_BUSY = "ChatGPT is busy right now. Try again in a minute."
 
 
 class _Busy(Exception):
@@ -799,6 +855,10 @@ class ChatGPTProvider:
     coordinate_space = "pixels"
     # A question to answer in text (the safety checker): no command lines, no tool.
     plain = False
+    # With `plain`: pass on each whole line as it is written, for a reader that
+    # acts on lines (brain/core.py). It ends with ReplyCut when the reply breaks
+    # off after a line went out. Off: the text comes once, when it is complete.
+    live = False
 
     def __init__(
         self,
@@ -845,6 +905,11 @@ class ChatGPTProvider:
         failure here changes nothing: the first request reports it as before."""
         await self._client()
 
+    async def get_ready(self, instructions: str) -> None:
+        """Start the thread for the next request with these instructions."""
+        client = await self._client()
+        client.start_spare(self._thread_params(instructions, self._order()[0]), SPARE_RENEW_S)
+
     def _thread_params(self, instructions: str, model: str | None = None) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
@@ -861,7 +926,25 @@ class ChatGPTProvider:
             p["model"] = model or self.model
         if self.service_tier:
             p["serviceTier"] = self.service_tier
+        if self.plain and self.live:
+            # Codex's own notes on its sandbox, folder and skills: this thread
+            # has no tool they could be about. The sandbox itself stays on.
+            p["config"].update(
+                {
+                    "include_permissions_instructions": False,
+                    "include_environment_context": False,
+                    "skills.include_instructions": False,
+                    "project_doc_max_bytes": 0,
+                }
+            )
         return p
+
+    def _order(self) -> list[str]:
+        """The models to ask, each once: those not known to be busy first, then
+        the one whose rest ends soonest."""
+        now = time.monotonic()
+        models = [self.model, *BUSY_FALLBACK.get(self.model, ())]
+        return sorted(models, key=lambda m: max(_BUSY_UNTIL.get(m, 0.0), now))
 
     async def stream(
         self,
@@ -874,34 +957,38 @@ class ChatGPTProvider:
         self.timing = StreamTiming()
         # "429 Too Many Requests" from one model: Codex waits 30 to 55 s
         # before it asks it again (measured), while another model answers at
-        # once. So while nothing is written yet, ask that one for this reply.
-        other = BUSY_FALLBACK.get(self.model)
-        # Asking a busy model again costs a second or two each time, so it is
+        # once. So while nothing is written yet, ask the next one for this
+        # reply, and never sit out that wait, also not with the last one: all
+        # of them say no within a few seconds, and then the user hears that.
+        # Asking a busy model again costs about a second each time, so it is
         # left alone for a while.
-        if other is None or time.monotonic() >= _BUSY_UNTIL.get(self.model, 0.0):
-            turn = self._turn(messages, images, self.model, leave_if_busy=other is not None)
+        order = self._order()
+        for model in order:
+            turn = self._turn(messages, images, model, leave_if_busy=len(order) > 1)
             try:
                 async for delta in turn:
                     yield delta
                 return
             except _Busy:
-                _BUSY_UNTIL[self.model] = time.monotonic() + BUSY_REST_S
-                log.warning("%s is busy; asking %s for this reply", self.model, other)
+                _BUSY_UNTIL[model] = time.monotonic() + BUSY_REST_S
+                log.warning("%s is busy", model)
             finally:
                 await turn.aclose()
-        turn = self._turn(messages, images, other, leave_if_busy=False)
-        try:
-            async for delta in turn:
-                yield delta
-        finally:
-            await turn.aclose()
+        raise ProviderError(ALL_BUSY)
 
     async def _turn(
         self, messages: list[Message], images: Sequence[Frame], model: str, leave_if_busy: bool
     ) -> AsyncIterator[str]:
         client = await self._client()
         instructions, items = build_input(messages, images, plain=self.plain)
-        started = await client.request("thread/start", self._thread_params(instructions, model))
+        thread = self._thread_params(instructions, model)
+        live = self.plain and self.live
+        started = None
+        if live and (spare := client.take_spare(thread)):
+            with suppress(ProviderError):  # then start one now
+                started = await spare
+        if started is None:
+            started = await client.request("thread/start", thread)
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
@@ -911,6 +998,24 @@ class ChatGPTProvider:
         finished = False
         sent_lines = 0
         text: list[str] = []
+        # Live: the message being written, what of it is not passed on yet (a
+        # line that is not whole), and the messages that are complete.
+        item, got, held = None, "", ""
+        items_done: set[str] = set()
+
+        def broke(exc: ProviderError) -> ProviderError:
+            """After a line went out there is no second try: a reply written
+            again could be another plan. The reader looks at the screen again."""
+            return ReplyCut(str(exc)) if live and sent_lines else exc
+
+        def leave(err: dict) -> bool:
+            if not leave_if_busy or sent_lines or calls_seen:
+                return False
+            # A stand-in this plan does not offer is no answer either.
+            return _busy({"error": err}) or (
+                model != self.model and bool(MODEL_NOT_ON_PLAN.search(str(err.get("message") or "")))
+            )
+
         # Each tool call runs once: Codex can deliver a call again (the same
         # callId), also after a retry (an `error` with willRetry), which
         # continues the reply rather than writing it again. The lines go out
@@ -938,7 +1043,7 @@ class ChatGPTProvider:
             while True:
                 if deadline - asyncio.get_running_loop().time() <= 0:
                     raise TimeoutError
-                if sent_lines:
+                if sent_lines and not live:
                     # The plan is here. Codex would now ask the model again
                     # only to hear "finished" (about 1 to 1.5 s, measured), so
                     # wait just long enough for a call made alongside this one.
@@ -952,12 +1057,15 @@ class ChatGPTProvider:
                     async with asyncio.timeout_at(deadline):
                         msg = await queue.get()
                 if msg is None:
-                    raise ProviderError(
-                        "the Codex CLI stopped mid-turn"
-                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
+                    raise broke(
+                        ProviderError(
+                            "the Codex CLI stopped mid-turn"
+                            + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
+                        )
                     )
                 method = msg.get("method")
                 params = msg.get("params") or {}
+                ready = ""  # live: whole lines to pass on now
                 if "id" in msg:  # a request from Codex
                     if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
                         call = str(params.get("callId") or "")
@@ -996,6 +1104,33 @@ class ChatGPTProvider:
                         raise ProviderError(
                             f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
                         )
+                elif method == "item/agentMessage/delta" and live:
+                    this = str(params.get("itemId") or "")
+                    if this in items_done:
+                        continue
+                    if this != item and held.strip():
+                        raise broke(ProviderError("Codex left a line unfinished"))
+                    if this != item:
+                        item, got, held = this, "", ""
+                    piece = str(params.get("delta") or "")
+                    got, held = got + piece, held + piece
+                    whole = held.rfind("\n") + 1
+                    ready, held = held[:whole], held[whole:]
+                elif method == "item/completed" and live:
+                    done = params.get("item") or {}
+                    this = str(done.get("id") or "")
+                    if done.get("type") != "agentMessage" or this in items_done:
+                        continue
+                    if this != item:
+                        if held.strip():
+                            raise broke(ProviderError("Codex left a line unfinished"))
+                        got = held = ""
+                    full = str(done.get("text") or "")
+                    if not full.startswith(got):
+                        raise broke(ProviderError("Codex wrote the reply differently from how it arrived"))
+                    ready = held + full[len(got) :] + "\n"
+                    items_done.add(this)
+                    item, got, held = None, "", ""
                 elif method == "item/agentMessage/delta":
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
@@ -1003,13 +1138,15 @@ class ChatGPTProvider:
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
-                    if leave_if_busy and not sent_lines and not calls_seen and _busy(params):
-                        raise _Busy
                     err = params.get("error") or {}
-                    raise ProviderError(codex_error("Codex error", err, model))
-                elif method == "error":
-                    if leave_if_busy and not sent_lines and not calls_seen and _busy(params):
+                    if leave(err):
                         raise _Busy
+                    raise broke(ProviderError(codex_error("Codex error", err, model)))
+                elif method == "error":
+                    if leave(params.get("error") or {}):
+                        raise _Busy
+                    if live and sent_lines:
+                        raise broke(ProviderError("the reply broke off"))
                     # Codex retries the request but continues the reply: a
                     # tool call it finished was saved before it ran, so the
                     # retry does not write those lines again. Only the failed
@@ -1018,14 +1155,33 @@ class ChatGPTProvider:
                     # deliberate second "press tab" still runs; a call
                     # delivered twice is caught by its callId above.
                     text = []
+                    item, got, held = None, "", ""
                 elif method == "turn/completed":
                     finished = True
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
-                        if leave_if_busy and not sent_lines and not calls_seen and _busy(t):
-                            raise _Busy
                         err = t.get("error") or {}
-                        raise ProviderError(codex_error("Codex turn failed", err, model))
+                        if leave(err):
+                            raise _Busy
+                        raise broke(ProviderError(codex_error("Codex turn failed", err, model)))
+                    if t.get("status") == "interrupted" and (live or not sent_lines):
+                        # Its text may end in the middle of a line.
+                        raise broke(ProviderError("Codex stopped before the reply was complete"))
+                    if live and held.strip():
+                        ready = held + "\n"
+                if ready:
+                    if ready.strip():
+                        self.timing.mark_token()
+                        if not sent_lines:
+                            client.start_spare(thread)  # for the next round or request
+                        sent_lines += 1
+                    # The reader runs the line, and may ask the user, before it
+                    # comes back for the next one: that is not Codex's time.
+                    paused = asyncio.get_running_loop().time()
+                    yield Delta(ready, attempt_len, attempt)
+                    deadline += asyncio.get_running_loop().time() - paused
+                    attempt_len += len(ready)
+                if finished:
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
@@ -1033,7 +1189,7 @@ class ChatGPTProvider:
                 self.timing.mark_token()
                 yield "".join(text).strip() + "\n"
         except TimeoutError as exc:
-            raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
+            raise broke(ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s")) from exc
         finally:
             client.unsubscribe(thread_id)
             if not finished and not client.closed:

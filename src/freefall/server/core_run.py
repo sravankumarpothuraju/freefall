@@ -7,17 +7,18 @@ import asyncio
 import re
 import time
 import uuid
+from contextlib import suppress
 
 from ..audio.stt import voice_stays_local
-from ..brain.core import Core, Outcome
+from ..brain.core import SYSTEM, Core, Outcome
 from ..providers import get_provider
+from ..providers.base import ReplyCut
 from ..safety.acting import AgentActing, acting
 from ..types import Message
 
 STEP_S = 25.0
 ASK_S = 60
 TASK_S = 240.0  # includes the time a question waits
-NOT_DONE = re.compile(r" -> (?:failed|not run|not yet|nothing changed|the user said no|it did not happen|it is so)")
 KEPT = 6  # earlier requests the model is told about
 KEPT_S = 1800.0
 # Money leaves the account: a click, never a voice.
@@ -31,6 +32,24 @@ def wanted(s, *, user: bool, key, provider, mode) -> bool:
         and (mode or s.mode) == "drive" and "core" in s.capabilities and not s.local and not s.target_app
         and s.live is None
     )
+
+
+def planner(s):
+    p = get_provider(s.cfg.provider, s.cfg)
+    if hasattr(p, "plain"):
+        p.plain = True  # the lines are the reply itself
+    if hasattr(p, "live"):
+        p.live = True  # and each runs when it is whole
+    return p
+
+
+async def get_ready(s) -> None:
+    """The user starts to talk: a provider that needs a second to get going
+    does that now. It gets the fixed instructions, nothing said or seen."""
+    with suppress(Exception):  # the request itself reports what is wrong
+        p = planner(s)
+        if hasattr(p, "get_ready"):
+            await p.get_ready(SYSTEM)
 
 
 class CoreRun:
@@ -48,15 +67,20 @@ class CoreRun:
         return await self.s.request(q, "core.step", STEP_S, **data)
 
     async def think(self, system, user, images):
-        p = get_provider(self.s.cfg.provider, self.s.cfg)
-        if hasattr(p, "plain"):
-            p.plain = True  # the lines are the reply itself
+        p = planner(self.s)
         t0, first = time.perf_counter(), None
-        async for d in p.stream([Message("system", system), Message("user", user)], images=images, max_tokens=1500):
-            if first is None:
-                first = time.perf_counter() - t0
-            yield d
+        reply = p.stream([Message("system", system), Message("user", user)], images=images, max_tokens=1500)
+        try:
+            async for d in reply:
+                if first is None:
+                    first = time.perf_counter() - t0
+                yield d
+        finally:
+            if close := getattr(reply, "aclose", None):
+                await close()  # a stop ends the model's work at once
         self.log("core_model", first_ms=round((first or 0) * 1000), ms=round((time.perf_counter() - t0) * 1000), chars=len(user))
+        if getattr(getattr(p, "timing", None), "truncated", False):
+            raise ReplyCut("the reply reached its length limit")
 
     async def approve(self, what: str) -> bool:
         s = self.s
@@ -111,7 +135,7 @@ class CoreRun:
         return out
 
     def remember(self, core: Core, out: Outcome) -> None:
-        did = "; ".join(x.split(" -> ")[0] for x in core.steps if " -> " in x and not NOT_DONE.search(x)) or "nothing"
+        did = "; ".join(core.did) or "nothing"
         self.s.core_history.append((
             self.s.clock.now(),
             f"{self.t.title!r}: {out.status}, in {core.app or 'no app'}. Lines: {did[:600]}. Told the user: {out.text[:200]}",
