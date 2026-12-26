@@ -34,6 +34,9 @@ class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
     # Set after OpenRouter said reasoning cannot be disabled for this model.
     reasoning_required = False
+    # Only companies that do not keep or train on what they get. Set for a
+    # backup (providers/backup.py): the user did not pick it for this request.
+    private = False
 
     def headers(self) -> dict[str, str]:
         if not self._key:
@@ -51,6 +54,8 @@ class OpenRouterProvider(OpenAICompatibleProvider):
             # Keep latency low: no reasoning tokens unless the model requires them.
             p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}
+        if self.private:
+            p["provider"] = {"data_collection": "deny"}
         return p
 
     async def stream(

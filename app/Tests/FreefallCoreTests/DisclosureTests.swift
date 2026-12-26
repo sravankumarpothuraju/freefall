@@ -330,6 +330,28 @@ import Testing
                                                       decider: "gemini-decision")))
     }
 
+    @Test func aBackupIsNamedAndGetsItsKeyOnlyWhenTheUserPutItInTheirConfig() {
+        let toml = """
+            backup = "openrouter:mistralai/mistral-5-flash, ollama:gemma, claude-code:haiku"
+            [ollama]
+            ssh = "me@my-pc"
+            """
+        let specs = Disclosure.backupSpecs(env: [:], configText: toml)
+        #expect(specs.compactMap { Disclosure.recipient(spec: $0) } == ["OpenRouter (Mistral model)", "your computer my-pc", "Anthropic"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "ChatGPT plan", liveProvider: "none", backups: specs).contains("OPENROUTER_API_KEY"))
+        #expect(Disclosure.backupSpecs(env: [:], configText: "provider = \"chatgpt:x\"").isEmpty)
+    }
+
+    @Test func theUsageLineLeavesOutAWindowThatStartedAgain() {
+        let now = Date(timeIntervalSince1970: 1000)
+        let u = UsageState(model: "ChatGPT", used: 26.4, resets_at: 2000, week_used: 56, week_resets_at: 9000)
+        #expect(u.line(now: now, clock: { _ in "5:16 PM" }) == "ChatGPT: 26% used, starts again at 5:16 PM. Week: 56%.")
+        #expect(!u.low(now: now))
+        #expect(u.line(now: Date(timeIntervalSince1970: 3000)) == "ChatGPT, this week: 56%.")
+        let out = UsageState(model: "mistral-5-flash", used: 100, resets_at: 2000)
+        #expect(out.low(now: now) && out.line(now: now, clock: { _ in "5:16 PM" })!.hasSuffix("Now using mistral-5-flash."))
+    }
+
     @Test func deciderSpecComesFromTheEnvironmentThenTheConfigFile() {
         let toml = """
             provider = "anthropic:claude-haiku-5-5"

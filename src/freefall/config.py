@@ -86,6 +86,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "keys",
         "key_envs",
         "decider",
+        "backup",
+        "ollama",
         # Which other providers and deciders an MCP caller or a client may
         # pick (safety/egress.py).
         "allowed_providers",
@@ -189,6 +191,10 @@ DRIVE_MAX_TURNS = 10
 class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
     decider: str = "openai:gpt-6-luna"
+    # Who does the user's requests in Drive while `provider` can not (its plan
+    # is used up, it is down): "vendor:model, vendor:model", asked in this
+    # order (providers/backup.py). They get the same screen text. "" = nobody.
+    backup: str = ""
     dry_run: bool = True
 
     # capture
@@ -412,7 +418,10 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
     think = value.get("think", False)
     if not (isinstance(think, bool) or (isinstance(think, list) and all(isinstance(m, str) for m in think))):
         raise ValueError(f"config 'ollama.think' must be true, false or a list of model names, got {think!r}")
-    unknown = sorted(set(value) - {"think"})
+    # Ollama on another computer of the user, for `backup` (providers/backup.py).
+    if not all(isinstance(value.get(k, ""), str) for k in ("ssh", "ssh_key")) or value.get("ssh", "").startswith("-"):
+        raise ValueError("config 'ollama.ssh' must be a name like me@my-pc, 'ollama.ssh_key' the path of a key")
+    unknown = sorted(set(value) - {"think", "ssh", "ssh_key"})
     if unknown:
         raise ValueError(f"config 'ollama' has unknown keys: {', '.join(unknown)}")
     return dict(value)

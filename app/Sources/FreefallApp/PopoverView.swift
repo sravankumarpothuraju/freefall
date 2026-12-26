@@ -139,7 +139,12 @@ struct PopoverView: View {
     var sending: some View {
         HStack(spacing: 6) {
             Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+                if let usage = state.usage, let line = usage.line() {
+                    Text(line).font(T.callout).foregroundStyle(usage.low() ? P.cutaway : P.ink2).lineLimit(2)
+                }
+            }
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)

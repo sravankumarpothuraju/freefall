@@ -681,6 +681,7 @@ class Session:
         for the first request to report, as before."""
         try:
             await get_provider(self.cfg.provider, self.cfg).warm()
+            await core_run.tell_usage(self)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

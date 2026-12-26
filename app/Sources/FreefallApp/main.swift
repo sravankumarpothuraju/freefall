@@ -355,13 +355,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             item.length = NSStatusItem.squareLength
             b.imagePosition = .imageOnly
             b.title = ""
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
+            b.toolTip = "\(usageLine)\(state.sendingText). Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
+            b.toolTip = "\(usageLine)Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
             b.setAccessibilityLabel("Freefall\(word)")
         }
     }
@@ -382,6 +382,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// How much of the plan is used, before the rest of the menu-bar tip.
+    var usageLine: String { state.usage?.line().map { $0 + "\n" } ?? "" }
+
     /// Right-click (or Control-click) on the menu-bar icon.
     func statusMenu() -> NSMenu {
         let m = NSMenu()
@@ -398,6 +401,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 m.addItem(back)
             }
             m.addItem(.separator())
+        }
+        if let line = state.usage?.line() {
+            let usage = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            usage.isEnabled = false
+            m.addItem(usage)
         }
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self

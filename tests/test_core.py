@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from freefall.brain.core import BadLine, Core, diff, lines, parse, show
+from freefall.brain.core import BadLine, Core, diff, lines, parse, show, show_menus
 
 BASE = {
     "id": "s1", "app": "Notes", "window": "Shopping", "windows": [{"app": "Notes", "title": "Shopping", "rect": [0, 0, 1, 1]}],
@@ -210,7 +210,8 @@ def test_diff_names_what_changed():
 
 def test_the_state_reads_top_down():
     s = show(BASE)
-    assert s.index("APP IN FRONT") < s.index("TEXT in focus") < s.index("ELEMENTS") < s.index("MENUS")
+    assert s.index("APP IN FRONT") < s.index("TEXT in focus") < s.index("ELEMENTS")
+    assert "MENUS" not in s and "File > " in show_menus(BASE)
     assert '3| eggs' in s and '#1 button "Share"' in s
 
 
@@ -367,3 +368,41 @@ def test_a_long_request_goes_on_while_it_gets_somewhere_and_a_circle_ends(pages,
         assert out.rounds == rounds
     else:
         assert out.rounds < 12 and "same place" in out.text
+
+
+def test_the_menus_come_once_and_again_when_something_goes_wrong():
+    seen = []
+
+    def with_menus(replies):
+        seen.clear()
+        c = core(Mac({"window": "a"}, {"window": "b"}, {"window": "c"}), replies)
+        real = c.think
+
+        def think(system, user, images):
+            seen.append("MENUS of" in user)
+            return real(system, user, images)
+
+        c.think = think
+        return run(c)
+
+    assert with_menus([['keys "cmd+a"'], ['keys "cmd+b"'], ["done"]]).status == "done"
+    assert seen == [True, False, False]
+    # Giving up without them is no answer: it may be in a menu.
+    assert with_menus([['keys "cmd+a"'], ['cant "no such button"'], ['keys "cmd+b"\ndone']]).status == "done"
+    assert seen == [True, False, True]
+
+
+@pytest.mark.parametrize("yes,status,calls", [(True, "done", 15), (False, "refused", 12)])
+def test_after_twelve_calls_the_user_says_whether_to_go_on(yes, status, calls):
+    asked = []
+    mac = Mac(*[{"window": f"w{i}"} for i in range(20)])
+    c = core(mac, [[f'keys "cmd+{chr(97 + i)}"'] for i in range(14)] + [["done"]], yes=yes)
+    real = c.approve
+
+    async def approve(what):
+        asked.append(what)
+        return await real(what)
+
+    c.approve = approve
+    out = run(c)
+    assert (out.status, out.rounds, asked) == (status, calls, ["This takes long. Keep going"])

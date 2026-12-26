@@ -11,7 +11,8 @@ from contextlib import suppress
 
 from ..audio.stt import voice_stays_local
 from ..brain.core import SYSTEM, Core, Outcome
-from ..providers import get_provider
+from ..providers import chatgpt, get_provider
+from ..providers.backup import BackupProvider
 from ..providers.base import ReplyCut
 from ..safety.acting import AgentActing, acting
 from ..types import Message
@@ -54,7 +55,7 @@ def wanted(s, *, user: bool, provider, mode) -> bool:
 
 
 def planner(s):
-    p = get_provider(s.cfg.provider, s.cfg)
+    p = BackupProvider(s.cfg) if s.cfg.backup else get_provider(s.cfg.provider, s.cfg)
     if hasattr(p, "plain"):
         p.plain = True  # the lines are the reply itself
     if hasattr(p, "live"):
@@ -92,11 +93,48 @@ def names_on(state: dict) -> str:
     return ", ".join(list(dict.fromkeys(x for x in short if 2 < len(x) <= 40 and len(x.split()) <= 4))[:60])
 
 
+WARN_AT = 75.0  # percent of the plan
+
+
+def called(spec: str) -> str:
+    vendor, _, model = spec.partition(":")
+    return "ChatGPT" if vendor in ("chatgpt", "codex") else model.rpartition("/")[2] or vendor
+
+
+def at_clock(when: float | None) -> str:
+    return time.strftime("%I:%M %p", time.localtime(when)).lstrip("0") if when else "later"
+
+
+def news(s, model: str) -> str:
+    """What the user should hear once: another model took over, or the plan is
+    nearly used up."""
+    had, s.core_model = getattr(s, "core_model", s.cfg.provider), model
+    plan = chatgpt.LIMITS.get("primary", {}) if called(s.cfg.provider) == "ChatGPT" else {}
+    back = f" until {at_clock(plan['resets_at'])}" if plan.get("resets_at") and plan["used"] >= 99 else ""
+    if model != had:
+        return f"({called(s.cfg.provider)} is not available{back}, so {called(model)} did this.)" if model != s.cfg.provider else f"({called(model)} is back.)"
+    if model == s.cfg.provider and plan.get("used", 0) >= WARN_AT and getattr(s, "core_warned", None) != plan["resets_at"]:
+        s.core_warned = plan["resets_at"]
+        return f"({plan['used']:.0f}% of the ChatGPT limit is used. It starts again at {at_clock(plan['resets_at'])}.)"
+    return ""
+
+
+async def tell_usage(s, model: str | None = None) -> None:
+    """How much of the plan is used, for the app to show."""
+    if "usage" not in s.capabilities or called(s.cfg.provider) != "ChatGPT" or not chatgpt.LIMITS:
+        return
+    now, week = chatgpt.LIMITS.get("primary", {}), chatgpt.LIMITS.get("secondary", {})
+    data = {"used": now.get("used"), "resets_at": now.get("resets_at"), "week_used": week.get("used"), "week_resets_at": week.get("resets_at"),
+            "model": called(model or getattr(s, "core_model", s.cfg.provider))}
+    await s.emit("usage.state", **{k: v for k, v in data.items() if v is not None})
+
+
 class CoreRun:
     def __init__(self, s, t):
         self.s, self.t = s, t
         self.asks = 0
         self.unanswered = False
+        self.model = s.cfg.provider  # who wrote the last lines
 
     async def step(self, line, state_id):
         q = "core_" + uuid.uuid4().hex
@@ -123,7 +161,11 @@ class CoreRun:
         finally:
             if close := getattr(reply, "aclose", None):
                 await close()  # a stop ends the model's work at once
-        self.log("core_model", first_ms=round((first or 0) * 1000), ms=round((time.perf_counter() - t0) * 1000), chars=len(user))
+            self.model = getattr(p, "used", self.s.cfg.provider)
+            timing = getattr(p, "timing", None)
+            self.log("core_model", first_ms=round((first or 0) * 1000), ms=round((time.perf_counter() - t0) * 1000), chars=len(user),
+                     pictures=len(images), model=self.model, tokens_in=getattr(timing, "input_tokens", None),
+                     tokens_out=getattr(timing, "output_tokens", None), plan_used=chatgpt.LIMITS.get("primary", {}).get("used"))
         if getattr(getattr(p, "timing", None), "truncated", False):
             raise ReplyCut("the reply reached its length limit")
 
@@ -204,7 +246,10 @@ async def plan(s, t) -> None:
     try:
         await s.publish_tasks()
         await s.label("Working")
-        out = await CoreRun(s, t).run()
+        run = CoreRun(s, t)
+        out = await run.run()
+        out.text = " ".join(x for x in (out.text, news(s, run.model)) if x)
+        await tell_usage(s, run.model)
         s.failed = None
         if out.status == "asked":
             s.asked.add(t.id)

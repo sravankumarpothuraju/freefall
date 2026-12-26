@@ -128,6 +128,7 @@ def _key_vendor(spec: str) -> str | None:
         "openai-compatible",
         "whisper-local",
         "chatgpt",
+        "claude-code",
         "codex",
         "parakeet",
         "canary",

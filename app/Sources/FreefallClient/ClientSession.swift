@@ -112,6 +112,7 @@ public struct SessionEvents {
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var myVoice: (MyVoiceState) -> Void = { _ in }
+    public var usage: (UsageState) -> Void = { _ in }
     public var audioWake: (AudioWake) -> Void = { _ in }
     public var audioHeard: (AudioHeard) -> Void = { _ in }
     public var escape: () -> Void = {}
@@ -1118,6 +1119,8 @@ public final class ClientSession {
             }
         case EventType.myVoiceState:
             if let state = try? env.payload(MyVoiceState.self) { events.myVoice(state) }
+        case EventType.usageState:
+            if let state = try? env.payload(UsageState.self) { events.usage(state) }
         case EventType.audioWake:
             if let wake = try? env.payload(AudioWake.self) { events.audioWake(wake) }
         case EventType.audioHeard:

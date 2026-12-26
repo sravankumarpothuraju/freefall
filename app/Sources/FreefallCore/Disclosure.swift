@@ -12,7 +12,7 @@ public enum Disclosure {
         case "openai", "openai-responses", "openai-realtime", "realtime": return "OpenAI"
         case "openai-decisions", "decisions": return "OpenAI"  // the safety check's Decisions API
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
-        case "anthropic", "claude": return "Anthropic"
+        case "anthropic", "claude", "claude-code": return "Anthropic"
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
@@ -156,6 +156,18 @@ public enum Disclosure {
     public static func deciderSpec(env: [String: String], configText: String?) -> String? {
         if let v = env["FREEFALL_DECIDER"], !v.isEmpty { return v }
         return configValue(section: "", key: "decider", configText: configText)
+    }
+
+    /// Who does a request when the planner can not (`backup` in the brain's
+    /// config, providers/backup.py). A model on another computer of the user
+    /// (`[ollama] ssh`) is named by that computer.
+    public static func backupSpecs(env: [String: String], configText: String?) -> [String] {
+        let list = env["FREEFALL_BACKUP"].flatMap { $0.isEmpty ? nil : $0 } ?? configValue(section: "", key: "backup", configText: configText) ?? ""
+        let host = configValue(section: "ollama", key: "ssh", configText: configText)?.split(separator: "@").last.map(String.init)
+        return list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.map {
+            if $0.hasPrefix("ollama:"), let host { return "your computer \(host)" }
+            return $0
+        }
     }
 
     /// One `key = "value"` of the brain's TOML config, in `section` ("" is the

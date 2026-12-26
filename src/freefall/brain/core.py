@@ -21,6 +21,7 @@ from ..open_links import instant_link
 ROUNDS = 80  # model calls per request, against a run without end. What ends a
 # request that goes nowhere: two in a row without a change, or the same screen again and again
 SAME_SCREEN = 4
+ASK_AFTER = 12  # then the user says whether to go on: each call uses their plan
 STEPS_SHOWN = 40
 MAX_LINES = 8  # per reply
 SLOW_S = 15  # one slow scroll; it goes on while the page moves
@@ -237,9 +238,15 @@ def show(state: dict) -> str:
             out.append("(more are not listed)")
     if state.get("thin"):
         out.append("This app shows little of itself: use its menus, shortcuts, or look.")
-    if menus := state.get("menus"):
-        out.append("MENUS: " + "\n".join(f"{_flat(m['title'])} > " + " | ".join(map(_flat, m["items"])) for m in menus))
     return "\n".join(out)
+
+
+def show_menus(state: dict) -> str:
+    if not (menus := state.get("menus")):
+        return ""
+    return f"MENUS of {_flat(state['app'])}, the app in front:\n" + "\n".join(
+        f"{_flat(m['title'])} > " + " | ".join(map(_flat, m["items"])) for m in menus
+    )
 
 
 def _bag(state: dict) -> list[tuple]:
@@ -410,6 +417,8 @@ class Core:
         self.failed = ""  # the tool of the last failure, "" for a line that is none
         self.ok = False  # a line worked
         self.app = ""  # in front, for the next request
+        self.menus_of = ""  # the app whose menus the model has seen
+        self.held_back = False  # the last call went without them
         self.request = ""
         self.also = ""  # the same sound, read with the names on the screen in mind
         self.told = [notes]  # all the model was shown for this request
@@ -417,6 +426,18 @@ class Core:
 
     def ask_text(self, request: str, state: dict) -> str:
         out = []
+        # What stays the same comes first: the model's provider reads a known
+        # beginning from its memory, which is faster and uses less of a plan.
+        # Once is enough for an app, until a step did not work: then the model
+        # looks for another way.
+        menus = show_menus(state)
+        self.held_back = False
+        if menus and self.menus_of == state["app"] and not self.problem and not self.idle:
+            menus, self.held_back = "", True
+            out.append(f"(The menus of {_flat(state['app'])} were listed at the start of this request and are not repeated.)")
+        elif menus:
+            self.menus_of = state["app"]
+            out.append(menus)
         if self.notes:
             out.append(self.notes)
         if self.history:
@@ -427,7 +448,7 @@ class Core:
         if self.steps:
             out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps[-STEPS_SHOWN:])))
         shown = show(state)
-        self.told.append(shown)
+        self.told += [menus, shown] if menus else [shown]
         out.append("STATE NOW:\n" + shown)
         return "\n\n".join(out)
 
@@ -448,10 +469,15 @@ class Core:
         seen: dict[str, int] = {}
         self.app = state["app"]
         for n in range(1, ROUNDS + 1):
+            if self.approve and n > 1 and n % ASK_AFTER == 1 and not await self.approve("This takes long. Keep going"):
+                return Outcome("refused", "Okay, I stopped.", list(self.steps), n - 1)
             before = len(self.steps)
             end, state, moved, why = await self.round(request, state)
             self.log("core_round", n=n, moved=moved, end=end.status if end else "", steps=self.steps[before:])
             self.app = state["app"]
+            if end and end.status == "cant" and self.held_back:
+                self.menus_of = ""  # it may be in a menu
+                continue
             if end:
                 end.steps, end.rounds = list(self.steps), n
                 return end
@@ -505,6 +531,7 @@ class Core:
                     if end:
                         return end, state, moved, ""
                     step, why = self.unseen
+                    self.menus_of = ""
                     self.steps.append(f"{line.raw} -> {step}")
                     return None, state, moved, why
                 if ran >= MAX_LINES:
@@ -607,9 +634,9 @@ class Core:
             for _ in range(SLOW_PARTS - 1):
                 if not last or not last.get("ok") or not diff(before or batch, last.get("state") or batch):
                     break  # stopped, or the end of the page
-                before = last.get("state")
+                before = last.get("state") or before or batch
                 last = await self.send(line, args, before)
-            return got if not last or last.get("ok") else last
+            return last or got
         if got and before:
             got = {**got, "before": before}
         if got and got.get("ask"):

@@ -84,6 +84,10 @@ extension AppState {
                 self.overlay.model.transcript("Listening. What should I do?")
             } else { self.overlay.model.transcript(heard.text) }
         }
+        client.events.usage = { [weak self, weak client] state in
+            guard let self, self.session === client else { return }
+            self.usage = state
+        }
         client.events.myVoice = { [weak self, weak client] state in
             guard let self, self.session === client else { return }
             self.myVoice = state

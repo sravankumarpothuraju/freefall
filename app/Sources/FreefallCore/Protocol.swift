@@ -32,6 +32,7 @@ public enum EventType {
     public static let confirmHeard = "confirm.heard"
     public static let audioWake = "audio.wake"
     public static let myVoiceState = "my_voice.state"
+    public static let usageState = "usage.state"
     public static let audioHeard = "audio.heard"
     public static let shortPause = "audio.short_pause"
     public static let liveState = "live.state"
@@ -661,6 +662,41 @@ public struct MyVoiceState: Codable, Equatable, Sendable {
     }
 }
 
+/// How much of the user's ChatGPT plan is used.
+public struct UsageState: Codable, Equatable, Sendable {
+    public var model: String
+    public var used: Double?
+    public var resets_at: Double?
+    public var week_used: Double?
+    public var week_resets_at: Double?
+    public init(model: String, used: Double? = nil, resets_at: Double? = nil, week_used: Double? = nil, week_resets_at: Double? = nil) {
+        self.model = model
+        self.used = used
+        self.resets_at = resets_at
+        self.week_used = week_used
+        self.week_resets_at = week_resets_at
+    }
+
+    /// "ChatGPT: 26% used, starts again at 5:16 PM. Week: 56%." A window that
+    /// has started again since is left out: what was used in it is gone.
+    public func line(now: Date = Date(), clock: (Date) -> String = { $0.formatted(date: .omitted, time: .shortened) }) -> String? {
+        var parts: [String] = []
+        if let used, let at = resets_at, at > now.timeIntervalSince1970 {
+            parts.append("ChatGPT: \(Int(used.rounded()))% used, starts again at \(clock(Date(timeIntervalSince1970: at))).")
+        }
+        if let week_used, let at = week_resets_at, at > now.timeIntervalSince1970 {
+            parts.append((parts.isEmpty ? "ChatGPT, this week: " : "Week: ") + "\(Int(week_used.rounded()))%.")
+        }
+        if model != "ChatGPT" { parts.append("Now using \(model).") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// Time to go easy.
+    public func low(now: Date = Date()) -> Bool {
+        model != "ChatGPT" || ((used ?? 0) >= 75 && (resets_at ?? 0) > now.timeIntervalSince1970) || (week_used ?? 0) >= 90
+    }
+}
+
 public struct AudioHeard: Codable, Equatable, Sendable {
     public var text: String
     public var close: Bool
@@ -815,7 +851,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "audio.short_pause", "window.resize", "core"]
+    public static let capabilities = ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "audio.short_pause", "window.resize", "core", "usage"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

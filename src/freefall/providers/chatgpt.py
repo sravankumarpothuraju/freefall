@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
-from .base import Delta, Frame, Message, ProviderError, ReplyCut, StreamTiming, ToolSpec
+from .base import Delta, Frame, Message, PlanUsedUp, ProviderError, ReplyCut, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
 # After the plan arrives, how long to wait for another call made beside it.
@@ -142,6 +142,36 @@ INSTALL_HINT = (
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
+
+
+# How much of the plan is used, as Codex last said: {"primary": {"used": 26.0,
+# "resets_at": 1790000000, "minutes": 300}, "secondary": {...}}.
+LIMITS: dict[str, dict] = {}
+USED_UP = re.compile(r"hit your usage limit|usage limit reached", re.I)
+
+
+def note_limits(result: Any) -> None:
+    limits = result.get("rateLimits") if isinstance(result, dict) else None
+    if not isinstance(limits, dict) or limits.get("limitId") not in (None, "codex"):
+        return
+    for name in ("primary", "secondary"):
+        w = limits.get(name)
+        if isinstance(w, dict) and isinstance(w.get("usedPercent"), (int, float)):
+            old = LIMITS.get(name, {})
+            LIMITS[name] = {
+                "used": float(w["usedPercent"]),
+                "resets_at": w.get("resetsAt") or old.get("resets_at"),
+                "minutes": w.get("windowDurationMins") or old.get("minutes"),
+            }
+
+
+def codex_failed(prefix: str, err: Any, model: str | None) -> ProviderError:
+    text = codex_error(prefix, err, model)
+    info = err.get("codexErrorInfo") if isinstance(err, dict) else None
+    if info != "usageLimitExceeded" and not USED_UP.search(text):
+        return ProviderError(text)
+    full = [w["resets_at"] for w in LIMITS.values() if w["used"] >= 99 and w["resets_at"]]
+    return PlanUsedUp(text, until=max(full, default=None))
 
 
 def codex_error(prefix: str, err: Any, model: str | None) -> str:
@@ -616,6 +646,9 @@ class CodexClient:
                 if "method" in msg:
                     tid = (msg.get("params") or {}).get("threadId") if isinstance(msg.get("params"), dict) else None
                     q = self._threads.get(tid) if tid else None
+                    if msg["method"] == "account/rateLimits/updated":
+                        note_limits(msg.get("params"))
+                        continue
                     if q is not None:
                         q.put_nowait(msg)
                     elif "id" in msg:  # a server request for no thread we run: refuse it
@@ -827,8 +860,9 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame], plain: boo
     return system if plain else TOOL_PREAMBLE + system, items
 
 
-# Who else to ask while a model is busy, in this order.
-BUSY_FALLBACK = {"gpt-6.1-terra": ("gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna")}
+# Who else to ask while a model is busy, in this order: first those whose fast
+# lane costs nothing more.
+BUSY_FALLBACK = {"gpt-6.1-terra": ("gpt-6-sol", "gpt-6-luna", "gpt-6.2-sol")}
 ALL_BUSY = "ChatGPT is busy right now. Try again in a minute."
 
 
@@ -836,7 +870,7 @@ class _Busy(Exception):
     """The model was too busy for this request and nothing of it arrived."""
 
 
-BUSY_REST_S = 60.0
+BUSY_REST_S = 20.0
 _BUSY_UNTIL: dict[str, float] = {}
 
 
@@ -903,7 +937,9 @@ class ChatGPTProvider:
         """Start the shared app-server now (no thread, no turn, nothing sent
         about the screen), so the first request does not wait for it. A
         failure here changes nothing: the first request reports it as before."""
-        await self._client()
+        client = await self._client()
+        with suppress(ProviderError):  # an older Codex does not know it
+            note_limits(await client.request("account/rateLimits/read", {}, timeout=10))
 
     async def get_ready(self, instructions: str) -> None:
         """Start the thread for the next request with these instructions."""
@@ -924,7 +960,9 @@ class ChatGPTProvider:
             p["cwd"] = self.workdir
         if model or self.model:
             p["model"] = model or self.model
-        if self.service_tier:
+        # Never for a model that stands in while this one is busy, when its fast
+        # lane costs more of the plan.
+        if self.service_tier and (p.get("model") == self.model or p.get("model") in FAST_LANE):
             p["serviceTier"] = self.service_tier
         if self.plain and self.live:
             # Codex's own notes on its sandbox, folder and skills: this thread
@@ -1141,7 +1179,7 @@ class ChatGPTProvider:
                     err = params.get("error") or {}
                     if leave(err):
                         raise _Busy
-                    raise broke(ProviderError(codex_error("Codex error", err, model)))
+                    raise broke(codex_failed("Codex error", err, model))
                 elif method == "error":
                     if leave(params.get("error") or {}):
                         raise _Busy
@@ -1163,7 +1201,7 @@ class ChatGPTProvider:
                         err = t.get("error") or {}
                         if leave(err):
                             raise _Busy
-                        raise broke(ProviderError(codex_error("Codex turn failed", err, model)))
+                        raise broke(codex_failed("Codex turn failed", err, model))
                     if t.get("status") == "interrupted" and (live or not sent_lines):
                         # Its text may end in the middle of a line.
                         raise broke(ProviderError("Codex stopped before the reply was complete"))

@@ -74,6 +74,15 @@ class ProviderError(RuntimeError):
         self.retry_after = retry_after
 
 
+class PlanUsedUp(ProviderError):
+    """The user's plan has nothing left. `until`: when it starts again (seconds
+    since 1970), when that is known."""
+
+    def __init__(self, *args: object, until: float | None = None) -> None:
+        super().__init__(*args)
+        self.until = until
+
+
 class ReplyCut(ProviderError):
     """The reply broke off after part of it was passed on. What came before is
     whole lines; text after the last line break is half a line and never runs."""

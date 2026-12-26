@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize", "core"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize", "core", "usage"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -76,7 +76,7 @@
           "live.start", "live.stop", "ax.result", "core.result", "ax.elements", "memory.set", "my_voice.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "core.step", "audio.short_pause", "audio.heard", "audio.wake", "confirm.heard", "my_voice.state"
+          "live.state", "live.transcript", "live.activity", "ax.query", "core.step", "audio.short_pause", "audio.heard", "audio.wake", "confirm.heard", "my_voice.state", "usage.state"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -109,6 +109,7 @@
         {"if": {"properties": {"type": {"const": "confirm.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmHeard"}}}},
         {"if": {"properties": {"type": {"const": "audio.wake"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioWake"}}}},
         {"if": {"properties": {"type": {"const": "my_voice.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MyVoiceState"}}}},
+        {"if": {"properties": {"type": {"const": "usage.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/UsageState"}}}},
         {"if": {"properties": {"type": {"const": "audio.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioHeard"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
         {"if": {"properties": {"type": {"enum": ["computer.safety.started", "computer.safety.finished"]}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SafetyEvent"}}}},
@@ -259,6 +260,21 @@
         "failed": {"type": "string"}
       },
       "examples": [{"on": false, "model": true, "profile": false, "problem": "Freefall does not know your voice yet."}]
+    },
+    "UsageState": {
+      "x-events": ["usage.state"], "x-direction": "brain-to-client", "x-swift": "UsageState",
+      "description": "How much of the user's plan is used, in percent, and when it starts again (seconds since 1970). Sent to clients with the usage capability when the plan is read and after each request. `model`: who did the last request; a backup when the plan has nothing left.",
+      "type": "object",
+      "required": ["model"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "used": {"type": "number"},
+        "resets_at": {"type": "number"},
+        "week_used": {"type": "number"},
+        "week_resets_at": {"type": "number"}
+      },
+      "examples": [{"model": "ChatGPT", "used": 26, "resets_at": 1790000000, "week_used": 56, "week_resets_at": 1790500000}]
     },
     "MemorySet": {
       "x-events": ["memory.set"], "x-direction": "client-to-brain",

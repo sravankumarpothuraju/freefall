@@ -391,6 +391,7 @@ final class AppState: ObservableObject {
             session?.setMyVoice(MyVoiceSet(on: onlyMyVoice))
         }
     }
+    @Published var usage: UsageState?  // the ChatGPT plan, once the brain read it
     @Published var myVoice: MyVoiceState?  // nil until the brain answers, or it cannot check voices
     @Published var voiceSample: Double?  // seconds recorded so far, while the user reads aloud
     @Published var learningVoice = false
@@ -530,6 +531,7 @@ final class AppState: ObservableObject {
                 supportsHandsFree = false
                 supportsWake = false
                 myVoice = nil
+                usage = nil
                 learningVoice = false
             }
         }
@@ -717,7 +719,7 @@ final class AppState: ObservableObject {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
-                              brainSpecs: brainReportsSpecs,
+                              brainSpecs: brainReportsSpecs + backupSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
 
@@ -733,6 +735,11 @@ final class AppState: ObservableObject {
     var deciderSpec: String? {
         if let reported = brainReportsDecider { return reported }
         return Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+    }
+
+    /// Who steps in when the planner can not, from this Mac's own config.
+    var backupSpecs: [String] {
+        Disclosure.backupSpecs(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
     var brainConfigText: String? {
@@ -821,7 +828,8 @@ final class AppState: ObservableObject {
         // reports: a brain must not be able to pick which key it is handed.
         BrainLaunch.brainKeyAccounts(
             provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
-            decider: Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText))
+            decider: Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText),
+            backups: backupSpecs)
     }
 
     /// What to say when the app uses a brain it did not start.

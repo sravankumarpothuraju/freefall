@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from freefall import typed_text
+from freefall.config import Config
 from freefall.brain.core import Core, carries, has, show
 from freefall.server.core_run import CoreRun, logged
 from freefall.telemetry import Telemetry
@@ -87,7 +88,7 @@ def test_it_opens_only_after_a_yes(line, yes):
 
 def test_the_run_log_has_no_words_of_the_screen_or_of_an_edit(tmp_path):
     tele = Telemetry(tmp_path, SimpleNamespace(now=lambda: 1.0))
-    s = SimpleNamespace(telemetry=tele, request=None)
+    s = SimpleNamespace(telemetry=tele, request=None, cfg=Config())
 
     async def request(*a, **k):
         return {"ok": True}
