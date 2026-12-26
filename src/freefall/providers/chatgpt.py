@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import json
+import logging
 import os
 import re
 import subprocess
@@ -449,6 +450,8 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
 
 
 # ---------------------------------------------------------------------- transport
+log = logging.getLogger(__name__)
+
 class Transport:
     """One JSON-RPC peer: newline-delimited JSON objects."""
 
@@ -745,6 +748,20 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame], plain: boo
     return system if plain else TOOL_PREAMBLE + system, items
 
 
+BUSY_FALLBACK = {"gpt-6.1-terra": "gpt-6.2-sol"}
+
+
+class _Busy(Exception):
+    """The model was too busy for this request and nothing of it arrived."""
+
+
+def _busy(params: dict) -> bool:
+    info = (params.get("error") or {}).get("codexErrorInfo")
+    return isinstance(info, dict) and any(
+        isinstance(v, dict) and v.get("httpStatusCode") == 429 for v in info.values()
+    )
+
+
 class ChatGPTProvider:
     """Plans with the user's ChatGPT plan through their own Codex CLI."""
 
@@ -799,7 +816,7 @@ class ChatGPTProvider:
         failure here changes nothing: the first request reports it as before."""
         await self._client()
 
-    def _thread_params(self, instructions: str) -> dict:
+    def _thread_params(self, instructions: str, model: str | None = None) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
             "sandbox": "read-only",
@@ -811,8 +828,8 @@ class ChatGPTProvider:
         }
         if self.workdir:
             p["cwd"] = self.workdir
-        if self.model:
-            p["model"] = self.model
+        if model or self.model:
+            p["model"] = model or self.model
         if self.service_tier:
             p["serviceTier"] = self.service_tier
         return p
@@ -826,9 +843,32 @@ class ChatGPTProvider:
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
         self.timing = StreamTiming()
+        # "429 Too Many Requests" from one model: Codex waits 30 to 55 s
+        # before it asks it again (measured), while another model answers at
+        # once. So while nothing is written yet, ask that one for this reply.
+        other = BUSY_FALLBACK.get(self.model)
+        turn = self._turn(messages, images, self.model, leave_if_busy=other is not None)
+        try:
+            async for delta in turn:
+                yield delta
+            return
+        except _Busy:
+            log.warning("%s is busy; asking %s for this reply", self.model, other)
+        finally:
+            await turn.aclose()
+        turn = self._turn(messages, images, other, leave_if_busy=False)
+        try:
+            async for delta in turn:
+                yield delta
+        finally:
+            await turn.aclose()
+
+    async def _turn(
+        self, messages: list[Message], images: Sequence[Frame], model: str, leave_if_busy: bool
+    ) -> AsyncIterator[str]:
         client = await self._client()
         instructions, items = build_input(messages, images, plain=self.plain)
-        started = await client.request("thread/start", self._thread_params(instructions))
+        started = await client.request("thread/start", self._thread_params(instructions, model))
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
@@ -927,8 +967,10 @@ class ChatGPTProvider:
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise ProviderError(codex_error("Codex error", err, self.model))
+                    raise ProviderError(codex_error("Codex error", err, model))
                 elif method == "error":
+                    if leave_if_busy and not sent_lines and not calls_seen and _busy(params):
+                        raise _Busy
                     # Codex retries the request but continues the reply: a
                     # tool call it finished was saved before it ran, so the
                     # retry does not write those lines again. Only the failed
@@ -942,7 +984,7 @@ class ChatGPTProvider:
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise ProviderError(codex_error("Codex turn failed", err, self.model))
+                        raise ProviderError(codex_error("Codex turn failed", err, model))
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the

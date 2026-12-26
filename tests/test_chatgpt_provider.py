@@ -894,3 +894,10 @@ def test_the_codex_inside_the_chatgpt_app_is_the_last_usual_folder(tmp_path):
     dirs = _real_candidate_dirs(tmp_path)
     assert dirs[0] == str(tmp_path / ".local/bin")
     assert dirs[-1] == "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"
+
+
+def test_a_busy_model_is_left_for_the_other_one_while_nothing_is_written():
+    assert chatgpt._busy({"error": {"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}}}})
+    assert not chatgpt._busy({"error": {"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 500}}}})
+    assert not chatgpt._busy({"error": {"codexErrorInfo": "serverOverloaded"}})
+    assert chatgpt.BUSY_FALLBACK["gpt-6.1-terra"] != "gpt-6.1-terra"
