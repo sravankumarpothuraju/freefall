@@ -49,7 +49,7 @@ from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import same_screen, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
-from . import routines
+from . import core_run, routines
 from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, normalized, too_late, wake_request
 from .windows import WindowFocus
 
@@ -455,6 +455,7 @@ class Session:
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
+        self.core_history = []  # (time, line) of earlier core requests
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
@@ -1349,6 +1350,8 @@ class Session:
                     await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
+            case "core.result":
+                self.resolve(d["query_id"], d)
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -1577,6 +1580,8 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if core_run.wanted(self, user=user, key=key, provider=provider, mode=mode):
+            return self.start_core(text)
         pending, self.pending_left = self.pending_left, None
         drive = (mode or self.mode) == "drive"
         names = apps.installed() if (drive or self.spoken) and resolve_platform(self.platform) == "macos" else ()
@@ -1725,6 +1730,22 @@ class Session:
         with suppress(Exception):  # a disconnected client must not mask cancellation
             await self.label("Listening")
             await self.publish_tasks()
+
+    def start_core(self, text):
+        """The general core does it (brain/core.py): no phrase lists, no screenshots by default."""
+        self.require_key(self.cfg.provider)
+        self.pending_left = self.voice_task = None
+        t = self.tasks.add(text, activate=True)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, core=True)
+        self.user_tasks.add(t.id)
+        self.stopped.discard(t.id)
+        self.asked.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(core_run.plan(self, t))
+        if self.spoken:
+            self.voice_task = self.job
+        return self.describe(t)
 
     async def plan(self, b, t, routine=None):
         candidate = None

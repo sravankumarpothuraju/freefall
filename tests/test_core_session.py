@@ -1,0 +1,141 @@
+"""The general core inside an app session: who gets it, a spoken yes and no, Stop."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from freefall.config import Config
+from freefall.server import core_run
+from freefall.server.session import Session
+
+STATE = {"id": "s1", "app": "Notes", "window": "a", "windows": [], "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": []}
+
+
+class Client:
+    """Stands in for the Mac app: answers core.step, keeps everything sent."""
+
+    def __init__(self, s, answers):
+        self.s, self.answers, self.sent, self.lines = s, list(answers), [], []
+
+    async def send(self, raw):
+        e = json.loads(raw)
+        self.sent.append((e["type"], e["data"]))
+        if e["type"] == "core.step":
+            line = e["data"].get("line")
+            if line is None:
+                r = {"ok": True, "state": STATE}
+            else:
+                self.lines.append(line)
+                r = self.answers.pop(0)
+            if r is not None:
+                self.s.resolve(e["data"]["query_id"], {"query_id": e["data"]["query_id"], **r})
+
+    def kinds(self, kind):
+        return [d for k, d in self.sent if k == kind]
+
+
+@pytest.fixture
+def lock(tmp_path, monkeypatch):
+    monkeypatch.setattr("freefall.safety.acting.lock_path", lambda: tmp_path / "acting.lock")
+
+
+def session(monkeypatch, reply, answers):
+    s = Session(Config(provider="chatgpt:test", stt="whisper-local", stt_early="off"))
+    s.capabilities = {"core", "confirm.voice", "audio.session"}
+    s.modes, s.mode, s.consent = {"drive", "dry-run"}, "drive", True
+    s.ws, s.local = Client(s, answers), False
+
+    class Model:
+        plain = False
+
+        async def stream(self, messages, *, images=(), max_tokens=0):
+            yield reply
+
+    monkeypatch.setattr(core_run, "get_provider", lambda spec, cfg: Model())
+    monkeypatch.setattr(s, "validate_mode", lambda mode: None)
+    monkeypatch.setattr(s, "require_key", lambda spec: None)
+    return s
+
+
+async def until(test):
+    for _ in range(400):
+        if test():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("it never happened")
+
+
+CLOSE = [{"ok": False, "ask": "Menu File > Close in Notes"}, {"ok": True, "state": {**STATE, "id": "s2", "window": ""}}]
+
+
+@pytest.mark.parametrize("said", ["yes", "no"])
+def test_a_spoken_answer_counts_once(monkeypatch, lock, said):
+    async def run():
+        s = session(monkeypatch, 'menu "File > Close"\ndone', CLOSE)
+        s.spoken = True
+        await s.start("close it", user=True)
+        s.spoken = False
+        await until(lambda: s.ws.kinds("confirm.request"))
+        q = s.ws.kinds("confirm.request")[0]
+        assert q["voice"] is True and "Close" in q["summary"]
+        assert s.can_answer(q["confirm_id"])
+        s.resolve(q["confirm_id"], said == "yes")
+        await s.job
+        assert len(s.ws.kinds("confirm.request")) == 1
+        assert len(s.ws.lines) == (2 if said == "yes" else 1)
+        task = s.ws.kinds("task.updated")[-1]
+        assert task["state"] == ("done" if said == "yes" else "stopped")
+        assert not s.turn_busy() and s.current is None
+
+    asyncio.run(run())
+
+
+def test_money_takes_a_click(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, "press #1\ndone", [{"ok": False, "ask": 'Press "Pay now" in Shop'}])
+        s.spoken = True
+        await s.start("pay it", user=True)
+        await until(lambda: s.ws.kinds("confirm.request"))
+        q = s.ws.kinds("confirm.request")[0]
+        assert q["voice"] is False and not s.can_answer(q["confirm_id"])
+        await s.stop()
+
+    asyncio.run(run())
+
+
+def test_stop_ends_a_step_that_is_still_running(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, 'menu "File > New"\nkeys "cmd+s"\ndone', [None])  # the app never answers
+        await s.start("new file", user=True)
+        await until(lambda: s.ws.lines)
+        await asyncio.wait_for(s.stop(), 2)
+        assert not s.turn_busy() and len(s.ws.lines) == 1
+        assert s.ws.kinds("task.updated")[-1]["state"] == "stopped"
+
+    asyncio.run(run())
+
+
+def test_the_next_request_knows_the_last_one(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, "done", [])
+        await s.start("add three lines", user=True)
+        await s.job
+        assert "add three lines" in core_run.CoreRun(s, SimpleNamespace(id=1)).history()[0]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["nothing", "guide", "shared app", "old client", "off", "not the user"])
+def test_who_does_not_get_it(change):
+    s = Session(Config(core=change != "off"))
+    s.capabilities, s.mode, s.local = {"core"}, "drive", False
+    if change == "guide":
+        s.mode = "guide"
+    if change == "shared app":
+        s.target_app = "Notes"
+    if change == "old client":
+        s.capabilities = set()
+    got = core_run.wanted(s, user=change != "not the user", key=None, provider=None, mode=None)
+    assert got == (change == "nothing")

@@ -1,0 +1,980 @@
+import AppKit
+import ApplicationServices
+import FreefallCore
+
+/// The general core's hands and eyes: `look` reads what is in front, `run`
+/// does one tool line. Knows no app, job or request; asks first by what the
+/// control itself says (StepRisk). Everything runs on the executor's queue.
+final class CoreStepper {
+    private let executor: Executor
+    private var states: [Seen] = []
+    private var woken: Set<pid_t> = []
+    private var menuCache: [pid_t: (at: Date, items: [MenuItem])] = [:]
+    private var count = 0
+
+    init(executor: Executor) {
+        self.executor = executor
+        // Accessibility knows who is in front at once; NSWorkspace can lag by
+        // seconds, and an app that had come forward was reported as still behind.
+        executor.frontmostPID = {
+            if let p = Apps.keyboardFocus, NSRunningApplication(processIdentifier: p)?.activationPolicy == .regular { return p }
+            return Apps.frontmost?.processIdentifier
+        }
+    }
+
+    /// What the numbers of one state stand for.
+    private struct Seen {
+        let id: String
+        let pid: pid_t
+        let nodes: [Int: (node: AXNode, role: String, name: String, inDialog: Bool)]
+        let focus: AXNode?
+        let lines: StepLines?
+    }
+
+    struct MenuItem {
+        var path: [String]
+        var enabled: Bool
+        var char: String  // lowercased key of its shortcut, "" without one
+        var mods: Int  // AXMenuItemCmdModifiers
+        var holds = false  // more items under it
+    }
+
+    enum Refused: Error {
+        case failed(String)
+        case ask(String)
+    }
+
+    // MARK: - reading
+
+    /// Several attributes in one call: one app answer instead of ten.
+    struct Read {
+        var role = "", subrole = "", title = "", label = "", placeholder = "", help = "", id = ""
+        var enabled = true, selected = false
+        var frame: CGRect?
+        var children: [AXNode] = []
+
+        static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue",
+                            kAXHelpAttribute, kAXIdentifierAttribute, kAXEnabledAttribute, kAXSelectedAttribute,
+                            kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute]
+
+        init?(_ n: AXNode) {
+            var out: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(n.element, Self.names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &out) == .success,
+                  let v = out as? [AnyObject], v.count == Self.names.count else { return nil }
+            func s(_ i: Int) -> String { (v[i] as? String) ?? "" }
+            role = s(0); subrole = s(1); title = s(2); label = s(3); placeholder = s(4); help = s(5); id = s(6)
+            enabled = (v[7] as? Bool) ?? true
+            selected = (v[8] as? Bool) ?? false
+            var p = CGPoint.zero, z = CGSize.zero
+            if CFGetTypeID(v[9]) == AXValueGetTypeID(), CFGetTypeID(v[10]) == AXValueGetTypeID(),
+               AXValueGetValue(v[9] as! AXValue, .cgPoint, &p), AXValueGetValue(v[10] as! AXValue, .cgSize, &z) {
+                frame = CGRect(origin: p, size: z)
+            }
+            children = ((v[11] as? [AXUIElement]) ?? []).map(AXNode.init)
+        }
+
+        var name: String {
+            let n = [title, label, placeholder, help].first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+            return String(n.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(120))
+        }
+    }
+
+    /// The app in front, never Freefall: its own panel can take focus.
+    private func frontApp() -> NSRunningApplication? {
+        let own = ProcessInfo.processInfo.processIdentifier
+        // Accessibility knows at once; NSWorkspace can lag behind.
+        if let p = Apps.keyboardFocus, p != own, let f = NSRunningApplication(processIdentifier: p), f.activationPolicy == .regular { return f }
+        if let f = Apps.frontmost, f.processIdentifier != own { return f }
+        return screenWindows().first.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
+    }
+
+    private func screenWindows() -> [(pid: pid_t, app: String, title: String, frame: CGRect)] {
+        let own = ProcessInfo.processInfo.processIdentifier
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return info.compactMap { w in
+            guard w[kCGWindowLayer as String] as? Int == 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != own,
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            let f = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard f.width > 80, f.height > 60 else { return nil }
+            return (pid, w[kCGWindowOwnerName as String] as? String ?? "", w[kCGWindowName as String] as? String ?? "", f)
+        }
+    }
+
+    private static func isVault(_ app: NSRunningApplication, title: String = "") -> Bool {
+        PasswordManagers.matches(bundleID: app.bundleIdentifier, appName: app.localizedName, title: title)
+    }
+
+    /// Chromium and Electron apps show their controls only when asked.
+    private func wake(_ root: AXNode, _ pid: pid_t) {
+        guard woken.insert(pid).inserted else { return }
+        root.set("AXManualAccessibility", kCFBooleanTrue)
+        if root.string("AXEnhancedUserInterface") == nil { return }
+        // Only where the app has it. It can slow window moves, so `window` turns it off for a moment.
+        root.set("AXEnhancedUserInterface", kCFBooleanTrue)
+    }
+
+    static func short(_ role: String, _ subrole: String) -> String {
+        if role == "AXTextField", subrole == "AXSearchField" { return "search field" }
+        if role == "AXRadioButton", subrole == "AXTabButton" { return "tab" }
+        let known = ["AXTextField": "text field", "AXTextArea": "text area", "AXStaticText": "text", "AXCheckBox": "checkbox",
+                     "AXRadioButton": "radio", "AXPopUpButton": "popup", "AXMenuItem": "menu item", "AXMenuButton": "menu button",
+                     "AXComboBox": "combo box", "AXDisclosureTriangle": "disclosure", "AXMenuBarItem": "menu bar item"]
+        return known[role] ?? role.replacingOccurrences(of: "AX", with: "").lowercased()
+    }
+
+    private static let listed: Set<String> = AXNode.textRoles.union(AXNode.pressRoles)
+        .union(["AXStaticText", "AXHeading", "AXCell", "AXRow", "AXImage", "AXSlider", "AXIncrementor", "AXSwitch", "AXToggle"])
+    private static let rows: Set<String> = ["AXRow", "AXCell"]
+
+    /// The words inside a row, for a row without a name of its own.
+    private func words(in n: AXNode, limit: Int = 24) -> String {
+        var out: [String] = [], stack = [n], seen = 0
+        while let x = stack.popLast(), seen < limit, out.count < 6 {
+            seen += 1
+            guard let r = Read(x), !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
+            let own = r.role == "AXStaticText" || r.role == "AXTextField" ? (x.value ?? r.name) : r.name
+            if !own.isEmpty, !out.contains(own) { out.append(String(own.prefix(80))) }
+            stack.append(contentsOf: r.children.reversed())
+        }
+        return out.joined(separator: " · ")
+    }
+
+    func look() -> (CoreState?, String?) {
+        guard AXPermission.trusted else { return (nil, "no_accessibility_permission") }
+        guard let app = frontApp() else { return (nil, "no_front_app") }
+        let pid = app.processIdentifier
+        count += 1
+        let id = "s\(count)"
+        var state = CoreState(id: id, app: app.localizedName ?? "", window: "")
+        let area = screen(for: nil)
+        for w in screenWindows() where state.windows.count < 12 {
+            guard let owner = NSRunningApplication(processIdentifier: w.pid), owner.activationPolicy == .regular, !Self.isVault(owner, title: w.title) else { continue }
+            let a = screen(for: w.frame)
+            let parts: [CGFloat] = [(w.frame.minX - a.minX) / a.width, (w.frame.minY - a.minY) / a.height,
+                                    w.frame.width / a.width, w.frame.height / a.height]
+            state.windows.append(CoreWindow(app: owner.localizedName ?? w.app, title: String(w.title.prefix(120)),
+                                            rect: parts.map { (Double($0) * 100).rounded() / 100 }))
+        }
+        let root = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(root.element, 1.0)
+        let window = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) ?? root.windows.first
+        state.window = String((window?.title ?? "").prefix(160))
+        // A vault is never read.
+        if Self.isVault(app, title: state.window) {
+            state.window = ""
+            state.thin = true
+            remember(Seen(id: id, pid: pid, nodes: [:], focus: nil, lines: nil))
+            return (state, nil)
+        }
+        wake(root, pid)
+
+        let focus = root.focused
+        var lines: StepLines?
+        if let focus, let r = Read(focus) {
+            let secure = focus.isSecure
+            let isText = AXNode.textRoles.contains(r.role)
+            state.focus = CoreElement(n: 0, role: secure && isText ? "password field" : Self.short(r.role, r.subrole),
+                                      name: secure && isText ? "" : r.name)
+            if isText, !secure, let v = focus.value, v.utf16.count < 4_000_000 {
+                let field = Executor.AXTextField(focus)
+                let sel = field.readRange() ?? NSRange(location: 0, length: 0)
+                let l = StepLines(v)
+                lines = l
+                state.text = l.around(caret: sel.location + sel.length, selected: sel)
+            }
+        }
+
+        // Another window of the app can call itself a dialog too: only the one in use counts.
+        var layers = AXSearch.transientRoots(root, windows: window.map { [$0] } ?? []).filter { l in
+            l.node.role != "AXWindow" || window.map { CFEqual($0.element, l.node.element) } ?? true
+        }
+        if let top = layers.last, top.layer == "menu" { layers.append((Self.innermost(top.node), "menu")) }
+        let bounds = window?.frame
+        var nodes: [Int: (node: AXNode, role: String, name: String, inDialog: Bool)] = [:]
+        if let top = layers.last ?? layers.first {
+            state.layer = top.layer
+            if top.layer != "menu" {
+                let text = AXSearch.dialogText(top.node, title: top.node.title)
+                state.layer_text = text.isEmpty ? nil : text
+            }
+            walk(top.node, bounds: nil, dialog: top.layer != "menu", focus: focus, into: &state, nodes: &nodes)
+        } else if let window {
+            walk(window, bounds: bounds.map { $0.intersection(area.union($0)) }, dialog: false, focus: focus, into: &state, nodes: &nodes)
+        }
+        if state.elements.count < 4, state.text == nil, state.layer == nil { state.thin = true }
+        state.menus = menuNames(root, pid)
+        remember(Seen(id: id, pid: pid, nodes: nodes, focus: focus, lines: lines))
+        return (state, nil)
+    }
+
+    /// The open submenu of an open menu, as deep as it goes.
+    private static func innermost(_ menu: AXNode) -> AXNode {
+        var m = menu
+        for _ in 0..<5 {
+            guard let on = m.children.first(where: { ($0.attr(kAXSelectedAttribute) as? Bool) == true }),
+                  let sub = on.children.first, let f = sub.frame, f.width > 1, f.height > 1, !sub.children.isEmpty else { break }
+            m = sub
+        }
+        return m
+    }
+
+    private func remember(_ s: Seen) {
+        states.append(s)
+        if states.count > 6 { states.removeFirst() }
+    }
+
+    private func walk(_ start: AXNode, bounds: CGRect?, dialog: Bool, focus: AXNode?, into state: inout CoreState,
+                      nodes: inout [Int: (node: AXNode, role: String, name: String, inDialog: Bool)]) {
+        var stack: [(AXNode, String, Bool)] = [(start, "", dialog)]
+        var seen = 0
+        let deadline = Date().addingTimeInterval(0.7)
+        while let (n, near, inDialog) = stack.popLast() {
+            if seen >= 3000 || state.elements.count >= 170 || Date() > deadline { state.more = true; break }
+            seen += 1
+            guard let r = Read(n), !r.role.isEmpty else { continue }
+            if let f = r.frame, let b = bounds, f.width > 0, f.height > 0, !f.intersects(b) { continue }
+            if ElementContext.isSecure(role: r.role, subrole: r.subrole) {
+                let k = state.elements.count + 1
+                state.elements.append(CoreElement(n: k, role: "password field", name: ""))
+                nodes[k] = (n, "AXSecureTextField", "", inDialog)
+                continue
+            }
+            let nowDialog = inDialog || ElementContext.isDialog(role: r.role, subrole: r.subrole, title: r.name)
+            var down = true
+            if Self.listed.contains(r.role), let f = r.frame, f.width > 1, f.height > 1 {
+                var name = r.name
+                var value: String?
+                switch r.role {
+                case "AXStaticText", "AXHeading":
+                    let v = n.value ?? ""
+                    if name.isEmpty { name = String(v.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160)) }
+                    down = r.role == "AXHeading" && name.isEmpty
+                case "AXRow", "AXCell":
+                    if name.isEmpty { name = words(in: n) }
+                case _ where AXNode.textRoles.contains(r.role):
+                    // The focused text is in `text`, with its lines.
+                    if focus.map({ CFEqual($0.element, n.element) }) != true, !Executor.mayBeSecure(n), let v = n.value, !v.isEmpty {
+                        value = String(v.replacingOccurrences(of: "\n", with: " ").prefix(100))
+                    }
+                    down = false
+                case "AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXSlider", "AXPopUpButton", "AXIncrementor":
+                    value = n.value.map { String($0.prefix(60)) }
+                    if value == "1", r.role != "AXSlider", r.role != "AXIncrementor" { value = "on" } else if value == "0", r.role != "AXSlider", r.role != "AXIncrementor" { value = nil }
+                default: break
+                }
+                if r.subrole == "AXCloseButton" { name = "close this window" }
+                if r.subrole == "AXMinimizeButton" { name = "minimize this window" }
+                if r.subrole == "AXFullScreenButton" || r.subrole == "AXZoomButton" { name = "zoom this window" }
+                let useful = !name.isEmpty || (AXNode.textRoles.contains(r.role)) || (AXNode.pressRoles.contains(r.role) && !near.isEmpty)
+                if useful, !(r.role == "AXImage" && name.isEmpty) {
+                    let k = state.elements.count + 1
+                    let shown = name.isEmpty ? (near.isEmpty ? "" : "(no name, in \(near))") : name
+                    state.elements.append(CoreElement(n: k, role: Self.short(r.role, r.subrole), name: shown, value: value,
+                                                      selected: r.selected ? true : nil, disabled: r.enabled ? nil : true))
+                    nodes[k] = (n, r.role, name, nowDialog)
+                    if Self.rows.contains(r.role) || AXNode.pressRoles.contains(r.role) { down = r.role == "AXRow" && name.isEmpty }
+                }
+            }
+            guard down else { continue }
+            // Long lists: only what shows.
+            var kids = r.children
+            if kids.count > 60 {
+                for a in ["AXVisibleRows", "AXVisibleChildren"] {
+                    if let v = n.attr(a) as? [AXUIElement], !v.isEmpty { kids = v.map(AXNode.init); break }
+                }
+            }
+            let inner = r.role == "AXWindow" || r.name.isEmpty ? near : r.name
+            stack.append(contentsOf: kids.reversed().map { ($0, inner, nowDialog) })
+        }
+    }
+
+    // MARK: - menus
+
+    /// The menu bar's items two levels down, with their shortcuts.
+    private func menuItems(_ root: AXNode, _ pid: pid_t, fresh: Bool = false) -> [MenuItem] {
+        if !fresh, let c = menuCache[pid], Date().timeIntervalSince(c.at) < 120 { return c.items }
+        guard let bar = root.node(kAXMenuBarAttribute) else { return [] }
+        var out: [MenuItem] = []
+        let deadline = Date().addingTimeInterval(1.5)
+        let names = [kAXTitleAttribute, kAXEnabledAttribute, kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute,
+                     kAXMenuItemCmdVirtualKeyAttribute, kAXChildrenAttribute] as CFArray
+        func visit(_ menu: AXNode, _ path: [String], _ depth: Int) {
+            for item in menu.children where Date() < deadline && out.count < 900 {
+                var v: CFArray?
+                guard AXUIElementCopyMultipleAttributeValues(item.element, names, AXCopyMultipleAttributeOptions(rawValue: 0), &v) == .success,
+                      let a = v as? [AnyObject], a.count == 6, let title = a[0] as? String, !title.isEmpty else { continue }
+                var char = ((a[2] as? String) ?? "").lowercased()
+                if char.isEmpty, let k = a[4] as? Int { char = Self.key(for: k) }
+                out.append(MenuItem(path: path + [title], enabled: (a[1] as? Bool) ?? true, char: char, mods: (a[3] as? Int) ?? 0,
+                                    holds: !((a[5] as? [AXUIElement]) ?? []).isEmpty))
+                if depth < 3, let sub = (a[5] as? [AXUIElement])?.first { visit(AXNode(sub), path + [title], depth + 1) }
+            }
+        }
+        for (i, top) in bar.children.enumerated() where i > 0 || !top.title.isEmpty {
+            // The Apple menu (sleep, restart, log out) belongs to no app.
+            if i == 0 { continue }
+            let t = top.title
+            if let m = top.children.first, !t.isEmpty { visit(m, [t], 1) }
+        }
+        menuCache[pid] = (Date(), out)
+        return out
+    }
+
+    private static let codes: [Int: String] = Dictionary(Keys.codes.map { (Int($0.value), $0.key) }, uniquingKeysWith: { a, b in min(a, b) })
+    private static func key(for code: Int) -> String { codes[code] ?? "" }
+
+    private func menuNames(_ root: AXNode, _ pid: pid_t) -> [CoreMenu] {
+        var order: [String] = [], by: [String: [String]] = [:]
+        for i in menuItems(root, pid) where i.path.count == 2 || i.path.count == 3 {
+            if by[i.path[0]] == nil { order.append(i.path[0]); by[i.path[0]] = [] }
+            if i.path.count == 2 { by[i.path[0]]!.append(i.path[1] + (i.holds ? " ▸" : "")) }
+        }
+        return order.map { CoreMenu(title: $0, items: Array(by[$0]!.prefix(60))) }
+    }
+
+    /// The menu item a shortcut runs, nil when no menu lists it.
+    private func menuItem(for keys: [String], _ root: AXNode, _ pid: pid_t) -> MenuItem? {
+        let mods = Set(keys.dropLast()), key = keys.last ?? ""
+        // AXMenuItemCmdModifiers: 1 shift, 2 option, 4 control, 8 no command.
+        var want = 0
+        if mods.contains("shift") { want |= 1 }
+        if mods.contains("option") { want |= 2 }
+        if mods.contains("control") { want |= 4 }
+        if !mods.contains("cmd") { want |= 8 }
+        let names: Set<String> = [key, Keys.normalize(key) ?? key]
+        func named(_ c: String) -> String {
+            switch c {
+            case "\u{8}", "\u{7f}", "⌫": return "delete"
+            case "\r", "\u{3}", "↩": return "return"
+            case "\u{1b}", "⎋": return "escape"
+            case " ": return "space"
+            case "\t": return "tab"
+            default: return c
+            }
+        }
+        return menuItems(root, pid).first { !$0.char.isEmpty && ($0.mods & 15) == want && names.contains(named($0.char)) }
+    }
+
+    // MARK: - one line
+
+    /// Where the light checks look for a change after a step.
+    private struct Glance: Equatable {
+        var pid: pid_t = 0
+        var window = "", focus = "", layer = "", value = 0, windows = 0
+        var range = NSRange(location: 0, length: 0)
+    }
+
+    private func glance() -> Glance {
+        var g = Glance()
+        guard let app = frontApp() else { return g }
+        g.pid = app.processIdentifier
+        let root = AXNode.application(pid: g.pid)
+        AXUIElementSetMessagingTimeout(root.element, 0.5)
+        if let w = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) {
+            g.window = w.title + "\(w.frame ?? .zero)"
+            g.layer = AXSearch.transientRoots(root, windows: [w]).map { "\($0.layer)\($0.node.frame ?? .zero)\($0.node.children.count)" }.joined()
+        }
+        if let f = root.focused {
+            g.focus = f.role + f.title + f.label + "\(f.frame ?? .zero)"
+            if !f.isSecure { g.value = (f.value ?? "").hashValue }
+            g.range = Executor.AXTextField(f).readRange() ?? g.range
+        }
+        g.windows = screenWindows().map { "\($0.pid)\($0.title)\($0.frame)" }.joined().hashValue
+        return g
+    }
+
+    /// Waits for the first change, then until two looks agree.
+    private func settle(from before: Glance, first: Double, alive: () -> Bool) {
+        let start = Date()
+        var last = before, changed = false, same = 0
+        while alive() {
+            Thread.sleep(forTimeInterval: 0.05)
+            let now = glance()
+            if now != before { changed = true }
+            same = now == last ? same + 1 : 0
+            last = now
+            let t = Date().timeIntervalSince(start)
+            if changed ? same >= 2 || t > first + 2.5 : t > first { return }
+        }
+    }
+
+    func run(_ q: CoreStep, areas: [CGRect], mapping: Mapping?, stop: DispatchSemaphore, alive: @escaping () -> Bool) -> CoreResult {
+        let t0 = Date()
+        executor.visibleAreas = areas
+        var r = CoreResult(q.query_id, ok: true)
+        if let line = q.line {
+            let before = glance()
+            executor.injected.begin()
+            defer { executor.injected.end() }
+            do {
+                r.unchecked = try act(line, state: q.state, mapping: mapping, stop: stop, alive: alive) ? nil : true
+                let wait = ["open": 2.5, "window": 0.2, "text": 0.2, "type": 0.35][line.verb] ?? 0.7
+                settle(from: before, first: wait, alive: alive)
+            } catch Refused.ask(let what) {
+                r.ok = false
+                r.ask = what
+                r.ms = Int(Date().timeIntervalSince(t0) * 1000)
+                return r  // nothing moved: the brain has the state
+            } catch Refused.failed(let why) {
+                r.ok = false
+                r.error = why
+            } catch {
+                r.ok = false
+                r.error = "\(error)"
+            }
+        }
+        guard alive() else {
+            r.ok = false
+            r.error = "stopped"
+            return r
+        }
+        let (s, why) = look()
+        r.state = s
+        if s == nil { r.ok = false; r.error = r.error ?? why }
+        r.ms = Int(Date().timeIntervalSince(t0) * 1000)
+        return r
+    }
+
+    /// Does the line. True: what it did was read back, or its effect will show in the next state.
+    private func act(_ l: CoreLine, state: String?, mapping: Mapping?, stop: DispatchSemaphore, alive: @escaping () -> Bool) throws -> Bool {
+        let seen = states.last { $0.id == state }
+        guard let app = frontApp() else { throw Refused.failed("no app in front") }
+        let pid = app.processIdentifier, name = app.localizedName ?? "this app"
+        let root = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(root.element, 1.5)
+        if l.verb != "open", l.verb != "window" {
+            guard seen == nil || seen!.pid == pid else { throw Refused.failed("another app came to the front") }
+            if Self.isVault(app, title: root.node(kAXFocusedWindowAttribute)?.title ?? "") { throw Refused.failed("this app holds passwords; the user must do it") }
+        }
+        func gate(_ what: String, risk: Bool) throws {
+            guard risk || l.risky == true else { return }
+            if l.approved != what { throw Refused.ask(what) }
+        }
+        func go() throws { if !alive() { throw Refused.failed("stopped") } }
+
+        switch l.verb {
+        case "press":
+            if l.n == nil { return try pressPoint(l, root: root, pid: pid, app: name, mapping: mapping, gate: gate, go: go) }
+            let (node, role, own, inDialog) = try element(l.n, seen)
+            guard let r = Read(node), r.role == role || role == "AXSecureTextField" else { throw Refused.failed("#\(l.n!) is gone") }
+            if Self.listed.contains(role), !own.isEmpty, !r.name.isEmpty, r.name != own, r.role != "AXRow", r.role != "AXCell",
+               r.subrole != "AXCloseButton", !own.hasSuffix("this window"), role != "AXStaticText" { throw Refused.failed("#\(l.n!) changed to \"\(r.name)\"") }
+            let around = inDialog ? ElementContext.inheritedDialogText(node) : ""
+            let content = AXNode.textRoles.contains(role) || (Self.rows.contains(role) || r.subrole == "AXTabButton") && !inDialog
+            let risk = !content && (StepRisk.word(in: own, dialog: inDialog) != nil
+                || (inDialog && !Self.isWayOut(own) && StepRisk.word(in: around, dialog: true) != nil)
+                || (inDialog && own.isEmpty && AXNode.pressRoles.contains(role)))
+            try gate("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk)
+            try go()
+            if r.role.isEmpty == false, AXNode.textRoles.contains(r.role) {
+                if !node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
+                return true
+            }
+            if node.actions.contains(kAXPressAction), node.perform(kAXPressAction) { return true }
+            try click(node, root, pid, times: Self.rows.contains(role) && inDialog == false && (l.times ?? 1) == 2 ? 2 : 1)
+            return true
+
+        case "menu":
+            let path = StepNames.path(l.target ?? "")
+            guard !path.isEmpty else { throw Refused.failed("menu needs a path like File > Save") }
+            return try menu(path, root: root, app: name, gate: gate, go: go)
+
+        case "keys":
+            let keys = (l.keys ?? []).map { Keys.normalize($0) ?? $0 }
+            guard !keys.isEmpty, keys.allSatisfy({ Keys.codes[$0] != nil }) else { throw Refused.failed("unknown key in \(l.keys ?? [])") }
+            let ordered = keys.filter { Keys.isModifier($0) } + keys.filter { !Keys.isModifier($0) }
+            let what = keyRisk(ordered, root: root, pid: pid, app: name)
+            try gate(what.text, risk: what.risk)
+            for _ in 0..<max(1, min(l.times ?? 1, 30)) {
+                try go()
+                let out = executor.execute(.press(keys: ordered), mapping: nil, confirmed: false, stillAimed: alive)
+                guard out.ok else {
+                    throw Refused.failed(out.error == "secure_field" ? "a password field has focus; the user must type it" : out.error ?? "the keys did not go out")
+                }
+            }
+            return true
+
+        case "type":
+            guard let text = l.text, !text.isEmpty else { throw Refused.failed("nothing to type") }
+            if let n = l.n {
+                let (node, _, _, _) = try element(n, seen)
+                guard !node.isSecure else { throw Refused.failed("that is a password field; the user must type it") }
+                try go()
+                node.set(kAXFocusedAttribute, kCFBooleanTrue)
+                Thread.sleep(forTimeInterval: 0.05)
+                if root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
+                Thread.sleep(forTimeInterval: 0.08)
+            }
+            return try type(text, root: root, pid: pid, risky: l, app: name, gate: gate, go: go)
+
+        case "text":
+            return try editText(l, seen: seen, root: root, gate: gate, go: go, alive: alive)
+
+        case "window":
+            return try place(l, front: app, stop: stop, go: go)
+
+        case "open":
+            guard let what = l.target, !what.isEmpty else { throw Refused.failed("open what?") }
+            try gate("Open \(what)", risk: false)
+            try go()
+            let out = executor.execute(.open(target: what), mapping: nil)
+            if out.ok {
+                var app: String?
+                if let url = try? OpenTarget.linkURL(what) { app = executor.defaultHandler(url)?.path }
+                else if case .app(let p)? = executor.resolveOpen(what) { app = p }
+                for _ in 0..<60 where app.flatMap({ executor.runningPID($0) }) == nil && app != nil { try go(); Thread.sleep(forTimeInterval: 0.1) }
+                if let app, let id = executor.runningPID(app) { front(id) }
+                return true
+            }
+            // macOS can keep an app behind; Accessibility can bring it forward.
+            if out.error?.hasPrefix("open_not_frontmost") == true, case .app(let p)? = executor.resolveOpen(what), let id = executor.runningPID(p), front(id) { return true }
+            throw Refused.failed(out.error ?? "could not open it")
+
+        default: throw Refused.failed("unknown tool \(l.verb)")
+        }
+    }
+
+    /// The button that leaves a dialog without doing anything.
+    private static func isWayOut(_ name: String) -> Bool { ["cancel", "no", "not now", "back", "keep", "keep editing"].contains(StepNames.plain(name)) }
+
+    private func element(_ n: Int?, _ seen: Seen?) throws -> (AXNode, String, String, Bool) {
+        guard let n, let seen, let e = seen.nodes[n] else { throw Refused.failed("there is no #\(n ?? 0) in that state") }
+        return (e.node, e.role, e.name, e.inDialog)
+    }
+
+    /// In front, with a window of it on the desktop being shown. An app can
+    /// be active while the screen still shows another desktop (full screen).
+    private func isShown(_ pid: pid_t) -> Bool {
+        guard frontApp()?.processIdentifier == pid else { return false }
+        return screenWindows().contains { $0.pid == pid } || AXNode.application(pid: pid).windows.isEmpty
+    }
+
+    @discardableResult
+    private func front(_ pid: pid_t) -> Bool {
+        if isShown(pid) { return true }
+        func wait(_ s: Double) -> Bool {
+            let end = Date().addingTimeInterval(s)
+            while Date() < end {
+                if isShown(pid) { return true }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return false
+        }
+        AXNode.application(pid: pid).set("AXFrontmost", kCFBooleanTrue)
+        if wait(0.5) { return true }
+        // Its Dock icon: what a person would click. It also changes desktops.
+        guard let app = NSRunningApplication(processIdentifier: pid), let dock = Apps.find("com.apple.dock"), let url = app.bundleURL?.standardizedFileURL
+        else { return false }
+        let item = AXNode.application(pid: dock.processIdentifier).children.flatMap(\.children).first {
+            ($0.attr(kAXURLAttribute) as? URL)?.standardizedFileURL == url
+        }
+        item?.perform(kAXPressAction)
+        return wait(2.0)
+    }
+
+    private func click(_ node: AXNode, _ root: AXNode, _ pid: pid_t, times: Int = 1) throws {
+        guard let f = node.frame, f.width > 0, f.height > 0 else { throw Refused.failed("it has no place on the screen") }
+        try click(CGPoint(x: f.midX, y: f.midY), pid, times: times) { self.executor.onTop(node, at: $0, of: root) }
+    }
+
+    private func click(_ p: CGPoint, _ pid: pid_t, times: Int = 1, onTop: ((CGPoint) -> Bool)? = nil) throws {
+        guard executor.ownWindowOnTop(at: p, pid: pid), onTop?(p) ?? true else { throw Refused.failed("something covers it") }
+        var evs = [OSEvent(.mouseMove, x: p.x, y: p.y)]
+        for k in 1...max(1, times) {
+            evs.append(OSEvent(.mouseDown, x: p.x, y: p.y, clickState: k))
+            evs.append(OSEvent(.mouseUp, x: p.x, y: p.y, clickState: k))
+        }
+        do { try executor.postAll(evs, to: .system) } catch { throw Refused.failed("the click did not go out") }
+    }
+
+    /// A point the model saw in the screenshot after `look`.
+    private func pressPoint(_ l: CoreLine, root: AXNode, pid: pid_t, app: String, mapping: Mapping?,
+                            gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
+        guard let x = l.x, let y = l.y, let m = mapping else { throw Refused.failed("press needs #N, or a point after look") }
+        let g = m.toGlobal(Double(x), Double(y)), p = CGPoint(x: g.x, y: g.y)
+        let hit = root.elementOrDeepest(at: p)
+        if hit?.isSecure == true, hit?.isText == true { throw Refused.failed("that is a password field") }
+        let r = hit.flatMap(Read.init)
+        let own = r.map { $0.name.isEmpty ? (hit?.value.map { String($0.prefix(80)) } ?? "") : $0.name } ?? ""
+        let dialog = hit.map { ElementContext.inheritedDialogText($0) } ?? ""
+        // Nobody can tell what an unnamed place does: ask.
+        let quiet = r.map { AXNode.textRoles.contains($0.role) || Self.rows.contains($0.role) } ?? false
+        try gate("Press \(own.isEmpty ? "a place without a name" : "\"\(own)\"") in \(app)",
+                 !quiet && (own.isEmpty || StepRisk.word(in: own, dialog: !dialog.isEmpty) != nil || StepRisk.word(in: dialog, dialog: true) != nil))
+        try go()
+        try click(p, pid)
+        return true
+    }
+
+    private func keyRisk(_ keys: [String], root: AXNode, pid: pid_t, app: String) -> (text: String, risk: Bool) {
+        let shown = keys.joined(separator: "+"), key = keys.last ?? ""
+        let mods = Set(keys.dropLast())
+        let f = root.focused, r = f.flatMap(Read.init)
+        let isText = r.map { AXNode.textRoles.contains($0.role) } ?? false
+        if !mods.isDisjoint(with: ["cmd", "control", "option"]), key != "return" || !mods.isDisjoint(with: ["option", "control"]) {
+            if let item = menuItem(for: keys, root, pid) {
+                let path = item.path.joined(separator: " > ")
+                return ("Press \(shown) (\(path)) in \(app)", StepRisk.word(in: path) != nil || StepNames.plain(item.path.last ?? "") == "exit")
+            }
+            let moves: Set<String> = ["left", "right", "up", "down", "home", "end", "pageup", "pagedown", "tab", "space"]
+            let edits: Set<String> = ["a", "c", "v", "x", "z", "f", "g", "l", "t", "r", "=", "+", "-", "0", "delete"]
+            // No menu lists it, so nobody can say what it does.
+            let known = moves.contains(key) || (isText && edits.contains(key)) || (mods.isSubset(of: ["cmd", "shift"]) && ["f", "l", "t", "=", "+", "-", "0"].contains(key))
+            return ("Press \(shown) in \(app)", !known)
+        }
+        if key == "delete" || key == "forwarddelete" { return ("Press \(shown) in \(app)", !isText) }
+        guard key == "return" || key == "space" else { return ("Press \(shown) in \(app)", false) }
+        if key == "space", isText { return ("Press space in \(app)", false) }
+        if let top = AXSearch.transientRoots(root, windows: []).last, top.layer == "menu" {
+            let on = Self.innermost(top.node).children.first { ($0.attr(kAXSelectedAttribute) as? Bool) == true }?.title ?? ""
+            return ("Choose \(on.isEmpty ? "the marked menu item" : "\"\(on)\"") in \(app)", on.isEmpty || StepRisk.word(in: on) != nil)
+        }
+        guard let f, let r else { return ("Press \(shown) in \(app)", true) }
+        let own = r.name.isEmpty && !isText ? words(in: f, limit: 10) : r.name
+        if key == "return", StepRisk.isTerminal(app: app, focus: r.name) {
+            let last = (f.value ?? "").split(separator: "\n").last.map(String.init) ?? ""
+            return ("Run \"\(last.trimmingCharacters(in: .whitespaces).suffix(100))\" in \(app)", true)
+        }
+        let dialog = ElementContext.inheritedDialogText(f)
+        let window = f.node(kAXWindowAttribute) ?? root.node(kAXFocusedWindowAttribute)
+        var target = isText || Self.rows.contains(r.role) || r.role == "AXList" || r.role == "AXTable" || r.role == "AXOutline" ? "" : own
+        if key == "return", !AXNode.pressRoles.contains(r.role) {
+            let button = window?.node(kAXDefaultButtonAttribute) ?? AXSearch.transientRoots(root, windows: window.map { [$0] } ?? []).last?.node.node(kAXDefaultButtonAttribute)
+            if let b = button.flatMap(Read.init) { target = b.name } else if !dialog.isEmpty, StepRisk.word(in: dialog, dialog: true) != nil {
+                return ("Press return in \(app) (\(dialog.prefix(90)))", true)
+            }
+            // Return in a message box sends it: its window has the button for that.
+            if target.isEmpty, isText, let send = sendButton(near: f) { return ("Press \(shown) (\(send)) in \(app)", true) }
+        }
+        // On a Mac, Return can press the window's default button though another one has the focus: name both.
+        if key == "return", AXNode.pressRoles.contains(r.role), let b = window?.node(kAXDefaultButtonAttribute).flatMap(Read.init), b.name != own {
+            let both = [b.name, own].filter { !$0.isEmpty }
+            return ("Press return (\(both.joined(separator: " or "))) in \(app)", both.contains { StepRisk.word(in: $0, dialog: !dialog.isEmpty) != nil } || b.name.isEmpty)
+        }
+        let risk = StepRisk.word(in: target, dialog: !dialog.isEmpty) != nil || (!dialog.isEmpty && StepRisk.word(in: dialog, dialog: true) != nil && !Self.isWayOut(target))
+        return ("Press \(shown)\(target.isEmpty ? "" : " (\(target))") in \(app)", risk)
+    }
+
+    /// A Send, Post or Submit button beside this field, up to a few groups out.
+    private func sendButton(near field: AXNode) -> String? {
+        var at = field.parent, seen = 0
+        for _ in 0..<7 {
+            guard let box = at else { return nil }
+            var stack = [box]
+            while let n = stack.popLast(), seen < 260 {
+                seen += 1
+                guard let r = Read(n) else { continue }
+                if r.role == "AXButton", let w = StepRisk.word(in: r.name), !["close", "remove", "delete", "discard"].contains(w) { return r.name }
+                if !AXNode.textRoles.contains(r.role) { stack.append(contentsOf: r.children) }
+            }
+            if box.role == "AXWindow" { return nil }
+            at = box.parent
+        }
+        return nil
+    }
+
+    // MARK: menu
+
+    private func menu(_ path: [String], root: AXNode, app: String, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
+        guard let bar = root.node(kAXMenuBarAttribute) else { throw Refused.failed("\(app) has no menu bar") }
+        let tops = Array(bar.children.dropFirst())
+        var wanted = path
+        var at: AXNode?
+        let names = tops.map(\.title)
+        if case .one(let i) = StepNames.find(wanted[0], in: names) {
+            at = tops[i]
+            wanted.removeFirst()
+        } else { throw Refused.failed("no menu \"\(wanted[0])\"; there are: \(names.filter { !$0.isEmpty }.joined(separator: ", "))") }
+        var full = [at!.title], opened: AXNode?
+        // Submenus first: closing only the outer one can leave the inner one on screen.
+        func leave() {
+            guard opened != nil else { return }
+            for _ in 0..<4 {
+                guard let open = AXSearch.transientRoots(root, windows: []).last, open.layer == "menu" else { return }
+                Self.innermost(open.node).perform(kAXCancelAction)
+                Thread.sleep(forTimeInterval: 0.03)
+            }
+        }
+        guard !wanted.isEmpty else {
+            try go()
+            at!.perform(kAXPressAction)
+            return true
+        }
+        while let part = wanted.first, let parent = at {
+            var items = parent.children.first?.children ?? []
+            var titles = items.map(\.title)
+            var hit = StepNames.find(part, in: titles)
+            if hit == .none || (wanted.count > 1 && items.isEmpty) {
+                // Some menus are filled only when they open.
+                try go()
+                if full.count == 1 || opened != nil { parent.perform(kAXPressAction) } else { tops.first { $0.title == full[0] }?.perform(kAXPressAction); parent.perform(kAXPressAction) }
+                opened = parent.children.first ?? opened
+                for _ in 0..<12 {
+                    Thread.sleep(forTimeInterval: 0.05)
+                    items = parent.children.first?.children ?? []
+                    titles = items.map(\.title)
+                    hit = StepNames.find(part, in: titles)
+                    if hit != .none { break }
+                }
+            }
+            switch hit {
+            case .one(let i):
+                at = items[i]
+                full.append(titles[i])
+                wanted.removeFirst()
+            case .many(let few):
+                leave()
+                throw Refused.failed("\"\(part)\" fits more than one in \(full.joined(separator: " > ")): \(few.prefix(12).map { titles[$0] }.joined(separator: " | "))")
+            case .none:
+                leave()
+                let have = titles.filter { !$0.isEmpty }.prefix(50).joined(separator: " | ")
+                throw Refused.failed("no \"\(part)\" in \(full.joined(separator: " > ")). It has: \(have.isEmpty ? "nothing" : have)")
+            }
+        }
+        guard let item = at else { return false }
+        let shown = full.joined(separator: " > ")
+        if let sub = item.children.first {
+            var inside = sub.children.map(\.title).filter { !$0.isEmpty }
+            if inside.isEmpty {
+                try go()
+                if opened == nil { tops.first { $0.title == full[0] }?.perform(kAXPressAction) }
+                item.perform(kAXPressAction)
+                opened = tops.first { $0.title == full[0] }?.children.first
+                for _ in 0..<10 where inside.isEmpty { Thread.sleep(forTimeInterval: 0.05); inside = sub.children.map(\.title).filter { !$0.isEmpty } }
+            }
+            leave()
+            throw Refused.failed("\(shown) holds more items, continue the path with one of: \(inside.prefix(60).joined(separator: " | "))")
+        }
+        if !item.enabled { leave(); throw Refused.failed("\(shown) is greyed out right now") }
+        do { try gate("Menu \(shown) in \(app)", StepRisk.word(in: shown) != nil || StepNames.plain(full.last!) == "exit") } catch { leave(); throw error }
+        try go()
+        guard item.perform(kAXPressAction) else { leave(); throw Refused.failed("\(shown) did not answer") }
+        return true
+    }
+
+    // MARK: typing and text
+
+    private func type(_ text: String, root: AXNode, pid: pid_t, risky: CoreLine, app: String, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
+        guard let f = root.focused, let r = Read(f) else {
+            throw Refused.failed("nothing has focus, so nothing was typed")
+        }
+        let isText = AXNode.textRoles.contains(r.role)
+        // Lists and popups filter as you type. A bare page or button would run shortcuts.
+        let filters: Set<String> = ["AXList", "AXTable", "AXOutline", "AXMenu", "AXBrowser", "AXRow", "AXCell", "AXTree"]
+        guard isText || filters.contains(r.role) || (f.isSettable(kAXSelectedTextAttribute)) else {
+            throw Refused.failed("the focus is on a \(Self.short(r.role, r.subrole)), not a text field, so nothing was typed")
+        }
+        if f.isSecure, isText { throw Refused.failed("that is a password field; the user must type it") }
+        let many = text.contains("\n")
+        if many, r.role != "AXTextArea" { throw Refused.failed("one line only fits here; use keys \"return\" after it") }
+        if many, StepRisk.isTerminal(app: app, focus: r.name) { throw Refused.failed("one command at a time in a terminal") }
+        try gate("Type \"\(text.prefix(60))\" in \(app)", false)
+        let before = isText ? f.value : nil
+        try go()
+        if many || text.utf16.count > 120 {
+            try paste(text, go: go)
+        } else {
+            let out = executor.execute(.type(text: text), mapping: nil)
+            guard out.ok else { throw Refused.failed(out.error ?? "typing failed") }
+        }
+        guard let before else { return !isText }
+        let want = Executor.normalizeAXText(text)
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.04)
+            let now = Executor.normalizeAXText((root.focused ?? f).value ?? "")
+            if now != Executor.normalizeAXText(before), now.contains(want) { return true }
+        }
+        if let now = (root.focused ?? f).value, now != before { return true }  // the app changed it (closing brackets); the state shows it
+        return false
+    }
+
+    /// Through the clipboard, which gets back what it held.
+    private func paste(_ text: String, go: () throws -> Void) throws {
+        let board = NSPasteboard.general
+        let old = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
+            let copy = NSPasteboardItem()
+            for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
+            return copy
+        }
+        board.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        board.writeObjects([item])
+        let mine = board.changeCount
+        defer {
+            Thread.sleep(forTimeInterval: 0.35)  // apps read it a moment later
+            if board.changeCount == mine {
+                board.clearContents()
+                if !old.isEmpty { board.writeObjects(old) }
+            }
+        }
+        try go()
+        let out = executor.execute(.press(keys: ["cmd", "v"]), mapping: nil)
+        guard out.ok else { throw Refused.failed(out.error ?? "paste failed") }
+    }
+
+    private func editText(_ l: CoreLine, seen: Seen?, root: AXNode, gate: (String, Bool) throws -> Void, go: () throws -> Void, alive: () -> Bool) throws -> Bool {
+        guard let from = l.from, let to = l.to else { throw Refused.failed("text needs line numbers") }
+        guard let seen, let old = seen.lines, let was = seen.focus else { throw Refused.failed("no text had focus in that state") }
+        guard !was.isSecure else { throw Refused.failed("that is a password field") }
+        guard let f = root.focused else { throw Refused.failed("nothing has focus") }
+        if !CFEqual(f.element, was.element) {
+            guard f.isText, f.role == was.role, f.label == was.label, f.title == was.title else { throw Refused.failed("the focus moved to something else") }
+        }
+        let field = Executor.AXTextField(f)
+        guard let value = field.readValue() else { throw Refused.failed("the text can not be read") }
+        let now = StepLines(value)
+        guard let edit = now.edit(from: from, to: to, new: l.text ?? "x") else { throw Refused.failed("there are only \(now.count) lines") }
+        // The lines it was written for must still be there.
+        let check = to >= from ? from...to : max(1, from - 1)...max(1, from - 1)
+        for n in check where old.count < n || now.count < n || old.line(n) != now.line(n) { throw Refused.failed("line \(n) changed meanwhile") }
+        try gate("Change lines \(from) to \(to)", false)
+        try go()
+        guard l.text != nil else {
+            let all = NSRange(location: now.starts[from - 1], length: now.range(to).upperBound - now.starts[from - 1])
+            guard select(all, field, now, alive) else { throw Refused.failed("the lines could not be selected") }
+            return true
+        }
+        let want = now.applying(edit)
+        if want == value { throw Refused.failed("the lines are already like that") }
+        guard select(edit.range, field, now, alive) else { throw Refused.failed("the lines could not be selected") }
+        try go()
+        func done(_ tries: Int) -> Bool {
+            for _ in 0..<tries {
+                if let v = field.readValue(), Executor.normalizeAXText(v) == Executor.normalizeAXText(want) { return true }
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+            return false
+        }
+        if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, edit.text), done(6) { return true }
+        // Say it once more only when the first way changed nothing.
+        guard field.readValue() == value else { throw Refused.failed("the edit came out different; look at the lines") }
+        guard field.readRange() == edit.range || select(edit.range, field, now, alive) else { throw Refused.failed("the selection moved") }
+        if edit.text.isEmpty {
+            _ = executor.execute(.press(keys: ["delete"]), mapping: nil)
+        } else {
+            try paste(edit.text, go: go)
+        }
+        if done(20) { return true }
+        guard let v = field.readValue() else { return false }
+        if v == value { throw Refused.failed("the text did not change") }
+        return true  // the app formatted it; the new state shows how it reads
+    }
+
+    /// Selects a range: directly, else with the arrow keys, reading the caret after each move.
+    private func select(_ want: NSRange, _ field: Executor.AXTextField, _ lines: StepLines, _ alive: () -> Bool) -> Bool {
+        func now() -> NSRange? { field.readRange() }
+        if now() == want { return true }
+        if field.setRange(want) {
+            for _ in 0..<6 { if now() == want { return true }; Thread.sleep(forTimeInterval: 0.03) }
+        }
+        func press(_ keys: [String], _ times: Int) {
+            for _ in 0..<min(times, 400) where alive() { _ = executor.execute(.press(keys: keys), mapping: nil) }
+            Thread.sleep(forTimeInterval: 0.06)
+        }
+        guard now() != nil else { return false }
+        press(["right"], 1)  // drops a selection
+        // The caret to the start.
+        for _ in 0..<8 where alive() {
+            guard let at = now()?.location else { return false }
+            if at == want.location { break }
+            let d = lines.number(at: want.location) - lines.number(at: at)
+            if d != 0 { press([d > 0 ? "down" : "up"], abs(d)) } else {
+                let c = want.location - at
+                press([c > 0 ? "right" : "left"], abs(c))
+            }
+        }
+        guard now()?.location == want.location else { return false }
+        if want.length == 0 { return now()?.length == 0 }
+        // Then stretch it to the end.
+        for _ in 0..<8 where alive() {
+            guard let r = now() else { return false }
+            if r == want { return true }
+            guard r.location == want.location else { return false }
+            let end = r.location + r.length, goal = want.location + want.length
+            let d = lines.number(at: goal) - lines.number(at: end)
+            if d != 0 { press(["shift", d > 0 ? "down" : "up"], abs(d)) } else {
+                press(["shift", goal > end ? "right" : "left"], abs(goal - end))
+            }
+        }
+        return now() == want
+    }
+
+    // MARK: windows
+
+    private func screen(for f: CGRect?) -> CGRect {
+        let all = executor.visibleAreas
+        guard let f else { return all.first ?? CGRect(x: 0, y: 0, width: 1440, height: 900) }
+        return all.max { $0.overlap(f) < $1.overlap(f) } ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private func place(_ l: CoreLine, front app: NSRunningApplication, stop: DispatchSemaphore, go: () throws -> Void) throws -> Bool {
+        guard let r = l.rect, r.count == 4, r.allSatisfy({ $0 >= 0 && $0 <= 1 }), r[2] > 0.05, r[3] > 0.05 else { throw Refused.failed("window needs x y w h between 0 and 1") }
+        var owner = app
+        if let name = l.target, !name.isEmpty {
+            let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            switch StepNames.find(name, in: running.map { $0.localizedName ?? "" }) {
+            case .one(let i): owner = running[i]
+            default:
+                guard let a = Apps.find(name) else { throw Refused.failed("\(name) is not open. Open: \(running.compactMap(\.localizedName).joined(separator: ", "))") }
+                owner = a
+            }
+        }
+        let pid = owner.processIdentifier, root = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(root.element, 1.0)
+        if owner.isHidden { owner.unhide() }
+        var window: AXNode?
+        for _ in 0..<30 {
+            window = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) ?? root.windows.first
+            if window != nil { break }
+            try go()
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        // A panel on top is not the window meant.
+        if let w = window, w.subrole != kAXStandardWindowSubrole, let real = root.windows.first(where: { $0.subrole == kAXStandardWindowSubrole }) { window = real }
+        guard let w = window else { throw Refused.failed("\(owner.localizedName ?? "it") has no window open") }
+        try go()
+        if w.attr(kAXMinimizedAttribute) as? Bool == true { w.set(kAXMinimizedAttribute, kCFBooleanFalse); Thread.sleep(forTimeInterval: 0.4) }
+        if w.isFullScreen {
+            w.leaveFullScreen()
+            var last: CGRect?
+            for _ in 0..<27 {
+                Thread.sleep(forTimeInterval: 0.15)
+                try go()
+                if !w.isFullScreen, let f = w.frame, f == last { break }
+                last = w.frame
+            }
+        }
+        let a = screen(for: w.frame)
+        let want = CGRect(x: a.minX + a.width * r[0], y: a.minY + a.height * r[1], width: a.width * min(r[2], 1 - r[0]), height: a.height * min(r[3], 1 - r[1])).integral
+        // Animated moves (Chromium with this on) end up elsewhere.
+        let enhanced = root.attr("AXEnhancedUserInterface") as? Bool == true
+        if enhanced { root.set("AXEnhancedUserInterface", kCFBooleanFalse) }
+        defer { if enhanced { root.set("AXEnhancedUserInterface", kCFBooleanTrue) } }
+        root.set("AXFrontmost", kCFBooleanTrue)
+        w.perform(kAXRaiseAction)
+        // Only a window on another desktop needs more than that.
+        for _ in 0..<8 where !screenWindows().contains(where: { $0.pid == pid }) { Thread.sleep(forTimeInterval: 0.05) }
+        if !screenWindows().contains(where: { $0.pid == pid }) { front(pid) }
+        for _ in 0..<3 {
+            w.move(want.origin)
+            w.resize(want.size)
+            w.move(want.origin)
+            Thread.sleep(forTimeInterval: 0.08)
+            if let f = w.frame, Self.near(f, want) { return true }
+        }
+        guard var f = w.frame else { return false }
+        // An app may have a larger smallest size: keep it on the screen.
+        if f.maxX > a.maxX + 2 || f.maxY > a.maxY + 2 {
+            w.move(CGPoint(x: max(a.minX, min(f.minX, a.maxX - f.width)), y: max(a.minY, min(f.minY, a.maxY - f.height))))
+            f = w.frame ?? f
+        }
+        if f.width >= want.width - 25, f.height >= want.height - 25, a.insetBy(dx: -10, dy: -10).contains(f) { return true }
+        throw Refused.failed("the window stayed at \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))")
+    }
+
+    private static func near(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 25 && abs(a.minY - b.minY) <= 25 && abs(a.width - b.width) <= 25 && abs(a.height - b.height) <= 25
+    }
+}

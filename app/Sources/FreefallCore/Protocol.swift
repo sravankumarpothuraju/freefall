@@ -17,6 +17,7 @@ public enum EventType {
     public static let liveStart = "live.start"
     public static let liveStop = "live.stop"
     public static let axResult = "ax.result"
+    public static let coreResult = "core.result"
     public static let axElements = "ax.elements"
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
@@ -37,6 +38,7 @@ public enum EventType {
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
+    public static let coreStep = "core.step"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -810,7 +812,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "audio.short_pause", "window.resize"]
+    public static let capabilities = ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "audio.short_pause", "window.resize", "core"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

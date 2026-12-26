@@ -1,0 +1,38 @@
+# The general core
+
+What the user asks for in Drive goes through one small loop. It replaces lists of phrases, apps and jobs.
+
+1. The Mac app reads what is in front as text: windows, controls with numbers, menus, the focused text with line numbers.
+2. The model gets the request and that text once, and writes a few tool lines.
+3. Each line runs as soon as it is written. The app looks again, and what changed is the only proof that it worked.
+4. A line that changed nothing or failed stops the rest. The model gets the new state and writes again, at most 5 times.
+
+## Tools
+
+`press`, `menu`, `keys`, `type`, `text`, `window`, `open`, `look`. A reply ends with `done`, `done_if`, `ask` or `cant`.
+There are eight tools. A new kind of request should not need a ninth.
+
+## Asking first
+
+- The Mac app checks every line on its own, by the real name of the control, menu item or dialog button (`StepRisk`).
+  The model can add `risky` to a line. It cannot take the question away.
+- Closing, quitting, deleting, sending, posting, paying and commits ask first. So does Return in a terminal, in a message
+  box, or on a button that says one of these.
+- One question for one step. The approval counts only for the exact thing that was asked.
+- A spoken yes counts, by the same rules as before. Paying needs a click.
+- Password fields and password managers are never read or typed into.
+
+## Rules for changing it
+
+- No request words, app names or jobs in the code.
+- A request that fails shows a gap in a tool or in the state. Fix that, and add a test for it.
+
+## Where
+
+- `src/freefall/brain/core.py`: the prompt, the lines, the loop
+- `src/freefall/server/core_run.py`: the session side: approval, money, stop, history
+- `app/Sources/FreefallCore/StepRules.swift`: messages and pure rules
+- `app/Sources/FreefallClient/Step.swift`: reading and acting
+
+Turn it off with `core = false` in `~/.config/freefall/config.toml`. Requests then go to the earlier planner.
+Background tasks, Guide, shared apps and other clients still use that one.

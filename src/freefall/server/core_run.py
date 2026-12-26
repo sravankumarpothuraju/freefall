@@ -1,0 +1,148 @@
+"""Runs the general core (brain/core.py) for one request of an app session:
+its steps go to the Mac app, its questions to the pill and the voice."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+import uuid
+
+from ..audio.stt import voice_stays_local
+from ..brain.core import Core, Outcome
+from ..providers import get_provider
+from ..safety.acting import AgentActing, acting
+from ..types import Message
+
+STEP_S = 25.0
+ASK_S = 60
+TASK_S = 240.0  # includes the time a question waits
+KEPT = 6  # earlier requests the model is told about
+KEPT_S = 1800.0
+# Money leaves the account: a click, never a voice.
+MONEY = re.compile(r"\b(?:pay|buy|purchase|checkout|transfer|donate|subscribe|place (?:your )?order)\b", re.I)
+
+
+def wanted(s, *, user: bool, key, provider, mode) -> bool:
+    """Requests of the user in Drive, on a client that has the core's hands."""
+    return bool(
+        getattr(s.cfg, "core", True) and user and key is None and provider is None
+        and (mode or s.mode) == "drive" and "core" in s.capabilities and not s.local and not s.target_app
+        and s.live is None
+    )
+
+
+class CoreRun:
+    def __init__(self, s, t):
+        self.s, self.t = s, t
+        self.asks = 0
+
+    async def step(self, line, state_id):
+        q = "core_" + uuid.uuid4().hex
+        data = {"query_id": q}
+        if line is not None:
+            data["line"] = line
+        if state_id is not None:
+            data["state"] = state_id
+        return await self.s.request(q, "core.step", STEP_S, **data)
+
+    async def think(self, system, user, images):
+        p = get_provider(self.s.cfg.provider, self.s.cfg)
+        if hasattr(p, "plain"):
+            p.plain = True  # the lines are the reply itself
+        t0, first = time.perf_counter(), None
+        async for d in p.stream([Message("system", system), Message("user", user)], images=images, max_tokens=1500):
+            if first is None:
+                first = time.perf_counter() - t0
+            yield d
+        self.log("core_model", first_ms=round((first or 0) * 1000), ms=round((time.perf_counter() - t0) * 1000), chars=len(user))
+
+    async def approve(self, what: str) -> bool:
+        s = self.s
+        self.asks += 1
+        key = uuid.uuid4().hex
+        capable = "confirm.voice" in s.capabilities
+        voice = capable and s.voice_task is s.job and s.job is not None and voice_stays_local(s.cfg) and not MONEY.search(what)
+        if voice:
+            s.voice_confirm = key
+        else:
+            s.click_confirm = key
+        await s.label("Waiting for you")
+        t0 = time.perf_counter()
+        yes = await s.request(key, "confirm.request", ASK_S, confirm_id=key, cmd_id=key, summary=what + "?",
+                              countdown_s=ASK_S, **({"voice": voice} if capable else {}))
+        await s.label("Working")
+        self.log("core_asked", what=what, yes=yes is True, voice=voice, ms=round((time.perf_counter() - t0) * 1000))
+        return yes is True
+
+    async def picture(self):
+        s = self.s
+        s.fresh_after = s.clock.now()
+        await s.fresh()
+        frame = s.ring.newest()
+        return (frame, frame.seq) if frame is not None else None
+
+    def log(self, kind, **data):
+        if self.s.telemetry:
+            self.s.telemetry.event(kind, task_id=self.t.id, **data)
+
+    def history(self) -> list[str]:
+        now = self.s.clock.now()
+        self.s.core_history = [h for h in self.s.core_history if now - h[0] < KEPT_S][-KEPT:]
+        return [h[1] for h in self.s.core_history]
+
+    async def run(self) -> Outcome:
+        from .session import memory_hint
+
+        notes = memory_hint(self.s.memory) if self.s.memory else ""
+        core = Core(self.step, self.think, self.approve, self.picture, self.log, self.history(), notes)
+        t0 = time.perf_counter()
+        with acting():  # one run at a time acts on this computer
+            async with asyncio.timeout(TASK_S):
+                out = await core.run(self.t.title)
+        self.log("core_end", request=self.t.title, status=out.status, text=out.text, rounds=out.rounds, asks=self.asks,
+                 steps=out.steps, ms=round((time.perf_counter() - t0) * 1000))
+        did = "; ".join(x.split(" -> ")[0] for x in out.steps) or "nothing"
+        self.s.core_history.append((self.s.clock.now(), f"{self.t.title!r}: {out.status}. Lines: {did[:600]}. Told the user: {out.text[:200]}"))
+        return out
+
+
+async def plan(s, t) -> None:
+    """The task's life, as Session.plan has it for the screenshot planner."""
+    try:
+        await s.publish_tasks()
+        await s.label("Working")
+        out = await CoreRun(s, t).run()
+        s.failed = None
+        if out.status == "asked":
+            s.asked.add(t.id)
+            s.failed = (t.title, out.text)
+            s.tasks.note(out.text, t.id)
+        elif out.status in ("done", "refused"):
+            s.tasks.note(out.text, t.id)
+            if out.status == "refused":
+                s.stopped.add(t.id)
+        else:
+            s.tasks.note(out.text, t.id)
+            s.stopped.add(t.id)
+            s.failed = (t.title, out.text)
+            await s.emit("error", code="task", message=out.text[:300])
+    except TimeoutError:
+        s.stopped.add(t.id)
+        s.tasks.note("It took too long, so I stopped.", t.id)
+        await s.emit("error", code="timeout", message="It took too long, so I stopped.")
+    except AgentActing as exc:
+        from .session import acting_code
+
+        s.stopped.add(t.id)
+        s.tasks.note(str(exc), t.id)
+        await s.emit("error", code=acting_code(exc), message=str(exc))
+    except asyncio.CancelledError:
+        await s._cancelled_job(t)
+        raise
+    except Exception as exc:
+        await s.task_crashed(t, exc)
+    s.tasks.done(t.id)
+    s.current = None
+    await s.publish_tasks(t.id)
+    await s.label("Listening")

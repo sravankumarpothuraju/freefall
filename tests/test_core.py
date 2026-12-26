@@ -1,0 +1,197 @@
+"""The general core (brain/core.py) with a small pretend Mac and a scripted model."""
+
+import asyncio
+import copy
+
+import pytest
+
+from freefall.brain.core import BadLine, Core, diff, lines, parse, show
+
+BASE = {
+    "id": "s1", "app": "Notes", "window": "Shopping", "windows": [{"app": "Notes", "title": "Shopping", "rect": [0, 0, 1, 1]}],
+    "focus": {"n": 0, "role": "text area", "name": ""},
+    "text": {"first": 1, "total": 3, "caret": 1, "lines": ["milk", "", "eggs"]},
+    "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": [{"title": "File", "items": ["New", "Close"]}],
+}
+
+
+@pytest.mark.parametrize(
+    "raw, args",
+    [
+        ("press #12", {"verb": "press", "n": 12}),
+        ("press #12 x2", {"verb": "press", "n": 12, "times": 2}),
+        ("press #3 risky", {"verb": "press", "n": 3, "risky": True}),
+        ("press 640 200", {"verb": "press", "x": 640, "y": 200}),
+        ('menu "File > Open Recent > notes"', {"verb": "menu", "target": "File > Open Recent > notes"}),
+        ('keys "cmd+shift+o"', {"verb": "keys", "keys": ["cmd", "shift", "o"]}),
+        ('keys "cmd++"', {"verb": "keys", "keys": ["cmd", "+"]}),
+        ('keys "down" 3', {"verb": "keys", "keys": ["down"], "times": 3}),
+        ('type "a \\"b\\"\\n  c" #4', {"verb": "type", "text": 'a "b"\n  c', "n": 4}),
+        ('type "it\'s risky"', {"verb": "type", "text": "it's risky"}),
+        ('text 4-6 ""', {"verb": "text", "from": 4, "to": 6, "text": ""}),
+        ('text 4 "    x"', {"verb": "text", "from": 4, "to": 4, "text": "    x"}),
+        ("text 4-6", {"verb": "text", "from": 4, "to": 6}),
+        ('text after 0 "top"', {"verb": "text", "from": 1, "to": 0, "text": "top"}),
+        ('window "Mail" 0 0 .5 1', {"verb": "window", "target": "Mail", "rect": [0, 0, 0.5, 1]}),
+        ('open "https://example.com/?q=a%20b"', {"verb": "open", "target": "https://example.com/?q=a%20b"}),
+    ],
+)
+def test_parse(raw, args):
+    assert parse(raw).args == args
+
+
+@pytest.mark.parametrize("raw", ["click the button", 'text 6-4 "x"', "press", 'type hello', 'menu File', "rm -rf /", 'keys "a" and "b"'])
+def test_a_line_that_is_not_clear_is_never_guessed(raw):
+    with pytest.raises(BadLine):
+        parse(raw)
+
+
+def test_lines_come_as_they_are_written_and_breaks_in_quotes_stay():
+    async def go():
+        async def deltas():
+            for d in ['```\nmenu "Fi', 'le > New"\ntype "a\nb"\n', "done"]:
+                yield d
+
+        return [x async for x in lines(deltas())]
+
+    assert asyncio.run(go()) == ['menu "File > New"', 'type "a\\nb"', "done"]
+
+
+class Mac:
+    """Answers steps from a script: each entry changes the state or is a result."""
+
+    def __init__(self, *does):
+        self.state, self.does, self.got = copy.deepcopy(BASE), list(does), []
+
+    async def step(self, line, state_id):
+        if line is None:
+            return {"ok": True, "state": copy.deepcopy(self.state)}
+        self.got.append((line, state_id))
+        do = self.does.pop(0)
+        if "ask" in do or "error" in do:
+            return {"ok": False, **do, "state": copy.deepcopy(self.state)}
+        self.state.update(do)
+        self.state["id"] = f"s{len(self.got) + 1}"
+        return {"ok": True, "state": copy.deepcopy(self.state)}
+
+
+def core(mac, replies, yes=True, **kw):
+    asked, seen = [], []
+
+    async def think(system, user, images):
+        seen.append(user)
+        for part in replies.pop(0):
+            yield part
+
+    async def approve(what):
+        asked.append(what)
+        return yes
+
+    c = Core(mac.step, think, approve, **kw)
+    c.asked, c.seen = asked, seen
+    return c
+
+
+def run(c, request="do it"):
+    return asyncio.run(c.run(request))
+
+
+def test_a_batch_runs_in_one_model_call_with_the_state_it_was_written_for():
+    mac = Mac({"layer": "sheet"}, {"window": "List", "layer": None})
+    c = core(mac, [['menu "File > New"\n', 'type "List"\ndone']])
+    out = run(c)
+    assert (out.status, out.rounds, len(mac.got)) == ("done", 1, 2)
+    assert {s for _, s in mac.got} == {"s1"}
+
+
+def test_a_line_that_did_nothing_stops_the_batch_and_is_not_run_again():
+    mac = Mac({}, {"window": "List"})
+    c = core(mac, [["press #1\n", 'type "x"\ndone'], ["press #1\ndone"], ['menu "File > New"\ndone']])
+    out = run(c)
+    assert [line["verb"] for line, _ in mac.got] == ["press"]  # the second try never reached the Mac
+    assert out.status == "failed" and "nothing changed" in c.seen[1]
+
+
+def test_a_failure_is_told_to_the_model_which_takes_another_way():
+    mac = Mac({"error": 'no "x" in File. It has: New | Close'}, {"window": "List"})
+    c = core(mac, [['menu "File > x"\ndone'], ['menu "File > New"\ndone']])
+    assert run(c).status == "done"
+    assert "It has: New | Close" in c.seen[1]
+
+
+def test_a_risky_line_asks_once_and_carries_what_was_approved():
+    mac = Mac({"ask": "Menu File > Close in Notes"}, {"window": ""})
+    c = core(mac, [['menu "File > Close"\ndone']])
+    assert run(c).status == "done"
+    assert c.asked == ["Menu File > Close in Notes"]
+    assert mac.got[1][0]["approved"] == "Menu File > Close in Notes"
+
+
+def test_no_means_no():
+    mac = Mac({"ask": "Menu File > Close in Notes"})
+    c = core(mac, [['menu "File > Close"\n', 'keys "cmd+w"\ndone']], yes=False)
+    out = run(c)
+    assert (out.status, len(mac.got)) == ("refused", 1)
+
+
+def test_another_question_after_the_yes_is_not_a_yes():
+    mac = Mac({"ask": "Menu File > Close in Notes"}, {"ask": "Menu File > Close All in Notes"})
+    c = core(mac, [['menu "File > Close"\ndone'], ['cant "it changed"']])
+    assert run(c).status == "cant"
+    assert len(c.asked) == 1 and len(mac.got) == 2
+
+
+def test_two_rounds_without_a_change_end_it():
+    mac = Mac({}, {})
+    out = run(core(mac, [["press #1\n"], ['keys "tab"\n'], ["done"]]))
+    assert out.status == "failed" and out.rounds == 2
+
+
+def test_done_if_waits_for_the_words(monkeypatch):
+    real = asyncio.sleep
+    monkeypatch.setattr("freefall.brain.core.asyncio.sleep", lambda s: real(0))
+    mac = Mac({"window": "Trash"})
+    assert run(core(mac, [['menu "File > New"\ndone_if "Trash" appears']])).status == "done"
+    out = run(core(Mac({"window": "Trash"}), [['menu "File > New"\ndone_if "Nope" appears'], ['cant "not there"']]))
+    assert out.status == "cant"
+
+
+def test_a_point_needs_a_look_first():
+    mac = Mac({"window": "x"})
+
+    async def picture():
+        return ("frame", 7)
+
+    c = core(mac, [["press 5 6\n"], ["done"]], picture=picture)
+    run(c)
+    assert mac.got == [] and "look first" in c.seen[1]
+    c = core(mac, [["look\n"], ["press 5 6\ndone"]], picture=picture)
+    assert run(c).status == "done"
+    assert mac.got[-1][0]["frame_seq"] == 7
+
+
+def test_diff_names_what_changed():
+    b = copy.deepcopy(BASE)
+    assert diff(BASE, b) == []
+    b["text"]["lines"] = ["milk", "eggs"]
+    b["text"]["total"] = 2
+    b["elements"].append({"n": 2, "role": "button", "name": "Undo"})
+    said = " ".join(diff(BASE, b))
+    assert "2 lines, before 3" in said and "Undo" in said
+
+
+def test_the_state_reads_top_down():
+    s = show(BASE)
+    assert s.index("APP IN FRONT") < s.index("TEXT in focus") < s.index("ELEMENTS") < s.index("MENUS")
+    assert '3| eggs' in s and '#1 button "Share"' in s
+
+
+def test_no_app_or_job_is_named_in_the_core():
+    """The rule of the design: a failing request becomes a case, never a line of code."""
+    from pathlib import Path
+
+    import freefall.brain.core as m
+
+    code = Path(m.__file__).read_text().casefold()
+    for name in ("intellij", "chrome", "safari", "gmail", "vscode", "finder", "slack", "claude"):
+        assert name not in code

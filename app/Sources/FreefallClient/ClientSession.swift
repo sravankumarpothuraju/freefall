@@ -699,6 +699,36 @@ public final class ClientSession {
         }
     }
 
+    lazy var stepper = CoreStepper(executor: executor)
+
+    /// One look, or one tool line, of the general core. Same permission,
+    /// queue and Stop as every other command.
+    func runCore(_ q: CoreStep) {
+        func refuse(_ why: String) { send(EventType.coreResult, CoreResult(q.query_id, ok: false, error: why)) }
+        guard !stopped, !takeoverPending, config.mode == .drive, config.driveConsent, config.targetApp == nil else {
+            refuse(stopped || takeoverPending ? "stopped" : "mode_unavailable")
+            return
+        }
+        MainActor.assumeIsolated { executor.readScreens() }
+        let areas = executor.visibleAreas
+        let mapping = q.line?.frame_seq.flatMap { frames[$0] }
+        let ticket = generation, stop = placementStop
+        if q.line != nil {
+            busy = true
+            micGraceUntil = -.infinity
+        }
+        work.async { [weak self] in
+            guard let self, self.generation == ticket else { return }
+            let r = self.stepper.run(q, areas: areas, mapping: mapping, stop: stop) { [weak self] in self?.generation == ticket }
+            DispatchQueue.main.async {
+                guard self.generation == ticket else { return }
+                self.busy = self.inFlight != nil || !self.queue.isEmpty
+                self.publishState(force: true)
+                self.send(EventType.coreResult, r)
+            }
+        }
+    }
+
     var blankTimer: Timer?
 
     /// Gray frames shaped like the main display (no pixels from the screen).
@@ -1022,6 +1052,8 @@ public final class ClientSession {
                     if let latest, config.targetApp == nil { refreshElements(seq: latestSeq, mapping: latest, asked: true) }
                 } else { answerAX(q) }
             }
+        case EventType.coreStep:
+            if let q = try? env.payload(CoreStep.self) { runCore(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil

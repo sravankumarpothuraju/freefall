@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize", "core"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -73,10 +73,10 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "my_voice.set", "answer.insert", "draw.event", "routines.set",
+          "live.start", "live.stop", "ax.result", "core.result", "ax.elements", "memory.set", "my_voice.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "audio.short_pause", "audio.heard", "audio.wake", "confirm.heard", "my_voice.state"
+          "live.state", "live.transcript", "live.activity", "ax.query", "core.step", "audio.short_pause", "audio.heard", "audio.wake", "confirm.heard", "my_voice.state"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -95,6 +95,7 @@
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
         {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "core.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CoreResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
@@ -120,6 +121,7 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
+        {"if": {"properties": {"type": {"const": "core.step"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/CoreStep"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
       ]
     },
@@ -388,6 +390,82 @@
         "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}
       },
       "examples": [{"n": 2, "role": "field", "placeholder": "Search", "enabled": false, "x": 10, "y": 20, "w": 200, "h": 24}]
+    },
+    "CoreElement": {
+      "x-direction": "client-to-brain", "x-swift": "CoreElement", "type": "object", "required": ["n", "role", "name"], "additionalProperties": false,
+      "properties": {
+        "n": {"type": "integer"}, "role": {"type": "string"}, "name": {"type": "string"}, "value": {"type": ["string", "null"]},
+        "selected": {"type": ["boolean", "null"]}, "disabled": {"type": ["boolean", "null"]}
+      },
+      "examples": [{"n": 3, "role": "button", "name": "Save"}]
+    },
+    "CoreWindow": {
+      "x-direction": "client-to-brain", "x-swift": "CoreWindow", "description": "rect: x y w h as parts of the screen, 0 to 1", "type": "object",
+      "required": ["app", "title", "rect"], "additionalProperties": false,
+      "properties": {"app": {"type": "string"}, "title": {"type": "string"}, "rect": {"type": "array", "items": {"type": "number"}}},
+      "examples": [{"app": "Notes", "title": "Plan", "rect": [0, 0, 0.5, 1]}]
+    },
+    "CoreText": {
+      "x-direction": "client-to-brain", "x-swift": "CoreText", "description": "The focused text around the caret. Lines count from 1; first is the number of the first one listed.",
+      "type": "object", "required": ["first", "total", "caret", "lines"], "additionalProperties": false,
+      "properties": {
+        "first": {"type": "integer"}, "total": {"type": "integer"}, "caret": {"type": "integer"},
+        "selected": {"type": ["array", "null"], "items": {"type": "integer"}}, "selection": {"type": ["string", "null"]},
+        "lines": {"type": "array", "items": {"type": "string"}}
+      },
+      "examples": [{"first": 1, "total": 2, "caret": 2, "lines": ["one", "two"]}]
+    },
+    "CoreMenu": {
+      "x-direction": "client-to-brain", "x-swift": "CoreMenu", "type": "object", "required": ["title", "items"], "additionalProperties": false,
+      "properties": {"title": {"type": "string"}, "items": {"type": "array", "items": {"type": "string"}}},
+      "examples": [{"title": "File", "items": ["New", "Save"]}]
+    },
+    "CoreState": {
+      "x-direction": "client-to-brain", "x-swift": "CoreState", "description": "What is on the screen as text. Password fields and password managers are never read.",
+      "type": "object", "required": ["id", "app", "window", "windows", "elements", "menus"], "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"}, "app": {"type": "string"}, "window": {"type": "string"},
+        "windows": {"type": "array", "items": {"$ref": "#/$defs/CoreWindow"}},
+        "focus": {"$ref": "#/$defs/CoreElement"}, "text": {"$ref": "#/$defs/CoreText"},
+        "layer": {"type": ["string", "null"], "description": "an open menu, sheet, dialog or popover: only its elements are listed"},
+        "layer_text": {"type": ["string", "null"]},
+        "elements": {"type": "array", "items": {"$ref": "#/$defs/CoreElement"}},
+        "more": {"type": ["boolean", "null"]}, "menus": {"type": "array", "items": {"$ref": "#/$defs/CoreMenu"}},
+        "thin": {"type": ["boolean", "null"], "description": "the app shows too little as text; a picture is needed"}
+      },
+      "examples": [{"id": "s1", "app": "Notes", "window": "Plan", "windows": [], "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": []}]
+    },
+    "CoreLine": {
+      "x-direction": "brain-to-client", "x-swift": "CoreLine", "description": "One tool line of the general core (src/freefall/brain/core.py).",
+      "type": "object", "required": ["verb"], "additionalProperties": false,
+      "properties": {
+        "verb": {"type": "string", "enum": ["press", "menu", "type", "keys", "text", "window", "open"]},
+        "n": {"type": ["integer", "null"]}, "target": {"type": ["string", "null"]}, "text": {"type": ["string", "null"]},
+        "from": {"type": ["integer", "null"]}, "to": {"type": ["integer", "null"]},
+        "keys": {"type": ["array", "null"], "items": {"type": "string"}}, "times": {"type": ["integer", "null"]},
+        "rect": {"type": ["array", "null"], "items": {"type": "number"}},
+        "x": {"type": ["integer", "null"]}, "y": {"type": ["integer", "null"]}, "frame_seq": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295},
+        "risky": {"type": ["boolean", "null"], "description": "the model says the user must be asked; the client decides on its own as well"},
+        "approved": {"type": ["string", "null"], "description": "the ask of the refusal the user said yes to, word for word"}
+      },
+      "examples": [{"verb": "menu", "target": "File > Save"}]
+    },
+    "CoreStep": {
+      "x-events": ["core.step"], "x-direction": "brain-to-client", "x-swift": "CoreStep",
+      "description": "Only sent to clients whose session.create capabilities include core, in Drive. Without a line the client only looks. state: the state the line was written for.",
+      "type": "object", "required": ["query_id"], "additionalProperties": false,
+      "properties": {"query_id": {"type": "string"}, "line": {"$ref": "#/$defs/CoreLine"}, "state": {"type": ["string", "null"]}},
+      "examples": [{"query_id": "core_1"}, {"query_id": "core_2", "state": "s1", "line": {"verb": "press", "n": 1}}]
+    },
+    "CoreResult": {
+      "x-events": ["core.result"], "x-direction": "client-to-brain", "x-swift": "CoreResult",
+      "description": "ask: nothing was done, the user must say yes to this first. unchecked: done, but the app shows too little to tell.",
+      "type": "object", "required": ["query_id", "ok"], "additionalProperties": false,
+      "properties": {
+        "query_id": {"type": "string"}, "ok": {"type": "boolean"}, "error": {"type": ["string", "null"]}, "ask": {"type": ["string", "null"]},
+        "unchecked": {"type": ["boolean", "null"]}, "state": {"$ref": "#/$defs/CoreState"}, "ms": {"type": ["integer", "null"]}
+      },
+      "examples": [{"query_id": "core_2", "ok": false, "ask": "Menu File > Close in Notes"}]
     },
     "AXResult": {
       "x-events": ["ax.result"], "x-direction": "client-to-brain", "x-swift": "AXResult",

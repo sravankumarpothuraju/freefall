@@ -114,6 +114,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "data_dir",
         "runs_dir",
         "log_sessions",
+        # Which planner acts on the computer.
+        "core",
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
@@ -284,6 +286,10 @@ class Config:
     # "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
+
+    # The general core (brain/core.py) does the user's requests in Drive.
+    # False: the older screenshot planner and phrase lists.
+    core: bool = True
 
     # storage
     runs_dir: str = "runs"
