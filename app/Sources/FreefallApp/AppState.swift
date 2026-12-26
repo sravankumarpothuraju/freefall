@@ -400,6 +400,8 @@ final class AppState: ObservableObject {
     /// Another app (a call, a recorder) has the microphone, so hands-free hears nothing.
     @Published var micShared = false
     var otherMicApp: () -> String? = MicrophoneSharing.otherApp
+    var otherAppPlays: () -> Bool = MicrophoneSharing.otherPlays
+    var echoWatch = EchoWatch()
     var micSharedChecked = -Double.infinity
     var micByHand = false  // the mic button was clicked: the user wants to be heard, also in a call
     @Published var supportsWake = false

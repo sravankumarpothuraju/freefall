@@ -26,6 +26,9 @@ private final class FakeMic: MicrophoneStreaming {
 
     func reopen(on deviceID: UInt32?) { reopened.append(deviceID) }
 
+    private(set) var removesEcho = false
+    func removeEcho(_ on: Bool) { removesEcho = on }
+
     func emit(_ data: Data = Data([0, 0])) { onChunk?(data) }
 }
 
@@ -49,6 +52,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     s.startWakeWatch = { _ in { } }
     s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
     s.recordReadiness = { _ in }
+    s.otherAppPlays = { false }
     s.otherMicApp = { nil }  // not what this Mac is doing while the tests run
     s.session = ClientSession(config: SessionConfig())
     s.status = .connected
@@ -1357,4 +1361,33 @@ private let quietPCM = Data(count: 1920)
     try room.woke("open Mail")  // a late hit starts nothing over a running task
     #expect(!s.listening && s.waitingForWake)
     s.wakeEnabled = false
+}
+
+/// Dec 26: a song without a pause made one recording of 51 seconds, and
+/// everything the user said in it was lost.
+@MainActor @Test func aSongOnThisMacIsTakenOutOfTheMicrophone() {
+    let loud = [Int16](repeating: 600, count: 960).withUnsafeBytes { Data($0) }
+    let quiet = [Int16](repeating: 20, count: 960).withUnsafeBytes { Data($0) }
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    var now = 0.0, seq: UInt32 = 0
+    func hear(_ data: Data, _ seconds: Double) {
+        for _ in 0..<Int(seconds / 0.04) { now += 0.04; seq += 1; s.captureChunk(data, seq: seq, time: now) }
+    }
+    s.startListening(sendOnPause: true)
+    #expect(s.handsFree)
+    hear(loud, 6)
+    #expect(!mic.removesEcho, "a loud room, and no app plays")
+    hear(quiet, 4)
+    s.otherAppPlays = { true }
+    hear(quiet, 6)
+    #expect(!mic.removesEcho, "it plays into headphones")
+    hear(loud, 5)
+    #expect(mic.removesEcho)
+    hear(quiet, 60)
+    #expect(mic.removesEcho, "the song is still playing")
+    s.otherAppPlays = { false }
+    hear(quiet, 8)
+    #expect(!mic.removesEcho, "plain again after the song")
+    s.stopListening(resumeWake: false)
 }

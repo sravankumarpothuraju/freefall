@@ -47,7 +47,12 @@ public enum MicrophoneSharing {
     }
 
     /// The bundle id of another app that is listening now. "" when it has none.
-    public static func otherApp() -> String? {
+    public static func otherApp() -> String? { other(kAudioProcessPropertyIsRunningInput) }
+
+    /// Another app plays sound now, or keeps the speakers open.
+    public static func otherPlays() -> Bool { other(kAudioProcessPropertyIsRunningOutput) != nil }
+
+    private static func other(_ running: AudioObjectPropertySelector) -> String? {
         guard #available(macOS 14.2, *) else { return nil }
         let system = AudioObjectID(kAudioObjectSystemObject)
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
@@ -56,7 +61,7 @@ public enum MicrophoneSharing {
         guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr else { return nil }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return nil }
-        for id in ids where number(id, kAudioProcessPropertyIsRunningInput) == 1 {
+        for id in ids where number(id, running) == 1 {
             guard let pid = number(id, kAudioProcessPropertyPID), pid != UInt32(getpid()) else { continue }
             let bundle = CoreAudioInputs.string(id, kAudioProcessPropertyBundleID) ?? ""
             if !isSystem(bundle) { return bundle }

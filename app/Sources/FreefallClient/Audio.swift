@@ -146,6 +146,65 @@ public protocol MicrophoneStreaming: AnyObject {
     /// Open another device in place of the current one. Does nothing while stopped.
     func reopen(on deviceID: UInt32?)
     func stop()
+    /// Whether what this Mac plays is taken out of the sound.
+    var removesEcho: Bool { get }
+    func removeEcho(_ on: Bool)
+}
+
+public extension MicrophoneStreaming {
+    var removesEcho: Bool { false }
+    func removeEcho(_ on: Bool) {}
+}
+
+/// A song has no pause, so a request said over it never ended. While another
+/// app plays loud enough to be heard, macOS can take that out of the
+/// microphone. Only then: it changes how the user's own voice sounds a little.
+public struct EchoWatch {
+    /// The quietest moments of three seconds are louder than a room: -47 dBFS.
+    static let loud = 0.06
+    static let window: TimeInterval = 3
+    /// With it on nobody can hear if the music still plays: look again.
+    static let again: TimeInterval = 300
+    private var recent: [(at: TimeInterval, level: Double)] = []
+    private var asked = -Double.infinity
+    private var onSince: TimeInterval?
+    private var played = 0.0
+
+    public init() {}
+
+    /// One reading; the new setting when it should change. `idle`: nobody is speaking.
+    public mutating func change(level: Double, now: TimeInterval, on: Bool, idle: Bool, playing: () -> Bool) -> Bool? {
+        guard on else {
+            onSince = nil
+            recent.append((now, level))
+            guard now - recent[0].at >= Self.window else { return nil }
+            recent.removeFirst(recent.firstIndex { now - $0.at <= Self.window } ?? 0)
+            guard now - asked >= 1 else { return nil }
+            asked = now
+            let levels = recent.map(\.level).sorted()
+            guard levels[levels.count / 20] >= Self.loud, playing() else { return nil }
+            recent = []
+            return true
+        }
+        let since = onSince ?? now
+        if onSince == nil { (onSince, played, recent) = (now, now, []) }
+        if now - asked >= 1 {
+            asked = now
+            if playing() { played = now }
+        }
+        return idle && (now - played >= 5 || now - since >= Self.again) ? false : nil
+    }
+}
+
+/// Lets the sound of one opened microphone through, from its audio thread.
+private final class MicGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen: Bool
+    init(open: Bool) { isOpen = open }
+    var open: Bool {
+        get { lock.withLock { isOpen } }
+        set { lock.withLock { isOpen = newValue } }
+    }
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
@@ -162,6 +221,13 @@ public final class MicStreamer: MicrophoneStreaming {
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
     public private(set) var inputUID: String?
+    public private(set) var removesEcho = false
+    private var gate = MicGate(open: false)
+    private var echoChange = 0
+    private var echoFailed = false
+    /// Stopped a moment ago and still open: "Hey Freefall" hands the microphone
+    /// to the request after it, and opening it with echo removal takes a second.
+    private var lingering: UInt32??
 
     public init() {}
 
@@ -169,6 +235,15 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func start() throws {
         guard !running else { return }
+        if let device = lingering {
+            lingering = nil
+            if device == deviceID, engine.isRunning {
+                running = true
+                gate.open = true
+                return
+            }
+            finish()
+        }
         try open()
         running = true
         restartsLeft = Self.restarts
@@ -179,18 +254,35 @@ public final class MicStreamer: MicrophoneStreaming {
     static let restarts = 5
 
     private func open() throws {
+        adopt(try Self.opened(engine, device: deviceID, echo: removesEcho) { [weak self] in self?.handle($0) })
+    }
+
+    private struct Opened {
+        let engine: AVAudioEngine, gate: MicGate, converter: PCMConverter?, uid: String?
+    }
+
+    /// Starts `engine` on the device. Its sound is dropped until `adopt`.
+    private static func opened(_ engine: AVAudioEngine, device: UInt32?, echo: Bool,
+                               handle: @escaping (AVAudioPCMBuffer) -> Void) throws -> Opened {
         let input = engine.inputNode
-        if var id = deviceID, let unit = input.audioUnit,
-           AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+        if echo {
+            try input.setVoiceProcessingEnabled(true)
+            // The user's music goes on as loud as macOS allows.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
+        // With echo removal the unit has two devices; the microphone is on bus 1.
+        let uid: String?
+        if var id = device, let unit = input.audioUnit,
+           AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, echo ? 1 : 0,
                                 &id, UInt32(MemoryLayout<UInt32>.size)) == noErr {
-            inputUID = CoreAudioInputs.uid(id)
+            uid = CoreAudioInputs.uid(id)
         } else {
             // None chosen, or it vanished since Settings listed it: the default.
-            inputUID = CoreAudioInputs.defaultUID()
+            uid = CoreAudioInputs.defaultUID()
         }
-        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
-        converter = PCMConverter(from: fmt)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        let fmt = tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
+        let gate = MicGate(open: false)
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buf, _ in if gate.open { handle(buf) } }
         do {
             try engine.start()
         } catch {
@@ -199,6 +291,15 @@ public final class MicStreamer: MicrophoneStreaming {
             input.removeTap(onBus: 0)
             throw error
         }
+        return Opened(engine: engine, gate: gate, converter: PCMConverter(from: fmt), uid: uid)
+    }
+
+    private func adopt(_ new: Opened) {
+        engine = new.engine
+        converter = new.converter
+        inputUID = new.uid
+        gate = new.gate
+        gate.open = true
         // Another app starting a call, or a headset, changes the audio setup.
         // macOS then stops this engine without an error: the app kept saying
         // it was listening and heard nothing until it was restarted.
@@ -207,7 +308,40 @@ public final class MicStreamer: MicrophoneStreaming {
         ) { [weak self] _ in self?.reopen() }
     }
 
+    /// Opened beside the running one and then put in its place, so nothing said is missed.
+    public func removeEcho(_ on: Bool) {
+        guard running, on != removesEcho, !(on && echoFailed) else { return }
+        removesEcho = on
+        echoChange += 1
+        let change = echoChange, device = deviceID
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let new = try? Self.opened(AVAudioEngine(), device: device, echo: on) { [weak self] in self?.handle($0) }
+            DispatchQueue.main.async {
+                guard let self, self.running, self.echoChange == change, let new else {
+                    new?.engine.inputNode.removeTap(onBus: 0)
+                    new?.engine.stop()
+                    if let self, self.echoChange == change, new == nil {  // the old one is still open
+                        self.removesEcho = !on
+                        self.echoFailed = on
+                    }
+                    return
+                }
+                self.close()
+                self.adopt(new)
+            }
+        }
+    }
+
+    /// The microphone is really off; the next start is the plain, quick one.
+    private func finish() {
+        lingering = nil
+        close()
+        engine = AVAudioEngine()
+        removesEcho = false
+    }
+
     private func close() {
+        gate.open = false
         if let changed { NotificationCenter.default.removeObserver(changed) }
         changed = nil
         engine.inputNode.removeTap(onBus: 0)
@@ -227,6 +361,8 @@ public final class MicStreamer: MicrophoneStreaming {
     public func reopen(on deviceID: UInt32?) {
         guard running else { return }
         self.deviceID = deviceID
+        echoChange += 1
+        echoFailed = false
         close()
         engine = AVAudioEngine()
         restartsLeft = Self.restarts
@@ -258,7 +394,18 @@ public final class MicStreamer: MicrophoneStreaming {
     public func stop() {
         guard running else { return }
         running = false
-        close()
+        echoChange += 1
+        if removesEcho {
+            gate.open = false
+            lingering = .some(deviceID)
+            let change = echoChange
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, !self.running, self.echoChange == change, self.lingering != nil else { return }
+                self.finish()
+            }
+        } else {
+            close()
+        }
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 

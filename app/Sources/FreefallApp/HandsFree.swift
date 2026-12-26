@@ -330,6 +330,13 @@ extension AppState {
             dropWake()
             return
         }
+        let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        let level = AudioLevel.level(samples)
+        // Freefall's own voice is dropped below; a song is taken out of the sound.
+        if !playbackMuted(for: 0.5), let on = echoWatch.change(level: level, now: time, on: mic.removesEcho,
+                                                               idle: !utterance.pause.speechStarted, playing: otherAppPlays) {
+            mic.removeEcho(on)
+        }
         if waitingForWake {
             // While a task runs the brain takes only a "stop" from it.
             if pill != nil || playbackMuted(for: 0.3) {
@@ -345,9 +352,8 @@ extension AppState {
         }
         // An answer said while the last one is still being read waits below.
         if let id = answerID, pill?.id != id { return }
-        let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
         utterance.pause.answer = answerID != nil || pill?.who == true
-        let end = utterance.append(data, level: AudioLevel.level(samples), seq: seq, time: time, working: current != nil)
+        let end = utterance.append(data, level: level, seq: seq, time: time, working: current != nil)
         if waitingForWake {
             let limit = 4 * 24000 * 2
             guard end || utterance.pcm.count >= limit else { return }
