@@ -132,6 +132,8 @@ def parse(raw: str) -> Line:
         if last < first or first < 1:
             raise BadLine("the first line comes first")
         return line("text", **{"from": first, "to": last, "text": None if m[3] is None else _unquote(m[3])})
+    if m := re.fullmatch(rf"window ([^\"\s](?:[^\"]*[^\"\s])?)\s+({_NUM}[\s,]+{_NUM}[\s,]+{_NUM}[\s,]+{_NUM})", s):
+        s = f'window "{m[1]}" {m[2]}'
     if m := re.fullmatch(rf"window {_STR}\s+{_NUM}[\s,]+{_NUM}[\s,]+{_NUM}[\s,]+{_NUM}", s):
         return line("window", target=_unquote(m[1]), rect=[min(1.0, float(m[i])) for i in range(2, 6)])
     if m := re.fullmatch(rf"open {_STR}", s):
@@ -579,6 +581,8 @@ class Core:
                         self.did.append(f"{line.raw} (failed, but something changed)")
                     if error == "stopped":
                         return Outcome("refused", "Stopped."), state, moved, ""
+                    if not changed and "n" in line.args and line.verb == "press":
+                        self.tried.add(key)  # the same press on the same screen fails again
                     self.problem, self.failed, self.maybe = _plain(error), line.verb, bool(changed)
                     self.steps.append(f"{line.raw} -> failed: {error}" + (f"; and {'; '.join(changed)[:300]}" if changed else "") + REST)
                     return None, state, moved, _plain(error)

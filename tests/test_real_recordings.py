@@ -58,9 +58,10 @@ def test_not_these(text):
 
 
 def test_stop_mike_is_the_microphone():
-    for words in ("stop mike", "okay fine stop mike", "stop the mic", "mic off", "turn off the microphone"):
+    for words in ("stop mike", "okay fine stop mike", "stop the mic", "mic off", "turn off the microphone",
+                  "stop listening", "hey stop listening", "please stop listening"):
         assert mic_off(words)
-    for words in ("stop", "call mike", "stop mike from leaving"):
+    for words in ("stop", "call mike", "stop mike from leaving", "stop listening to the radio"):
         assert not mic_off(words)
 
 

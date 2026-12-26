@@ -26,7 +26,10 @@ public enum AppNameSuggestions {
         for name in names {
             let n = normalized(name)
             guard !n.isEmpty, seen.insert(name.lowercased()).inserted else { continue }
-            if let s = score(q, name: name, normalized: n), s <= allowed {
+            // "Claude Code" for the app Claude: its whole name, and a word more.
+            if n.count >= 4, query.lowercased().hasPrefix(name.lowercased() + " ") {
+                scored.append((0, n.count, name))
+            } else if let s = score(q, name: name, normalized: n), s <= allowed {
                 scored.append((s, n.count, name))
             }
         }

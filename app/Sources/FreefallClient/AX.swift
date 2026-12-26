@@ -112,6 +112,24 @@ public struct AXNode: CustomStringConvertible {
         AXUIElementSetAttributeValue(element, name as CFString, value) == .success
     }
 
+    /// The element at a point of the screen, whichever process draws it.
+    static func anywhere(at p: CGPoint) -> AXNode? {
+        let all = AXNode(AXUIElementCreateSystemWide())
+        AXUIElementSetMessagingTimeout(all.element, 0.5)
+        return all.element(at: p)
+    }
+
+    /// The list row this is, or is in.
+    var row: AXNode? {
+        var at: AXNode? = self
+        for _ in 0..<5 {
+            guard let n = at else { return nil }
+            if n.role == "AXRow" { return n }
+            at = n.parent
+        }
+        return nil
+    }
+
     /// Hit test. On an application element the app itself answers, so this
     /// works even when other windows cover the point.
     public func element(at point: CGPoint) -> AXNode? {

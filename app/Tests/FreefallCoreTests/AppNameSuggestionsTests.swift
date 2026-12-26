@@ -9,6 +9,7 @@ import Testing
     @Test func typosAndMisheardNames() {
         #expect(AppNameSuggestions.closest(to: "intellj", among: installed) == ["IntelliJ IDEA CE", "IntelliJ IDEA Ultimate"])
         #expect(AppNameSuggestions.closest(to: "system settingsd", among: installed) == ["System Settings"])
+        #expect(AppNameSuggestions.closest(to: "Claude Code", among: ["Claude Code URL Handler", "Claude"]).first == "Claude")
         #expect(AppNameSuggestions.closest(to: "Calculater", among: installed) == ["Calculator"])
         #expect(AppNameSuggestions.closest(to: "text edit", among: installed) == ["TextEdit"])
     }

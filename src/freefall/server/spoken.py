@@ -29,7 +29,7 @@ _NO = re.compile(
 _SAYS_YES = frozenset("yes yeah yea yah yep yup approve approved allow confirm confirmed".split())
 _AROUND_YES = frozenset(
     "i said told you already just again sure ok okay it this that the app window tab please "
-    "go ahead and now sir of course thank thanks close quit press".split()
+    "go ahead and now sir of course thank thanks close quit press can do".split()
 )
 
 
@@ -168,7 +168,7 @@ def voice_allowed(cmd, verdict, app="", receiver=None):
 
 
 _MIC_OFF = re.compile(
-    r"(?:ok(?:ay)? )?(?:fine )?(?:(?:stop|turn off|close|mute) (?:the |my )?(?:mic|mike|microphone)|(?:mic|mike) off)"
+    r"(?:(?:hey|ok|okay|fine|please|now|no|freefall|free fall) )*(?:stop listening(?: please)?|(?:stop|turn off|close|mute) (?:the |my )?(?:mic|mike|microphone)|(?:mic|mike) off)"
 )
 
 
@@ -181,7 +181,7 @@ def too_late(words):
 
 _STOPS = re.compile(
     r"(?:(?:no|oh|ok|okay|hey|please|just|wait|freefall|free fall) )*"
-    r"(?:stop [a-z]+ing|stop|cancel|wait|hold on|halt|abort|never mind|nevermind)"
+    r"(?:stop (?!listening\b)[a-z]+ing|stop|cancel|wait|hold on|halt|abort|never mind|nevermind)"
     r"(?: (?:it|this|that|now|right now|please|stop|wait|everything|all|working|there|a (?:second|minute|moment)"
     r"|the task|this task|doing (?:it|this|that)|freefall|free fall))*"
 )

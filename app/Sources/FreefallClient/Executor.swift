@@ -1277,6 +1277,14 @@ public final class Executor {
         (targetApp != nil || frontmostPID() == pid) && stackAround(pid).first { $0.contains(Double(p.x), Double(p.y)) }?.isTarget == true
     }
 
+    /// Whose window a click at `p` would land on instead; nil when it is this app's own.
+    func windowInTheWay(at p: CGPoint, pid: pid_t) -> String? {
+        if ownWindowOnTop(at: p, pid: pid) { return nil }
+        guard targetApp != nil || frontmostPID() == pid else { return "another app" }
+        let top = stackAround(pid).first { $0.contains(Double(p.x), Double(p.y)) }
+        return top.map { "a window of \($0.owner ?? "another app")" } ?? "no window"
+    }
+
     /// Nothing else of the same app (a dialog) covers `node` at `p`: what is
     /// there is the element itself or something inside it.
     func onTop(_ node: AXNode, at p: CGPoint, of app: AXNode) -> Bool {
@@ -1289,6 +1297,8 @@ public final class Executor {
             }
             return false
         }
+        // An Open or Save window is drawn by a process of macOS: only the whole system knows what is in it.
+        if inside(AXNode.anywhere(at: p)) { return true }
         guard let hit = app.element(at: p) else { return false }
         if inside(hit) { return true }
         // Chrome keeps an empty layer without a name over its tabs and answers

@@ -687,6 +687,14 @@ final class CoreStepper {
                 if !node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
                 return true
             }
+            // A list in an Open or Save window: it can be chosen where a click is not possible.
+            if l.times == nil, Self.rows.contains(role) || item == false && role == "AXStaticText" && inDialog {
+                do { try click(node, root, pid); return true } catch let e as Refused {
+                    guard case .failed = e, let row = node.row, row.set(kAXSelectedAttribute, kCFBooleanTrue),
+                          row.attr(kAXSelectedAttribute) as? Bool == true else { throw e }
+                    return true
+                }
+            }
             // Icons in a list have a press too, but only a real double click opens them.
             if l.times == 2, !AXNode.pressRoles.contains(role), !item { try click(node, root, pid, times: 2); return true }
             if node.actions.contains(kAXPressAction), node.press() { return true }
@@ -724,6 +732,10 @@ final class CoreStepper {
             guard let main = ordered.last, keys.filter({ !Keys.isModifier($0) }).count == 1 else { throw Refused.failed("one key per line, with its modifiers") }
             if Set(ordered).isDisjoint(with: ["cmd", "control"]), main.count == 1 || ["space", "delete", "forwarddelete"].contains(main),
                let f = root.focused, f.isSecure { throw Refused.failed("a password field has focus; the user must type it") }
+            // Finder: it always runs. Asking the user for a quit that can not be is worse than saying so.
+            if ordered == ["cmd", "q"], let bar = root.node(kAXMenuBarAttribute), bar.children.count > 2, menuShortcut(ordered, root, pid) == nil {
+                throw Refused.failed("\(name) has no Quit; close or minimize its windows")
+            }
             let what = keyRisk(ordered, root: root, pid: pid, app: name)
             let times = max(1, min(l.times ?? 1, 30))
             try named(what.text + (times > 1 ? ", \(times) times" : ""), risk: what.risk, clear: what.clear)
@@ -867,7 +879,11 @@ final class CoreStepper {
     }
 
     private func click(_ p: CGPoint, _ pid: pid_t, times: Int = 1, held: [String] = [], onTop: ((CGPoint) -> Bool)? = nil) throws {
-        guard executor.ownWindowOnTop(at: p, pid: pid), onTop?(p) ?? true else { throw Refused.failed("something covers it") }
+        if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not pressed: \(other) is at that point") }
+        guard onTop?(p) ?? true else {
+            let there = AXNode.anywhere(at: p).map { Self.short($0.role, $0.subrole) } ?? "nothing"
+            throw Refused.failed("something covers it (\(there))")
+        }
         let flags = Keys.flags(for: held.filter { ["cmd", "shift"].contains($0) })
         var evs = [OSEvent(.mouseMove, x: p.x, y: p.y)]
         for k in 1...max(1, times) {

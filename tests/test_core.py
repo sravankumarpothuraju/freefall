@@ -413,3 +413,15 @@ def test_after_twelve_calls_the_user_says_whether_to_go_on(yes, status, calls):
     c.approve = approve
     out = run(c)
     assert (out.status, out.rounds, asked) == (status, calls, ["This takes long. Keep going"])
+
+
+def test_a_window_name_without_quotes_is_clear():
+    assert parse("window Terminal 0 0 .5 1").args["rect"] == [0, 0, 0.5, 1]
+    assert parse("window Google Chrome .5 0 .5 1").args["target"] == "Google Chrome"
+
+
+def test_a_press_that_failed_is_not_sent_again_on_the_same_screen():
+    mac = Mac({"error": "something covers it"}, {"window": "Opened"})
+    c = core(mac, [["press #1\ndone"], ["press #1\ndone"], ['menu "File > Open"\ndone']])
+    assert run(c).status == "done"
+    assert [line["verb"] for line, _ in mac.got] == ["press", "menu"]
