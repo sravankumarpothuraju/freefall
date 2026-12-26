@@ -69,6 +69,10 @@ HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 
 
+# client.state frames_held while the app rests (ClientSession.restNote).
+RESTING = "the screen is not captured while nothing is asked"
+
+
 class LiveStartError(ValueError):
     """Live mode did not start, and the client already got a live.state saying why."""
 
@@ -2613,6 +2617,10 @@ class Session:
             ).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
+        if op in ("act", "observe", "decide") and self.frames_held and self.frames_held[0] == RESTING:
+            # The app stops capturing while nothing is asked: any question wakes it.
+            await self.ax_query()
+            await self.ring.wait_for(lambda f: self.frames_held is None and self.frame_hold(f) is None, 5)
         if op in ("act", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())
