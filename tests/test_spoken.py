@@ -311,7 +311,7 @@ def test_private_wake_recording(monkeypatch, case):
             s.voice_confirm = "pill"
         if s.transcription:
             await s.transcription
-        if case in {"match", "miss", "failure", "alone"}:
+        if case in {"match", "miss", "failure", "alone", "busy"}:  # busy: read only for a "stop"
             factory.assert_called_once_with("whisper-local", s.cfg)
             local.transcribe.assert_awaited_once_with(pcm, 24000)
         else:

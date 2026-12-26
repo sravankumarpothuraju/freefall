@@ -1329,3 +1329,18 @@ private let quietPCM = Data(count: 1920)
     #expect(replies == [true] && m.confirm == nil)
     s.session = nil
 }
+
+/// A typed task runs while the app waits for the phrase: "stop" must reach the brain.
+@MainActor @Test func aStopIsHeardWhileWaitingAndATaskRuns() throws {
+    let s = wakeState(FakeMic())
+    let room = Room(s), client = s.session!
+    s.wakeEnabled = true
+    s.tasks = [TaskRecord(id: "t", title: "Open Notes", state: "active", started: Date(), mode: "dryRun")]
+    let sent = client.connection.sentEvents
+    room.hear(1, voicePCM)
+    room.hear(1.4, quietPCM)
+    #expect(client.connection.sentEvents == sent + 1)
+    try room.woke("open Mail")  // a late hit starts nothing over a running task
+    #expect(!s.listening && s.waitingForWake)
+    s.wakeEnabled = false
+}

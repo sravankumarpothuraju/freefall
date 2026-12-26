@@ -327,7 +327,8 @@ extension AppState {
             return
         }
         if waitingForWake {
-            if current != nil || pill != nil || playbackMuted(for: 0.3) {
+            // While a task runs the brain takes only a "stop" from it.
+            if pill != nil || playbackMuted(for: 0.3) {
                 dropWake()
                 return
             }
