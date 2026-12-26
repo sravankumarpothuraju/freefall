@@ -1115,15 +1115,6 @@ class Brain:
         ]
         return min(hits, key=lambda h: (h[0], h[1]))[2] if hits else None
 
-    def _under(self, cmd: Command) -> str:
-        """For a pixel click, the smallest element of this turn's table under
-        the point (`button "Delete selected"`); "" when there is no table, no
-        element there, or the command is not a click."""
-        if cmd.verb not in ("click", "double") or "x" not in cmd.args:
-            return ""
-        el = self._hit(cmd.args["x"], cmd.args["y"])
-        return element_describe(el) if el else ""
-
     def client_focus(self) -> dict | None:
         """The element with keyboard focus as the client last reported it
         (client.state `ax_focus`), as an element dict; None here."""

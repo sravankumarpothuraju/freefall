@@ -35,4 +35,6 @@ There are eight tools. A new kind of request should not need a ninth.
 - `app/Sources/FreefallClient/Step.swift`: reading and acting
 
 Turn it off with `core = false` in `~/.config/freefall/config.toml`. Requests then go to the earlier planner.
-Background tasks, Guide, shared apps and other clients still use that one.
+Every request of the user in Drive comes here: typed, spoken, started again from the task list, and with Live open.
+Before it only: a stop word stops, "stop listening" and "mic off" close an open microphone, and a yes or no answers an open question.
+Background, Dry-run, Guide, shared apps, History replays, MCP clients, Live's own tasks and other clients still use the earlier planner.
