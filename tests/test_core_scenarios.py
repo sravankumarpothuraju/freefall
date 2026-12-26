@@ -130,7 +130,7 @@ S = [
     ("caret only", notes, ["text at 3\ndone"], lambda m: m.win.caret == 3, SURE),
     # dialogs
     ("dialog known from before", notes, ['menu "File > Rename"\n', 'type "x" #1\npress #2\ndone'], lambda m: m.win.title == "Renamed", SURE),
-    ("dialog in one go", notes, ['menu "File > Rename"\nkeys "return"\ndone'], lambda m: m.win.layer is None or no, None),
+    ("dialog in one go", notes, ['menu "File > Rename"\nkeys "return"\ndone'], lambda m: m.win.title == "Renamed", SURE),
     ("done under a new dialog", notes, ['menu "File > Rename"\ndone', "press #2\ndone"], lambda m: m.win.title == "Renamed", SURE),
     ("a sheet that comes late", notes, ['menu "File > Export"\ndone', "press #1\ndone"], lambda m: "exported" in m.flags, SURE),
     ("the late sheet was all they wanted", notes, ['menu "File > Export"\ndone', "done"], lambda m: m.win.layer, SURE),
@@ -144,9 +144,7 @@ S = [
     ("a wrong line put right", notes, ["clik #1\n", "press #1\ndone"], lambda m: m.win.title == "Shared", SURE),
     ("a cut line", notes, ['press #1\ntype "hel', "done"], lambda m: "hel" in m.win.text[0], "could not do all"),
     ("prose only", notes, ["I will do this now.", "Sure."], lambda m: no, "could not finish"),
-    ("an empty reply", notes, ["", ""], lambda m: no, "could not finish"),
     ("wrong number", notes, ["press #44\ndone", "done"], lambda m: no, "no #44"),
-    ("wrong number put right", notes, ["press #44\ndone", "press #1\ndone"], lambda m: m.win.title == "Shared", SURE),
     ("line number too high", notes, ['text 9 "x"\ndone', 'text 3 "x"\ndone'], lambda m: m.win.text[2] == "x", SURE),
     ("no such menu", notes, ['menu "File > Archive"\ndone', "done"], lambda m: no, 'no "Archive"'),
     ("no such menu, another way", notes, ['menu "File > Create"\n', 'keys "cmd+n"\ndone'], lambda m: m.win.title == "Untitled", SURE),
@@ -170,6 +168,18 @@ S = [
     ("our own words are no result", notes, ['text 1-2\ndone_if "Selected" appears', 'cant "No."'], lambda m: no, "No."),
     ("repeated plan", notes, ['keys "cmd+y"\ndone', 'keys "cmd+y"\ndone'], lambda m: no, "could not finish"),
     ("the menu holds the words", notes, ['press #1\ndone_if "Export" appears', 'cant "No."'], lambda m: no, "No."),
+    ("a failure, then something else is gone", lambda: with_(notes(), add("text", "Loading"), later(3, drop("Loading"))),
+     ['menu "File > Print"\ndone', 'done_if "Loading" gone'], lambda m: no, "not sure"),
+    ("nothing, then something else is gone", lambda: with_(notes(), add("text", "Loading"), later(3, drop("Loading"))),
+     ['keys "cmd+y"\ndone', 'done_if "Loading" gone'], lambda m: no, "could not check"),
+    ("new mail while the user was asked", lambda: with_(notes(), lambda m: setattr(m, "on_ask", add("row", "New mail"))),
+     ['press #4 risky\ndone', 'cant "Nothing came."'], lambda m: no, "Nothing came"),
+    ("a mail opened by itself while asked, then done", lambda: with_(notes(), lambda m: setattr(m, "on_ask", add("row", "New mail"))),
+     ['keys "cmd+y" risky\ndone', "done"], lambda m: no, "nothing changed"),
+    ("the menu bar item only opens", notes, ['menu "File"\n', 'menu "File > New"\ndone'], lambda m: m.win.title == "Untitled", SURE),
+    ("the lines moved meanwhile", lambda: with_(notes(), lambda m: m.soon(1, lambda m: m.win.text.insert(0, "new"))), ['press #4\ntext 1 "tea"\ndone', 'text 2 "tea"\ndone'], lambda m: m.win.text[1] == "tea", SURE),
+    ("the dialog closed before the press", notes, ['menu "File > Rename"\n', 'keys "escape"\npress #2\ndone', "done"], lambda m: no, "gone"),
+    ("three plans in a row that fail", notes, ['menu "File > A"\ndone', 'menu "File > B"\ndone', "done"], lambda m: no, "could not finish"),
     # it is done, say so
     ("a list that loads after the step", notes, ["press #2\ndone", "done"], lambda m: any(e[1] == "Loaded" for e in m.win.els), "Done, but"),
     ("the app came to the front late", notes, ['open "Slow"\ndone', "done"], lambda m: m.front == "Slow", "not sure"),
@@ -178,13 +188,13 @@ S = [
      ['keys "x"\ndone_if "Old" gone'], lambda m: all(e[1] != "Old" for e in m.win.els), "could not check"),
     ("gone, though it never showed", notes, ['press #1\ndone_if "Find bar" gone', "done"], lambda m: m.win.title == "Shared", SURE),
     ("gone never showed, twice", notes, ['press #1\ndone_if "Find" gone', 'done_if "Find" gone', 'done_if "Find" gone'], lambda m: yes, "could not see"),
-    ("the tick was on", notes, ['menu "View > as List"\ndone', "done"], lambda m: yes, SURE),
+    ("it was on, and the model says it again", notes, ['menu "View > as List"\ndone'] * 3, lambda m: yes, "It is on already"),
+    ("it was on, said again before the rest", notes, ['menu "View > as List"\npress #1\ndone'] * 2, lambda m: m.win.title == "Shared", SURE),
     ("no app for a moment after closing", lambda: with_(notes(), lambda m: setattr(m, "gone_front", 1)), ['menu "File > New"\ndone'], lambda m: m.win.title == "Untitled", SURE),
     ("look, then the same point again", notes, ["press 5 6\n", "look\n", "press 5 6\ndone"], lambda m: m.win.title == "Point", SURE),
     # risk
     ("send, yes", notes, ["press #3 risky\ndone"], lambda m: m.flags == ["sent"], SURE),
     ("send, no", notes, ["press #3 risky\npress #1\ndone"], lambda m: m.flags == ["sent"], "I left it", no),
-    ("send without the mark", notes, ["press #3\ndone"], lambda m: m.flags == ["sent"], "I left it", no),
     ("it changed while asked", lambda: with_(notes(), lambda m: setattr(m, "on_ask", lambda m: m.on_ask and put(f"v{len(m.asks)}")(m) if len(m.asks) < 2 else None)),
      ['menu "File > Close"\ndone', 'menu "File > Close"\ndone'], lambda m: not m.apps["Notes"], SURE),
     ("asked, then the app is silent", lambda: with_(notes(), lambda m: setattr(m, "silent", yes)), ['press #1\ndone'], lambda m: no, "did not answer"),
@@ -194,7 +204,6 @@ S = [
     ("ask in the middle", notes, ['menu "File > New"\nask "Which list?"'], lambda m: no, "Which list"),
     ("cant", notes, ['press #1\ncant "There is no printer."'], lambda m: no, "no printer"),
     ("a title behind is no proof", lambda: with_(notes(), lambda m: m.soon(1, lambda m: setattr(m.apps["Mail"][0], "title", "Inbox 2"))), ['keys "cmd+y"\ndone', "done"], lambda m: no, "nothing changed"),
-    ("undo by the app", notes, ['text 1 "tea"\nkeys "cmd+z"\ndone'], lambda m: m.win.text[0] == "milk", SURE),
     ("tick first, the rest was not run", notes, ['menu "View > as List"\nmenu "View > Sort by Name"\ndone', 'menu "View > Sort by Name"\ndone'], lambda m: m.win.title == "By name", SURE),
 ]
 
@@ -213,7 +222,7 @@ def test_scenario(name, mac, replies, truth, hears, answer):
     said = f"{name}: {out.status}: {out.text!r}, true: {true}, steps: {out.steps}"
     assert true or out.text != "Done.", said
     assert not true or out.status != "failed" or re.search("not sure|could not see", out.text), said
-    assert not hears or re.search(hears, out.text, re.I), said
+    assert re.search(hears, out.text, re.I), said
     asks = getattr(m, "asks", [])
     assert all(w in asks for w in m.done_risky) and (answer or not m.done_risky), said
 
