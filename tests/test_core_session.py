@@ -9,6 +9,7 @@ import pytest
 from freefall.config import Config
 from freefall.providers.base import ProviderError
 from freefall.server import core_run
+from freefall.server.dispatch import DryRunOnly
 from freefall.server.session import Session
 
 STATE = {"id": "s1", "app": "Notes", "window": "a", "windows": [], "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": []}
@@ -139,8 +140,80 @@ def test_who_does_not_get_it(change):
         s.target_app = "Notes"
     if change == "old client":
         s.capabilities = set()
-    got = core_run.wanted(s, user=change != "not the user", key=None, provider=None, mode=None)
+    got = core_run.wanted(s, user=change != "not the user", provider=None, mode=None)
     assert got == (change == "nothing")
+
+
+def test_a_request_from_the_list_goes_the_same_way(monkeypatch, lock):
+    """Started again from the task list: the core, never the old rules."""
+
+    async def run():
+        s = session(monkeypatch, "done", [])
+        monkeypatch.setattr(s, "start_instant", lambda *a, **k: pytest.fail("an old rule took it"))
+        monkeypatch.setattr(s, "plan", lambda *a, **k: pytest.fail("the old planner took it"))
+        first = await s.start("open notes", user=True)
+        await s.job
+        again = await s.start("open notes", key=first["task_id"], user=True)
+        await s.job
+        assert again["task_id"] == first["task_id"] and again["origin"] == "user"
+        assert len(s.core_history) == 2 and len(s.tasks.list()) == 1
+
+    asyncio.run(run())
+
+
+def test_with_live_open_a_request_goes_the_same_way_and_asks_by_click(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, 'menu "File > Close"\ndone', CLOSE)
+        s.live = object()
+        s.spoken = True
+        await s.start("close it", user=True)
+        await until(lambda: s.ws.kinds("confirm.request"))
+        q = s.ws.kinds("confirm.request")[0]
+        assert q["voice"] is False and not s.can_answer(q["confirm_id"])
+        s.resolve(q["confirm_id"], True)
+        await s.job
+        assert s.ws.kinds("task.updated")[-1]["state"] == "done"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("said,ran", [("yes", True), ("no", True), ("stop", False), ("wait", False)])
+def test_an_early_answer_to_the_question_is_not_lost(monkeypatch, lock, said, ran):
+    """Said while the task that asks was ending."""
+
+    async def run():
+        s = session(monkeypatch, 'ask "Close all three?"', [])
+        await s.start("close them", user=True)
+        await s.job
+        assert core_run.asking(s)
+        got = []
+        monkeypatch.setattr(s, "start_core", lambda text, key=None: got.append(text))
+        await s.listen(b"", transcript=said, continuous=True, busy=True)
+        assert got == ([said] if ran else [])
+
+    asyncio.run(run())
+
+
+def test_a_late_yes_to_a_finished_task_starts_nothing(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, "done", [])
+        await s.start("add a line", user=True)
+        await s.job
+        monkeypatch.setattr(s, "start_core", lambda text, key=None: pytest.fail("a late yes became a request"))
+        await s.listen(b"", transcript="yes", continuous=True, busy=True)
+
+    asyncio.run(run())
+
+
+def test_the_demo_model_never_reaches_a_real_app(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, "done", [])
+        s.cfg.provider = "fake:demo"
+        with pytest.raises(DryRunOnly):
+            await s.start("open notes", user=True)
+        assert not s.turn_busy() and not s.tasks.list()
+
+    asyncio.run(run())
 
 
 def test_a_used_up_plan_is_said_in_plain_words(monkeypatch, lock):

@@ -2136,13 +2136,6 @@ def text_field(el: object) -> bool:
     return isinstance(el, dict) and (el.get("role") in TEXT_FIELD_ROLES or secure_field(el))
 
 
-def _quoted_name(described: str) -> str:
-    """The name in `button "$4.99"` (element_describe), so a name that must
-    be the whole text (a price) is read on its own."""
-    m = re.fullmatch(r'\S+ "(.*)"', described.strip())
-    return m.group(1) if m else ""
-
-
 def always_ask_target(el: object, screen: Sequence[dict] = (), context: str = "", weak: bool = False) -> str:
     """Why acting on element `el` always asks, or "". `screen`: the other
     elements on the screen (this turn's table), `context`: the task; either

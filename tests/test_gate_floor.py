@@ -27,7 +27,6 @@ from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 
-from test_brain import make
 from brain_host import as_brain_host
 from test_elements import client, payload
 from test_server import send
@@ -137,14 +136,3 @@ def test_a_pixel_click_on_the_delete_button_asks_too():
     click = parse_line("click 70 74")
     assert asyncio.run(gate.check(click)).action == "allow"  # no element known: the score decides
     assert asyncio.run(gate.assess(click, under='button "Delete selected"')).action == "confirm"
-
-
-def test_the_brain_names_the_element_under_a_pixel_click():
-    brain, _, _, _ = make('done "x"\n', platform="macos")
-    brain.table = files_table()
-    assert brain._under(parse_line("click 70 74")) == 'button "Delete selected"'
-    assert brain._under(parse_line("click 4 16")) == 'link "Report 01"'
-    assert brain._under(parse_line("click 127 95")) == ""
-    assert brain._under(parse_line('type "x"')) == ""
-    brain.table = None
-    assert brain._under(parse_line("click 70 74")) == ""
