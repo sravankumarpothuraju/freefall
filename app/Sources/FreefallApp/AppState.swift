@@ -1022,6 +1022,7 @@ final class AppState: ObservableObject {
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
+        cfg.restAfter = 10
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         cfg.capture.hidePasswordManagers = hidePasswordManagers

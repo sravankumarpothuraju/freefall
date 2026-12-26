@@ -306,6 +306,14 @@ public final class Executor {
 
     // MARK: - Target resolution
 
+    /// Where a key would go now, for the state report on the main thread:
+    /// nil while an opened app still launches, never waiting for it as
+    /// `targetPID` does.
+    var keysPID: pid_t? {
+        if targetApp == nil, let path = launchingPath { return runningPID(path) }
+        return targetPID(at: nil)
+    }
+
     public func targetPID(at point: CGPoint?) -> pid_t? {
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
@@ -1246,7 +1254,7 @@ public final class Executor {
 
     /// The app a Background `open` launched that was not in the running list
     /// yet (bundle path); nil once found, or after a click names another app.
-    public private(set) var launchingPath: String?
+    public internal(set) var launchingPath: String?
     /// How long a key line waits for that app to appear. Replaceable in tests.
     public var launchWait: TimeInterval = 2.0
 
