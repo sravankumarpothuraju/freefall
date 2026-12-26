@@ -19,7 +19,6 @@ from ..types import Message
 STEP_S = 25.0
 ASK_S = 60
 TASK_S = 240.0  # includes the time a question waits
-NOT_DONE = re.compile(r" -> (?:failed|not run|not yet|nothing changed|the user said no|it did not happen|it is so)")
 KEPT = 6  # earlier requests the model is told about
 KEPT_S = 1800.0
 # Money leaves the account: a click, never a voice.
@@ -136,7 +135,7 @@ class CoreRun:
         return out
 
     def remember(self, core: Core, out: Outcome) -> None:
-        did = "; ".join(x.split(" -> ")[0] for x in core.steps if " -> " in x and not NOT_DONE.search(x)) or "nothing"
+        did = "; ".join(core.did) or "nothing"
         self.s.core_history.append((
             self.s.clock.now(),
             f"{self.t.title!r}: {out.status}, in {core.app or 'no app'}. Lines: {did[:600]}. Told the user: {out.text[:200]}",
