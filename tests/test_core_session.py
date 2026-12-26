@@ -114,6 +114,7 @@ def test_stop_ends_a_step_that_is_still_running(monkeypatch, lock):
         await asyncio.wait_for(s.stop(), 2)
         assert not s.turn_busy() and len(s.ws.lines) == 1
         assert s.ws.kinds("task.updated")[-1]["state"] == "stopped"
+        assert 'menu "File > New" (stopped or no answer' in s.core_history[-1][1]
 
     asyncio.run(run())
 

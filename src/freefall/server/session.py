@@ -50,7 +50,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import same_screen, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import core_run, routines
-from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, normalized, too_late, wake_request
+from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, normalized, stops_task, too_late, wake_request
 from .windows import WindowFocus
 
 HEADER = struct.Struct(">BdI")
@@ -340,6 +340,12 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+STT_WAIT_S = 45.0  # speech-to-text on top of the recording's own length: a model may still have to load
+WAKE_WAIT_S = 12.0  # the same for "Hey Freefall"; the app listens again after 15 s
+HEARD_KEPT = 4  # recordings in line at once
+STOP_EVERY = 3 * 48000  # bytes of one long recording between two looks for a "stop"
+STOP_TAIL = 4 * 48000  # what each look hears: longer, so no word falls between two
+STOP_WAIT_S = 5.0  # a cancelled task that does not end holds "Stopped" back no longer
 WHO_WAIT_S = 15  # how long "Was that you?" stays
 VOICE_TOLD_S = 30  # why a voice cannot be checked is not repeated sooner
 MAX_VOICE_SAMPLE = 6_000_000  # base64 of about 90 s of 24 kHz PCM16
@@ -370,6 +376,12 @@ class Session:
         self.wake_attempts = deque()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
+        # A voice or a video that never pauses keeps one recording open. While
+        # a task runs, its newest seconds are searched for a stop (find_stop).
+        self.tail = bytearray()
+        self.tail_new = 0
+        self.looking = None
+        self.audio_ignored = False  # the rest of a recording that held a stop
         self.job = None
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
@@ -399,7 +411,8 @@ class Session:
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
-        self.transcription = None
+        self.transcription = None  # the newest recording being read
+        self.hearing = []  # it and the ones before it, in the order they were said
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
@@ -476,6 +489,7 @@ class Session:
         self.audio_busy = False
         self.voice_task = None
         self.voice_confirm = None
+        self.questions = {}  # open confirm.request -> what it asks
         self.unsure_yes = ("", [])  # the open question, and yes answers too short to tell whose
         self.added_lines = None  # (app, how many, field, when, screen): blank lines the last command added
         self.line_return = False  # the next Return only jumps to a line number
@@ -532,6 +546,8 @@ class Session:
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        if kind == "confirm.request":
+            self.questions[key] = str(data.get("summary") or "")
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -540,6 +556,7 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            self.questions.pop(key, None)
             if self.unsure_yes[0] == key:
                 self.unsure_yes = ("", [])
             if self.voice_confirm == key:
@@ -667,6 +684,9 @@ class Session:
             if len(payload) % 2:
                 self.drop_audio()
                 raise ValueError("invalid PCM16")
+            self.watch_stop(payload)
+            if self.audio_ignored:
+                return
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
@@ -743,6 +763,25 @@ class Session:
         if self.early is not None:
             self.early.cancel()
             self.early = None
+
+    def watch_stop(self, payload):
+        if not self.turn_busy() or not voice_stays_local(self.cfg):
+            self.tail.clear()
+            self.tail_new = 0
+            return
+        self.tail += payload
+        del self.tail[:-STOP_TAIL]
+        self.tail_new += len(payload)
+        if self.tail_new >= STOP_EVERY and (self.looking is None or self.looking.done()):
+            self.tail_new = 0
+            self.looking = asyncio.create_task(self.find_stop(self.tail))
+
+    async def find_stop(self, tail):
+        with suppress(Exception):  # the whole recording is still read at its end
+            if stops_task(clean_transcript(await self.transcribe(bytes(tail)))) and self.turn_busy():
+                # The rest is the end of a sentence, never a request.
+                self.audio_ignored = self.tail is tail
+                await self.stop()
 
     def feed_early(self, payload, seq):
         if self.early is None:
@@ -840,6 +879,28 @@ class Session:
             failed=self.failed,
         )
 
+    def hear(self, work):
+        """Read one recording after the ones said before it. A "stop" or a "yes"
+        said while the last recording was still being read used to be lost."""
+        before = [t for t in dict.fromkeys([*self.hearing, self.transcription]) if t and not t.done()]
+
+        async def run():
+            if before:
+                await asyncio.wait(before)
+            await work()
+
+        self.transcription = asyncio.create_task(run())
+        self.hearing = [*before, self.transcription]
+
+    def line_full(self):
+        return sum(not t.done() for t in self.hearing) >= HEARD_KEPT
+
+    @staticmethod
+    async def read(stt, pcm, wait=None):
+        """One transcription, never waited for without end."""
+        async with asyncio.timeout(len(pcm) / 48000 + (STT_WAIT_S if wait is None else wait)):
+            return await stt.transcribe(pcm, 24000)
+
     async def transcribe(self, pcm: bytes, *, request=False) -> str:
         """The configured speech-to-text. When it cannot transcribe (no key,
         voice kept local, model not ready, or it failed), a speech model
@@ -848,7 +909,7 @@ class Session:
         on-device speech. Nothing is sent anywhere on the fallback path."""
         make = partial(make_stt, config=self.cfg)
         try:
-            return await (self.listener if request else make)(self.cfg.stt).transcribe(pcm, 24000)
+            return await self.read((self.listener if request else make)(self.cfg.stt), pcm)
         except AudioTooLong:
             raise
         except Exception as exc:
@@ -859,7 +920,7 @@ class Session:
                 f"push to talk: {self.cfg.stt} could not transcribe ({type(exc).__name__}); using {spec} on this computer"
             )
             try:
-                return await (self.listener if request else make)(spec).transcribe(pcm, 24000)
+                return await self.read((self.listener if request else make)(spec), pcm)
             except Exception:
                 raise exc from None
 
@@ -881,7 +942,7 @@ class Session:
         try:
             if self.supports_wake() and self.wake_idle() and heard_speech(pcm, 24000):
                 stt = self.listener(self.cfg.stt, wake=True)
-                text = await stt.transcribe(pcm, 24000)
+                text = await self.read(stt, pcm, WAKE_WAIT_S)
                 request = wake_request(text)
                 if request is not None:
                     whose = await self.whose(pcm)
@@ -934,10 +995,9 @@ class Session:
             if self.who and self.who[0] == key:
                 self.who = None
             await self.emit("confirm.heard", confirm_id=key, verdict="no")  # takes the pill away if it is still up
-            busy = self.transcription and not self.transcription.done()
-            if approved is True and not busy and not self.turn_busy():
+            if approved is True and not self.turn_busy():
                 # As if heard now. Its own questions are still asked.
-                self.transcription = asyncio.create_task(self.listen(b"", transcript=text, continuous=True))
+                self.hear(partial(self.listen, b"", transcript=text, continuous=True))
 
         self.who = (key, asyncio.create_task(ask()))
 
@@ -979,7 +1039,8 @@ class Session:
         state = await asyncio.to_thread(my_voice.state)
         await self.emit("my_voice.state", on=self.only_my_voice, **state, **({"failed": failed} if failed else {}))
 
-    async def listen(self, pcm, early=None, transcript: str | None = None, *, continuous=False, busy=False):
+    async def listen(self, pcm, early=None, transcript: str | None = None, *, continuous=False, busy=False,
+                     recording=None):
         # Checked beside the transcription, so it adds little time. Only what
         # hands-free heard: held talk keys already say who is talking.
         checking = asyncio.create_task(self.whose(pcm)) if continuous and pcm and self.only_my_voice else None
@@ -989,7 +1050,8 @@ class Session:
             if text is None and early is not None:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
-                text = await early.take()
+                async with asyncio.timeout(len(pcm) / 48000 + STT_WAIT_S):
+                    text = await early.take()
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
@@ -1001,6 +1063,9 @@ class Session:
             if continuous:
                 if not text:
                     return
+                again = wake_request(text)  # "Hey Freefall, stop" to a microphone that is open already
+                if again:
+                    text = again
                 words = normalized(text)
                 running = busy or self.turn_busy()
                 if self.asking_for_click() and (answer := answer_verdict(text)) != "unclear":
@@ -1016,7 +1081,7 @@ class Session:
                     # "mic off" on the wire closes that too, until a click.
                     await self.emit("audio.heard", text="stop listening", close=True)
                     return
-                if is_stop(text):
+                if is_stop(text) or (self.turn_busy() and stops_task(text)):
                     await self.stop()
                     return
                 if self.who and answer_verdict(text) == "no":
@@ -1042,6 +1107,11 @@ class Session:
                 # Said while the last task was ending: do it now. A late "stop"
                 # or "yes" was about that task, which is over.
                 if running and too_late(words) and not (self.pending_left or answer_hint(text, self.history)):
+                    return
+                if again == "":
+                    # Nothing asked yet: the app shows that it listens, and waits on.
+                    if not running and not self.who:
+                        await self.emit("audio.heard", text="", close=False)
                     return
                 if whose == "unsure":
                     if not running and not self.turn_busy() and not too_late(words):
@@ -1081,6 +1151,7 @@ class Session:
                 f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
                 "a speech model on this Mac in Settings > Voice. You can still type.",
                 fallback=True,
+                recording=recording,
             )
         except SpeechOff:
             # public #1220: a local planner sends no voice to a hosted service.
@@ -1090,6 +1161,7 @@ class Session:
                 "speech service. Pick a speech model on this computer in Settings > Voice, or set stt to "
                 "choose one. Nothing was sent. You can still type.",
                 fallback=True,
+                recording=recording,
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -1099,7 +1171,9 @@ class Session:
                 f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
             )
         except LocalSpeechError as exc:
-            await self.audio_error(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail, fallback=True)
+            await self.audio_error(
+                _fit(str(exc), "Speech model not ready. See Settings."), exc.detail, fallback=True, recording=recording
+            )
         except MissingKey as exc:
             # Speech was recognized; the model has no key. Same code and words
             # as a typed request, so the app can send the user to Settings.
@@ -1110,6 +1184,7 @@ class Session:
                 failure or _transcription_error(self.cfg.stt, exc),
                 f"{type(exc).__name__}: {exc}"[:300],
                 fallback=failure is None,  # only when transcription itself failed
+                recording=recording,
             )
         finally:
             if checking and not checking.done():
@@ -1125,10 +1200,13 @@ class Session:
                 and "confirm.voice" in self.capabilities and self.live is None and voice_stays_local(self.cfg))
 
     async def answer_audio(self, key, recording, pcm):
-        verdict, unsure = "unclear", False
+        verdict, unsure, stop = "unclear", False, False
         if heard_speech(pcm, 24000):
             try:
-                verdict = answer_verdict(await self.transcribe(pcm))
+                text = await self.transcribe(pcm)
+                # From any voice, and the whole task: a plain "no" only declines this step.
+                stop = is_stop(wake_request(text) or text)
+                verdict = "no" if stop else answer_verdict(text, self.questions.get(key, ""))
                 # A "no" counts from anyone. A "yes" that may be someone
                 # else's leaves the question open for a click.
                 if verdict == "yes" and not await self.yes_is_mine(key, pcm):
@@ -1141,6 +1219,10 @@ class Session:
             if unsure:
                 # Never the words of an answer: this is read aloud beside an open microphone.
                 await self.emit("say", text="Voice unclear. Use a longer reply, or click Approve.")
+        elif not self.turn_busy():
+            stop = False  # the question and its task are over
+        if stop:
+            await self.stop()
 
     async def yes_is_mine(self, key, pcm, whose=None):
         """One short "yes" is often too short to tell whose voice it is. Said
@@ -1158,15 +1240,17 @@ class Session:
         self.unsure_yes = (key, parts)
         return len(parts) > 1 and await self.whose(b"".join(parts)) == "me"
 
-    async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
+    async def audio_error(self, short: str, detail: str, fallback: bool = False, recording: str | None = None) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
         shows (at most OVERLAY_CHARS), `detail` the reason, kept for brain.log.
         `fallback`: this computer's speech-to-text could not transcribe the
         recording, so the app may transcribe its own copy on device
-        (`speech_fallback`, Apple's on-device speech on macOS)."""
+        (`speech_fallback`, Apple's on-device speech on macOS). `recording`
+        names it, so a late failure never takes the copy of a newer one."""
         self.last_error = detail
         log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
-        await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
+        which = {"recording": recording} if fallback and isinstance(recording, str) else {}
+        await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}), **which)
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -1209,11 +1293,20 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                self.tail = bytearray()
+                self.tail_new = 0
+                ignored, self.audio_ignored = self.audio_ignored, False
                 transcribing = self.transcription and not self.transcription.done()
                 if "wake_pcm" in d or "wake_request" in d:
                     if not self.supports_wake():
                         return
-                    ready = self.wake_idle() and not transcribing and not self.audio and not self.audio_overflow
+                    # A client that waits for the phrase records nothing else.
+                    # What is left here (the end of a Live session, a recording
+                    # that was never closed) would refuse every later burst.
+                    if self.live is None:
+                        self.drop_audio()
+                        self.audio_overflow = False
+                    ready = self.wake_idle() and not transcribing
                     if "wake_pcm" in d:
                         recording = d["recording"]
                         now = self.clock.now()
@@ -1223,14 +1316,12 @@ class Session:
                         if ready and len(encoded) <= 256000 and len(self.wake_attempts) < 20:
                             pcm = base64.b64decode(encoded, validate=True)
                             self.wake_attempts.append(now)
-                            self.transcription = asyncio.create_task(self.check_wake(recording, pcm))
+                            self.hear(partial(self.check_wake, recording, pcm))
                         else:
                             await self.emit("audio.wake", recording=recording)
-                    elif ready and d["wake_request"]:
+                    elif self.wake_idle() and d["wake_request"]:
                         self.request_pointer = _point(d.get("pointer"))
-                        self.transcription = asyncio.create_task(
-                            self.listen(b"", transcript=d["wake_request"], continuous=True)
-                        )
+                        self.hear(partial(self.listen, b"", transcript=d["wake_request"], continuous=True))
                     return
                 if "confirm_id" in d or d.get("discard"):
                     pcm = bytes(self.audio)
@@ -1240,17 +1331,20 @@ class Session:
                     if d.get("discard") or not isinstance(key, str) or not self.can_answer(key):
                         return
                     recording = d.get("recording")
-                    if key == self.audio_confirm and not transcribing:
-                        self.transcription = asyncio.create_task(self.answer_audio(key, recording, pcm))
+                    if key == self.audio_confirm and not self.line_full():
+                        self.hear(partial(self.answer_audio, key, recording, pcm))
                     else:
                         # Not heard. The app waits for this recording's result
                         # before it takes another answer to the same question.
                         await self.emit("confirm.heard", confirm_id=key, verdict="unclear", recording=recording)
                     return
                 continuous = d.get("hands_free") is True
+                if ignored:
+                    self.drop_audio()
+                    return
                 if continuous and (
                     "audio.session" not in self.capabilities or not voice_stays_local(self.cfg)
-                    or self.live is not None or not self.audio or self.audio_overflow or transcribing
+                    or self.live is not None or not self.audio or self.audio_overflow or self.line_full()
                 ):
                     self.drop_audio()
                     self.audio_overflow = False
@@ -1267,7 +1361,7 @@ class Session:
                 # Both are ordinary at the talk keys, not protocol errors: a
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
-                if transcribing:
+                if transcribing and not continuous:
                     self.drop_audio()  # never prepend it to the next utterance
                     log("push to talk: Still transcribing the last recording; this one was dropped")
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
@@ -1280,9 +1374,10 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(
-                    self.listen(bytes(self.audio), early, continuous=continuous, busy=self.audio_busy or d.get("busy") is True)
-                )
+                self.hear(partial(
+                    self.listen, bytes(self.audio), early, continuous=continuous,
+                    busy=self.audio_busy or d.get("busy") is True, recording=d.get("recording"),
+                ))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -2432,21 +2527,25 @@ class Session:
         try:
             cancelled = []
             tools = []
-            self.drop_audio()
-            self.audio_overflow = False
+            # A spoken stop leaves what was said after it alone: half of a new
+            # request must not be thrown away and the rest run as one.
+            spoken = asyncio.current_task() in self.hearing
+            if not spoken:
+                self.drop_audio()
+                self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.job):
+            for job in dict.fromkeys([*([] if spoken else [*self.hearing, self.transcription]), self.looking, self.job]):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
-            waits = [asyncio.gather(*cancelled, return_exceptions=True)]
+            waits = [asyncio.wait([asyncio.gather(*cancelled, return_exceptions=True)], timeout=STOP_WAIT_S)] if cancelled else []
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends
                 # its "stopped by the user" reply. A stalled provider socket can

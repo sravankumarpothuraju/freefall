@@ -535,6 +535,7 @@
     "AudioHeard": {
       "x-events": ["audio.heard"], "x-direction": "brain-to-client", "x-swift": "AudioHeard",
       "type": "object", "additionalProperties": false, "required": ["text", "close"],
+      "description": "Hands-free words that count. An empty text: only the wake phrase, to a microphone that is open already.",
       "properties": {"text": {"type": "string"}, "close": {"type": "boolean"}}, "examples": [{"text": "hello", "close": false}]
     },
     "ConfirmHeard": {
@@ -667,7 +668,7 @@
     "Error": {
       "x-events": ["error"], "x-direction": "brain-to-client", "x-swift": "ErrorEvent",
       "type": "object", "required": ["code", "message"], "additionalProperties": false,
-      "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "speech_fallback": {"type": "boolean"}},
+      "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "speech_fallback": {"type": "boolean"}, "recording": {"type": "string", "description": "With speech_fallback: the recording from input.audio.end that could not be transcribed."}},
       "examples": [{"code": "dry_run_only", "message": "a scripted model plans in dry-run only"}, {"code": "audio", "message": "No key for OpenAI speech. See Settings.", "speech_fallback": true}]
     },
     "LiveState": {

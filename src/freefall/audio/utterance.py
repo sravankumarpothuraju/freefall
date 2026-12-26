@@ -135,7 +135,7 @@ _STOP_WORDS = {
     "отмена",
 }
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
-_POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"
+_POLITE = r"hey|ok|okay|please|freefall|free fall|s'il te plait|por favor|bitte|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
@@ -145,6 +145,6 @@ def is_stop(text: str) -> bool:
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
     if s in _STOP_WORDS:
         return True
-    # "stop, stop" / "arrête arrête"
+    # "stop, stop" / "arrête arrête", however often it is said
     parts = s.split()
-    return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+    return len(parts) > 1 and len(set(parts)) == 1 and parts[0] in _STOP_WORDS

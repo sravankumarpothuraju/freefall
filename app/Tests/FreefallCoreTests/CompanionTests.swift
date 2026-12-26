@@ -211,6 +211,40 @@ import Testing
         #expect(m.context().count <= MemoryStore.maxContextChars)
     }
 
+    @Test func typedRequestsAreReadInTheWaysPeopleSayThem() throws {
+        for (said, verb, value) in [
+            ("type hunter2", "type", "hunter2"), ("Please type hunter2.", "type", "hunter2"),
+            ("Hey Freefall, can you please type hunter2?", "type", "hunter2"), ("okay, now type \"hunter2\"", "type", "hunter2"),
+            ("Could you type hunter2 for me, please?", "type", "hunter2"), ("I want you to write hunter2", "write", "hunter2"),
+            ("I’d like you to dictate it’s me", "dictate", "it’s me"), ("type hunter2 please", "type", "hunter2"),
+            ("Type is that you?", "Type", "is that you?"),
+        ] {
+            let r = try #require(TypedRequest.read(said), "\(said)")
+            #expect(r.verb == verb && r.value == value, "\(said)")
+        }
+        for said in ["open Notes", "find the type of this variable", "typewriter sounds", "type", "please", "please open Notes",
+                     "type [typed 7 chars]", ""] {
+            #expect(TypedRequest.read(said) == nil, "\(said)")
+        }
+    }
+
+    @Test func typedTextNeverReachesTheMemoryFile() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        // A file from before: its typed text goes away too.
+        var old = MemoryStore.Contents()
+        old.tasks = [.init(text: "type swordfish", at: Date(timeIntervalSince1970: 0))]
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder.memory.encode(old).write(to: dir.appendingPathComponent("memory.json"))
+        let m = MemoryStore(directory: dir)
+        #expect(!m.context().contains("swordfish"))
+        for said in ["type hunter2", "Please type hunter2", "can you write hunter2?", "Freefall, type always hunter2"] { m.record(task: said) }
+        m.record(task: "open Notes")
+        let saved = try String(contentsOf: m.url, encoding: .utf8)
+        #expect(!saved.contains("hunter2") && !saved.contains("swordfish") && !m.context().contains("hunter2"))
+        #expect(m.contents.tasks.map(\.text).prefix(2) == ["open Notes", "type [typed 14 chars]"] && m.contents.preferences.isEmpty)
+    }
+
     @Test func memoryRefusesAFolderOthersCanWrite() throws {
         let dir = scratchDir()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }

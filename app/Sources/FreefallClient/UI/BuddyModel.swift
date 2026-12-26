@@ -61,6 +61,7 @@ public final class BuddyModel: ObservableObject {
         public var who = false  // "Was that you?", not an action
         public var listening = false
         public var recording: String?
+        var recordingSince: Double = 0
         var holdStart: Double?
         var held = false
 
@@ -230,9 +231,14 @@ public final class BuddyModel: ObservableObject {
         _ = voiceWindow?(nil)
     }
 
+    /// An answer the brain said nothing about for this long is lost: the next one counts.
+    static let answerLost = 8.0
+
     public func transcribing(_ id: String) -> String? {
-        guard var c = confirm, c.id == id, c.listening, c.recording == nil, c.acceptsVoice(at: clock()) else { return nil }
+        guard var c = confirm, c.id == id, c.listening, c.acceptsVoice(at: clock()),
+              c.recording == nil || clock() - c.recordingSince >= Self.answerLost else { return nil }
         c.recording = UUID().uuidString
+        c.recordingSince = clock()
         if !c.held {
             c.held = true
             c.holdStart = clock()

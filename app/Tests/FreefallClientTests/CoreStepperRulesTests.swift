@@ -10,6 +10,7 @@ import Testing
         #expect(CoreStepper.returnRisk(app: "Editor", focused: "Cancel", standard: "Delete", dialog: "Are you sure?").risk)
         #expect(CoreStepper.returnRisk(app: "Editor", focused: "Cancel", standard: "", dialog: "").risk)
         #expect(!CoreStepper.returnRisk(app: "Editor", focused: "Cancel", standard: "No", dialog: "Delete this item?").risk)
+        #expect(CoreStepper.returnRisk(app: "Editor", focused: "No", standard: "No", dialog: "Save changes?").risk)
         #expect(!CoreStepper.returnRisk(app: "Editor", focused: "Help", standard: "OK", dialog: "Choose a size").risk)
     }
 
@@ -139,5 +140,14 @@ import Testing
         let lines = StepLines(String(repeating: "x", count: 5000))
         #expect(lines.cut(1...1, caret: 1) == 1)
         #expect(lines.cut(1...3, caret: 1) == 1)
+    }
+}
+
+@Suite struct TypedTextTests {
+    @Test func theAppsOwnQuotesAndIndentsAreStillTheText() {
+        #expect(CoreStepper.holds("I don’t know — yet…", "i don't know -- yet..."))
+        #expect(CoreStepper.holds("{\n        a\n    }", "{ a }"))
+        #expect(!CoreStepper.holds("something else", "hello"))
+        #expect(CoreStepper.holds("", "\n"))
     }
 }

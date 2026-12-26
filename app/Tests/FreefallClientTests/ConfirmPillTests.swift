@@ -260,4 +260,29 @@ import FreefallCore
         m.advance(pointer: .zero, now: now)
         #expect(replies == [false])
     }
+
+    @Test func anAnswerTheBrainNeverReportsDoesNotBlockTheNext() throws {
+        let m = BuddyModel()
+        var now = 100.0
+        var replies = [Bool]()
+        m.clock = { now }
+        m.injectedReason = { nil }  // other tests run beside this one
+        m.canHearAnswer = { true }
+        m.voiceWindow = { $0 != nil }
+        m.onConfirm = { _, ok in replies.append(ok) }
+        m.requestConfirm(id: "p", summary: "Click", countdown: 30, voice: true)
+        now += 1
+        m.advance(pointer: .zero, now: now)
+        let lost = try #require(m.transcribing("p"))
+        now += BuddyModel.answerLost - 0.1
+        #expect(m.transcribing("p") == nil)
+        now += 0.2
+        let next = try #require(m.transcribing("p"))
+        for (token, verdict) in [(lost, "yes"), (next, "yes")] {
+            #expect(replies.isEmpty)
+            let data = try JSONSerialization.data(withJSONObject: ["recording": token, "confirm_id": "p", "verdict": verdict])
+            m.heard(try JSONDecoder().decode(ConfirmHeard.self, from: data))
+        }
+        #expect(replies == [true])
+    }
 }

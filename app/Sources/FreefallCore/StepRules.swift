@@ -318,7 +318,7 @@ public enum StepRisk {
     static let harmlessVerbs: Set<String> = [
         "new", "open", "save", "show", "hide", "view", "sort", "group", "find", "search", "undo", "redo", "copy", "paste",
         "select", "zoom", "actual", "go", "back", "forward", "as", "bookmark", "rename", "duplicate", "next", "previous",
-        "make", "bold", "italic", "underline", "align", "fill", "center", "minimize", "enter",
+        "bold", "italic", "underline", "align", "center", "minimize",
     ]
 
     public static func harmless(_ path: [String]) -> Bool {
@@ -356,6 +356,8 @@ public enum StepNames {
     public static func find(_ wanted: String, in names: [String]) -> Match {
         let w = plain(wanted)
         guard !w.isEmpty else { return .none }
+        let exact = names.indices.filter { names[$0] == wanted }  // "Empty Trash" beside "Empty Trash…"
+        if exact.count == 1 { return .one(exact[0]) }
         let n = names.map(plain)
         let tests: [(String) -> Bool] = [
             { $0 == w }, { $0.hasPrefix(w + " ") || $0.hasPrefix(w) }, { $0.contains(w) },
@@ -442,22 +444,25 @@ public struct StepLines: Equatable, Sendable {
 
     /// How much of a line the state shows: a paragraph can be one long line, and
     /// near the caret it is the one being edited.
-    public static func shown(_ n: Int, caret: Int) -> Int { abs(n - caret) <= 2 ? 3000 : 240 }
+    public static func shown(_ n: Int, caret: Int, selected: ClosedRange<Int>? = nil) -> Int {
+        abs(n - caret) <= 2 || selected?.contains(n) == true ? 3000 : 240
+    }
 
     /// The first of these lines that the state only showed the start of.
-    public func cut(_ lines: ClosedRange<Int>, caret: Int) -> Int? {
-        lines.first { $0 <= count && line($0).count > Self.shown($0, caret: caret) }
+    public func cut(_ lines: ClosedRange<Int>, caret: Int, selected: ClosedRange<Int>? = nil) -> Int? {
+        lines.first { $0 <= count && line($0).count > Self.shown($0, caret: caret, selected: selected) }
     }
 
     /// About `span` lines around the caret, for the state.
     public func around(caret: Int, selected: NSRange, span: Int = 40) -> CoreText {
         let c = number(at: min(caret, length))
         let first = max(1, min(c - span / 2, count - span + 1)), last = min(count, first + span - 1)
+        let inside = selected.length > 0 && NSMaxRange(selected) <= length ? number(at: selected.location)...number(at: NSMaxRange(selected)) : nil
         // Bridge once for the whole excerpt, and never count all of a long line.
         let source = text as NSString
         let excerpt = (first...last).map { n -> String in
-            let line = source.substring(with: range(n))
-            guard let end = line.index(line.startIndex, offsetBy: Self.shown(n, caret: c), limitedBy: line.endIndex), end < line.endIndex else { return line }
+            let line = source.substring(with: range(n)), most = Self.shown(n, caret: c, selected: inside)
+            guard let end = line.index(line.startIndex, offsetBy: most, limitedBy: line.endIndex), end < line.endIndex else { return line }
             return line[..<end] + "…"
         }
         var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: excerpt)

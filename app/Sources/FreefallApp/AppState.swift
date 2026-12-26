@@ -164,8 +164,9 @@ final class AppState: ObservableObject {
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
                 // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
+                // session its open mic would stream to nothing. Nor does
+                // "Hey Freefall", which would stay deaf until a typed request.
+                if live || (wakeEnabled && disclosureAccepted) { connect() }
             }
         }
     }
@@ -376,6 +377,8 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(wakeEnabled, forKey: "wakeEnabled")
             wakePaused = false
+            keepWakeOn()
+            if wakeEnabled { micOff = false }
             if wakeEnabled { startWaiting() }
             else if handsFree { endVoiceCapture() }
             else { stopWaiting() }
@@ -400,14 +403,32 @@ final class AppState: ObservableObject {
     var micByHand = false  // the mic button was clicked: the user wants to be heard, also in a call
     @Published var supportsWake = false
     var wakePaused = false
+    /// The user turned the microphone off by hand: no question may open it.
+    /// Cleared when they open it again.
+    var micOff = false
     var wakeBlocks = Set<String>()
+    var wakeBlockedAt = 0.0
+    var userIsHere = AppState.sessionInUse
+    /// When the brain was last tried in vain, with no retry scheduled.
+    var gaveUpAt: Double?
+    /// Calls `keepWaking` while "Hey Freefall" is on; returns a cancel
+    /// function. Replaced in tests so no timer runs.
+    var startWakeWatch: (@escaping () -> Void) -> () -> Void = { tick in
+        let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in tick() }
+        timer.tolerance = 2
+        return { timer.invalidate() }
+    }
+    private var stopWakeWatch: (() -> Void)?
     var wakeRecording: String?
+    var wakeSentAt = 0.0
+    var wakeLine = [(pcm: Data, cut: Bool)]()  // heard while the last one was being read
     var wakeCut = false  // the burst hit its limit while the user was still talking
     var tailSince: Double?  // hands-free ignores the rest of that sentence
     var wakeAttempts = [Double]()
     var supportsHandsFree = false
     var handsFree = false
     var idleSince: Double?
+    var heardAt = -Double.infinity  // when hands-free last sent what it heard
     var answerID: String?
     var utterance = MicUtterance()
     var lastPlayback = -Double.infinity
@@ -504,6 +525,7 @@ final class AppState: ObservableObject {
         willSet {
             if session !== newValue {
                 closeUnfinishedTasks()
+                if status == .connected { discardTalk() }  // held keys would record for nobody
                 endVoiceCapture()
                 supportsHandsFree = false
                 supportsWake = false
@@ -632,7 +654,19 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
-        if wakeEnabled { observeMic() }
+        if wakeEnabled {
+            observeMic()
+            keepWakeOn()
+        }
+    }
+
+    private func keepWakeOn() {
+        if !wakeEnabled {
+            stopWakeWatch?()
+            stopWakeWatch = nil
+        } else if stopWakeWatch == nil {
+            stopWakeWatch = startWakeWatch { [weak self] in self?.keepWaking() }
+        }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -1086,8 +1120,9 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
-            if self.reconnectAttempt > 0 {  // back after a drop: say so
+            if self.reconnectAttempt > 0 || self.gaveUpAt != nil {  // back after a drop: say so
                 self.reconnectAttempt = 0
+                self.gaveUpAt = nil
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
@@ -1106,6 +1141,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.closeUnfinishedTasks()
+            self.discardTalk()
             self.endVoiceCapture()
             self.supportsHandsFree = false
             self.status = .unreachable(why)
@@ -1435,11 +1471,14 @@ final class AppState: ObservableObject {
         if handsFree, current == nil, overlay.model.confirm == nil, overlay.model.state == .idle {
             overlay.model.set(state: .listening)
         }
-        if handsFree, let idleSince, audioClock() - idleSince >= 30 {
+        let now = audioClock()
+        // Not in the middle of a request, of reading it, or of a question,
+        // which ends by itself. Another voice cannot hold it open for long.
+        if handsFree, let idleSince, overlay.model.confirm == nil, now - idleSince >= 30,
+           now - idleSince >= 45 || !(utterance.pause.hasSpeech || now - heardAt < 5) {
             stopListening()
             return
         }
-        let now = audioClock()
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
         let stalledFor = audioWatch.stalledFor(now: now)
@@ -1487,6 +1526,7 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
+        micOff = false
         stopVoiceSample(keep: false)
         stopWaiting()
         if listening { stopListening(resumeWake: false) }
@@ -1532,6 +1572,7 @@ final class AppState: ObservableObject {
             return
         }
         if session == nil || status != .connected { connect() }
+        if sendOnPause { micOff = false }  // held keys are for one sentence: they do not turn it on again
         stopWaiting()
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
@@ -1569,6 +1610,10 @@ final class AppState: ObservableObject {
         if talkPause != nil { session?.sentFromMicButton() }
         talkPause = nil
         session?.endAudio()
+        guard status == .connected else {  // nothing was sent, so no answer would end Thinking
+            overlay.model.showError("Not connected yet. Say it again.")
+            return
+        }
         overlay.model.set(state: .thinking)
     }
 
@@ -1631,6 +1676,7 @@ final class AppState: ObservableObject {
         reconnectAttempt += 1
         guard let delay = reconnectPolicy.delay(before: reconnectAttempt) else {
             reconnectAttempt = 0
+            gaveUpAt = audioClock()
             notify(.gaveUp(reason: why, tries: reconnectPolicy.tries), state: .error)
             return
         }
@@ -1684,7 +1730,7 @@ final class AppState: ObservableObject {
     var rememberedTaskIDs = Set<String>()
 
     func remember(task: String) {
-        memory.record(task: task)
+        memory.record(task: task)  // typed text only as its length
         sendMemory()
     }
 
@@ -1706,7 +1752,7 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
-        if waitingForWake && current != nil { wakeRecording = nil }
+        if waitingForWake && current != nil { dropWake() }
         if handsFree {
             if current != nil { idleSince = nil }
             else if idleSince == nil { idleSince = audioClock() }
@@ -1867,9 +1913,9 @@ extension TaskRecord {
         var typed = steps.compactMap(\.typedText)
         var r = self
         r.steps = steps.map(\.persisted)
-        if !titleIsRedacted, let (verb, value) = Self.typedRequest(title),
-           verb.lowercased() == "type" || typed.contains(value) || (typed.isEmpty && state != "done") {
-            r.title = "\(verb) \(Self.length(value))"
+        if let (verb, value) = TypedRequest.read(title),
+           verb.lowercased() != "write" || typed.contains(value) || (typed.isEmpty && state != "done") {
+            r.title = "\(verb) \(TypedRequest.length(value))"
             typed.append(value)
         }
         r.notes = notes.map { Self.scrub($0, values: typed) }
@@ -1877,34 +1923,12 @@ extension TaskRecord {
     }
 
     /// A title saved as a length: Replay has nothing to run.
-    var titleIsRedacted: Bool { title.contains("[typed ") }
-
-    static func length(_ v: String) -> String {
-        let n = v.unicodeScalars.count
-        return "[typed \(n) \(n == 1 ? "char" : "chars")]"
-    }
-
-    /// `type X` / `write X` (X quoted or not): the verb and X, else nil.
-    /// Read as the brain does: any space after the verb, and no full stop
-    /// that speech-to-text put at the end.
-    static func typedRequest(_ title: String) -> (verb: String, value: String)? {
-        var said = Substring(title)
-        while let l = said.last, l.isWhitespace || l == "." || l == "!" { said.removeLast() }
-        let parts = said.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard parts.count == 2 else { return nil }
-        let verb = parts[0].trimmingCharacters(in: .punctuationCharacters)
-        guard ["type", "write"].contains(verb.lowercased()) else { return nil }
-        var rest = parts[1].trimmingCharacters(in: .whitespaces)
-        if let f = rest.first, let l = rest.last, rest.count >= 2, "\"'“‘".contains(f), "\"'”’".contains(l) {
-            rest = String(rest.dropFirst().dropLast())
-        }
-        return rest.isEmpty ? nil : (verb, rest)
-    }
+    var titleIsRedacted: Bool { TypedRequest.isRedacted(title) }
 
     /// `s` with each value (3 characters or more, longest first) as its length.
     static func scrub(_ s: String, values: [String]) -> String {
         values.filter { $0.unicodeScalars.count >= 3 }.sorted { $0.count > $1.count }
-            .reduce(s) { $0.replacingOccurrences(of: $1, with: length($1)) }
+            .reduce(s) { $0.replacingOccurrences(of: $1, with: TypedRequest.length($1)) }
     }
 }
 
