@@ -318,8 +318,11 @@ public final class MicStreamer: MicrophoneStreaming {
             let new = try? Self.opened(AVAudioEngine(), device: device, echo: on) { [weak self] in self?.handle($0) }
             DispatchQueue.main.async {
                 guard let self, self.running, self.echoChange == change, let new else {
-                    new?.engine.inputNode.removeTap(onBus: 0)
-                    new?.engine.stop()
+                    if let new {
+                        new.engine.inputNode.removeTap(onBus: 0)
+                        new.engine.stop()
+                        Self.retire(new.engine)
+                    }
                     if let self, self.echoChange == change, new == nil {  // the old one is still open
                         self.removesEcho = !on
                         self.echoFailed = on
@@ -340,6 +343,12 @@ public final class MicStreamer: MicrophoneStreaming {
         removesEcho = false
     }
 
+    /// Letting go of an engine can wait for macOS, which can wait for the main
+    /// thread: the app then hung. So the last hold on it ends somewhere else.
+    private static func retire(_ engine: AVAudioEngine) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { withExtendedLifetime(engine) {} }
+    }
+
     private func close() {
         gate.open = false
         if let changed { NotificationCenter.default.removeObserver(changed) }
@@ -347,12 +356,16 @@ public final class MicStreamer: MicrophoneStreaming {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         converter = nil
+        Self.retire(engine)
     }
 
     /// Open the microphone again after macOS stopped it. Only while someone
     /// has it open: a mic that was turned off stays off.
     func reopen() {
         guard running, !engine.isRunning else { return }
+        // Echo removal changes the audio setup itself, a moment after it opens.
+        // A new engine would do so again, without end: start this one again.
+        if removesEcho, (try? engine.start()) != nil { return }
         close()
         engine = AVAudioEngine()  // the old one keeps the old device's format
         retry()
