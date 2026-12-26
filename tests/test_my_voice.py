@@ -13,7 +13,7 @@ np = pytest.importorskip("numpy")
 
 from freefall.audio import local_speech, my_voice  # noqa: E402
 from freefall.config import Config  # noqa: E402
-from freefall.server.session import Session  # noqa: E402
+from freefall.server.session import HEARD_KEPT, Session  # noqa: E402
 from test_early_stt import HEADER, quiet, tone, voiced  # noqa: E402
 
 RATE = 24000
@@ -353,7 +353,7 @@ def test_identity_retries_use_only_same_question_audio(reply):
 
 @pytest.mark.parametrize("late, discard, key, told", [
     ("early audio", False, "pill", True),
-    ("transcribing", True, "pill", False), ("transcribing", False, "other", False),
+    ("line full", False, "pill", True), ("line full", True, "pill", False), ("line full", False, "other", False),
 ])
 def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard, key, told):
     """Or the app waits for its result and takes no second answer."""
@@ -361,9 +361,10 @@ def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard,
     async def run():
         s = session("yes", on=False)
         pending = s.pending["pill"] = asyncio.get_running_loop().create_future()
-        if late == "transcribing":
+        if late == "line full":
             s.voice_confirm = "pill"
-            s.transcription = asyncio.create_task(asyncio.sleep(60))
+            s.hearing = [asyncio.create_task(asyncio.sleep(60)) for _ in range(HEARD_KEPT)]
+            s.transcription = s.hearing[-1]
         before = s.transcription
         await s.receive(HEADER.pack(2, 0, 1) + ME)
         s.voice_confirm = "pill"
@@ -371,9 +372,9 @@ def test_an_answer_that_was_not_transcribed_is_said_to_be_unclear(late, discard,
         await s.receive(json.dumps({"type": "input.audio.end", "data": end}))
         assert s.sent == ([("confirm.heard", {"confirm_id": "pill", "verdict": "unclear", "recording": "r"})] if told else [])
         assert s.transcription is before and not s.audio and not pending.done()
-        if before:
-            before.cancel()
-        s.transcription = None
+        for t in s.hearing:
+            t.cancel()
+        await asyncio.gather(*s.hearing, return_exceptions=True)
         await s.receive(HEADER.pack(2, 0, 2) + ME)
         await s.receive(json.dumps({"type": "input.audio.end", "data": {"confirm_id": "pill", "recording": "r2"}}))
         await s.transcription

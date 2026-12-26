@@ -17,7 +17,6 @@ import json
 import logging
 import os
 import secrets
-import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -28,7 +27,7 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgra
 from ..config import ConfigError
 from ..redact import redact
 from .dispatch import DryRunOnly, MissingKey
-from .session import Session
+from .session import Busy, Session
 
 
 def socket_path(port):
@@ -106,6 +105,9 @@ class Hub:
         # starting block is per process, so a task id from before a brain
         # restart cannot name a task of the new process either (public #1159).
         self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
+        # What the last requests did, for "undo that" after the app reconnects.
+        # Only the app that started the brain gets it.
+        self.core_history = []
         self._nonces = set()  # owner nonces already used: a proof is good once
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
 
@@ -153,6 +155,8 @@ class Hub:
                 return
             s.owner = proof is not None
             s.owner_proof = proof
+            if s.owner:
+                s.core_history = self.core_history
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:
@@ -167,17 +171,11 @@ class Hub:
                     # A model spec no request can use (public #2487): say what to
                     # fix, instead of the bad_event below and a client timeout.
                     await s.emit("error", code="bad_config", message=redact(str(exc)))
-                except (
-                    ValueError,
-                    TypeError,
-                    KeyError,
-                    AttributeError,
-                    RecursionError,
-                    OverflowError,
-                    SyntaxError,
-                    struct.error,
-                    OSError,
-                ):
+                except Busy as exc:
+                    await s.emit("error", code="bad_event", message=str(exc))
+                except ConnectionClosed:
+                    raise
+                except Exception:  # one bad event never ends the connection, and the task with it
                     await s.emit(
                         "error",
                         code="bad_event",

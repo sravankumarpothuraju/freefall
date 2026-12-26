@@ -19,7 +19,8 @@ from ..typed_text import remember as remember_typed
 
 STEP_S = 25.0
 ASK_S = 60
-TASK_S = 240.0  # includes the time a question waits
+TASK_S = 240.0  # without the time a question waits for the user
+NO_ANSWER = "No answer came, so I did not do it."
 KEPT = 6  # earlier requests the model is told about
 KEPT_S = 1800.0
 # Money leaves the account: a click, never a voice.
@@ -34,6 +35,12 @@ def logged(step: str) -> str:
         line, arrow, result = "", "", step
     result = re.sub(r"(\d+ (?:new|gone)): .*", r"\1", result, flags=re.S)
     return line + arrow + re.sub(r'"[^"]*"?', '"…"', result)
+
+
+def real_now() -> float:
+    """Seconds that also pass while the computer sleeps (time.monotonic stops then)."""
+    clock = getattr(time, "CLOCK_BOOTTIME", None) or getattr(time, "CLOCK_MONOTONIC", None)  # Linux, macOS
+    return time.clock_gettime(clock) if clock is not None else time.monotonic()
 
 
 def wanted(s, *, user: bool, provider, mode) -> bool:
@@ -72,6 +79,7 @@ class CoreRun:
     def __init__(self, s, t):
         self.s, self.t = s, t
         self.asks = 0
+        self.unanswered = False
 
     async def step(self, line, state_id):
         q = "core_" + uuid.uuid4().hex
@@ -111,8 +119,14 @@ class CoreRun:
             s.click_confirm = key
         await s.label("Waiting for you")
         t0 = time.perf_counter()
+        now = asyncio.get_running_loop().time
+        left = self.limit.when() - now()
+        self.limit.reschedule(None)
         yes = await s.request(key, "confirm.request", ASK_S, confirm_id=key, cmd_id=key, summary=what + "?",
                               countdown_s=ASK_S, **({"voice": voice} if capable else {}))
+        self.limit.reschedule(now() + left)
+        # The pill says no itself when its time is over.
+        self.unanswered = yes is not True and time.perf_counter() - t0 >= ASK_S - 0.5
         await s.label("Working")
         # A command in a terminal can hold a password or a key.
         self.log("core_asked", what=re.sub(r'^Run ".*" in ', 'Run "…" in ', what, flags=re.S), yes=yes is True, voice=voice, ms=round((time.perf_counter() - t0) * 1000))
@@ -132,8 +146,8 @@ class CoreRun:
             self.s.telemetry.event(kind, task_id=self.t.id, **data)
 
     def history(self) -> list[str]:
-        now = self.s.clock.now()
-        self.s.core_history = [h for h in self.s.core_history if now - h[0] < KEPT_S][-KEPT:]
+        now = real_now()
+        self.s.core_history[:] = [h for h in self.s.core_history if now - h[0] < KEPT_S][-KEPT:]
         return [h[1] for h in self.s.core_history]
 
     async def run(self) -> Outcome:
@@ -145,8 +159,10 @@ class CoreRun:
         out = Outcome("stopped")
         try:
             with acting():  # one run at a time acts on this computer
-                async with asyncio.timeout(TASK_S):
+                async with asyncio.timeout(TASK_S) as self.limit:
                     out = await core.run(self.t.title)
+            if out.status == "refused" and self.unanswered:
+                out.text = NO_ANSWER
         finally:
             # Also after a stop or an error: "undo that" means what did run.
             self.remember(core, out)
@@ -157,7 +173,7 @@ class CoreRun:
     def remember(self, core: Core, out: Outcome) -> None:
         did = "; ".join(x[:150] for x in core.did[-6:]) or "nothing"
         self.s.core_history.append((
-            self.s.clock.now(),
+            real_now(),
             f"{self.t.title!r}: {out.status}, in {core.app or 'no app'}. Lines: {did}. Told the user: {out.text[:200]}",
         ))
 

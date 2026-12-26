@@ -239,6 +239,14 @@ def _bag(state: dict) -> list[tuple]:
     ]
 
 
+def _same_line(x: str, y: str) -> bool:
+    """A long line is shown whole near the caret and cut with "…" elsewhere."""
+    if x == y:
+        return True
+    short, long = sorted((x, y), key=len)
+    return short.endswith("…") and len(short) > 200 and long.startswith(short[:-1])
+
+
 WINDOWS = 12  # the client lists no more
 
 
@@ -280,8 +288,9 @@ def diff(a: dict, b: dict) -> list[str]:
     if ta and tb:
         if ta["total"] != tb["total"]:
             out.append(f"the text has {tb['total']} lines, before {ta['total']}")
-        elif ta["first"] == tb["first"] and ta["lines"] != tb["lines"]:
-            changed = [ta["first"] + i for i, (x, y) in enumerate(zip(ta["lines"], tb["lines"])) if x != y]
+        elif ta["first"] == tb["first"] and (
+            changed := [ta["first"] + i for i, (x, y) in enumerate(zip(ta["lines"], tb["lines"])) if not _same_line(x, y)]
+        ):
             out.append("text changed on line " + ", ".join(map(str, changed[:6])))
         if ta["caret"] != tb["caret"]:
             out.append(f"the caret is on line {tb['caret']}")

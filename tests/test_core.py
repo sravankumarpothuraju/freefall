@@ -282,3 +282,11 @@ def test_a_save_is_seen_by_the_date_of_the_file():
     a, b = {**BASE, "saved": 1.5}, {**BASE, "saved": 2.5}
     assert diff(a, b) == ["the file was saved"]
     assert diff(a, {**b, "window": "Other"}) == ['the window is now "Other"']
+
+
+def test_a_long_line_shown_whole_after_the_caret_moved_is_no_change():
+    from freefall.brain.core import _same_line
+
+    whole = "word " * 100
+    assert _same_line(whole, whole[:240] + "…") and _same_line(whole[:240] + "…", whole)
+    assert not _same_line("new " + whole, whole[:240] + "…") and not _same_line("a", "a…")
