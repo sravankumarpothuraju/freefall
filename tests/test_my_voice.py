@@ -432,3 +432,23 @@ def test_a_short_yes_is_known_by_an_earlier_one():
     learned()  # a new recording starts over
     with pytest.raises(my_voice.MyVoiceError):
         my_voice._profile("answers")
+
+
+@pytest.mark.parametrize("said,pcm,starts", [
+    ("scroll down a little instead", ME, True), ("scroll down a little instead", OTHER, False),
+    ("yes but wait a moment", ME, False), ("why now", ME, False),
+])
+def test_something_else_said_to_a_question_declines_it_and_is_done(said, pcm, starts):
+    learned()
+
+    async def run():
+        s = session(said)
+        s.stop = AsyncMock()
+        s.pending["pill"] = asyncio.get_running_loop().create_future()
+        s.voice_confirm = "pill"
+        await s.answer_audio("pill", "r", pcm)
+        assert s.sent[0][1]["verdict"] == "unclear"  # never a yes
+        assert [c.args[0] for c in s.start.await_args_list] == ([said] if starts else [])
+        assert s.stop.await_count == int(starts)
+
+    asyncio.run(run())

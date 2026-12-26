@@ -50,7 +50,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import same_screen, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import core_run, routines
-from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, normalized, stops_task, too_late, wake_request
+from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, new_request, normalized, stops_task, too_late, wake_request
 from .windows import WindowFocus
 
 # Quiet after a whole question that ends the request. The app waits 1.2 s for
@@ -1281,7 +1281,7 @@ class Session:
                 and "confirm.voice" in self.capabilities and self.live is None and voice_stays_local(self.cfg))
 
     async def answer_audio(self, key, recording, pcm):
-        verdict, unsure, stop = "unclear", False, False
+        verdict, unsure, stop, instead = "unclear", False, False, ""
         if heard_speech(pcm, 24000):
             try:
                 text = await self.transcribe(pcm)
@@ -1292,6 +1292,8 @@ class Session:
                 # else's leaves the question open for a click.
                 if verdict == "yes" and not await self.yes_is_mine(key, pcm):
                     verdict, unsure = "unclear", True
+                elif verdict == "unclear" and self.can_answer(key) and new_request(text) and await self.whose(pcm) == "me":
+                    instead = wake_request(text) or text
             except Exception as exc:
                 log(f"answer: could not be heard ({type(exc).__name__})")  # the pill stays clickable
         log(f"answer: {'yes, but not sure whose voice' if unsure else verdict}, {len(pcm) / 48000:.1f} s")
@@ -1304,6 +1306,11 @@ class Session:
             stop = False  # the question and its task are over
         if stop:
             await self.stop()
+        elif instead:
+            # They want something else now: the question is declined, never approved.
+            await self.stop()
+            await self.emit("audio.heard", text=instead, close=False)
+            await self.start(instead, user=True)
 
     async def yes_is_mine(self, key, pcm, whose=None):
         """One short "yes" is often too short to tell whose voice it is. Said

@@ -150,4 +150,11 @@ import Testing
         #expect(!CoreStepper.holds("something else", "hello"))
         #expect(CoreStepper.holds("", "\n"))
     }
+
+    @Test func onlySearchFieldsTakeReturnWithoutAQuestion() {
+        for name in ["Search", "Address and search bar", "Search or enter address", "Find in page"] { #expect(CoreStepper.isSearch(name: name)) }
+        for name in ["", "Message", "Search or send a message", "Email address", "Reply", "Shipping address", "Chat with ChatGPT", "Search and delete"] {
+            #expect(!CoreStepper.isSearch(name: name))
+        }
+    }
 }

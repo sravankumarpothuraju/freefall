@@ -76,13 +76,18 @@ def asking(s) -> bool:
     return s.core_asked is not None and s.clock.now() - s.core_asked < KEPT_S
 
 
+NAMED = frozenset(("row", "cell", "tab", "outline row", "list item", "image"))
+
+
 def names_on(state: dict) -> str:
     """Names a request may use, for the speech model on this computer: those in
     the text around the caret, then controls and windows."""
     text = " ".join((state.get("text") or {}).get("lines") or ())
     found = re.findall(r"\b(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+)\b", text)
     found += [str(state.get("window") or "")]
-    found += [str(e.get("name") or "") for e in state.get("elements") or ()]
+    # Buttons and fields have ordinary words, which the model knows: "Home" on
+    # a page made it read every long request twice.
+    found += [str(e.get("name") or "") for e in state.get("elements") or () if e.get("role") in NAMED]
     short = (re.sub(r"\s+", " ", x).strip(" .,") for x in found)
     return ", ".join(list(dict.fromkeys(x for x in short if 2 < len(x) <= 40 and len(x.split()) <= 4))[:60])
 

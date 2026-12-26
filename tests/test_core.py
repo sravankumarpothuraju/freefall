@@ -315,4 +315,33 @@ def test_both_readings_reach_the_model_and_the_request_stays_as_heard():
     assert "SAME SOUND" not in c.ask_text("Stop practice one", {"id": "s", "app": "Editor", "window": "a", "elements": [], "menus": []})
     names = names_on({"window": "shop – Cart.java", "text": {"lines": ["public class StockPracticeOne {", "int stockTotal = the value"]},
                       "elements": [{"n": 1, "role": "button", "name": "Refactor"}, {"n": 2, "role": "row", "name": "a very long name of a row"}]})
-    assert names == "StockPracticeOne, stockTotal, shop – Cart.java, Refactor"
+    assert names == "StockPracticeOne, stockTotal, shop – Cart.java"  # a button is an ordinary word
+
+
+def test_a_point_says_what_stands_there_and_scroll_is_a_tool():
+    assert parse('press 40 50 "Send button" shift').args == {"verb": "press", "x": 40, "y": 50, "target": "Send button", "keys": ["shift"]}
+    assert parse("scroll down").args == {"verb": "scroll", "target": "down"}
+    assert parse("scroll up slowly").args == {"verb": "scroll", "target": "up", "times": 15}
+    with pytest.raises(BadLine):
+        parse("scroll sideways")
+
+
+@pytest.mark.parametrize("stops, sent", [("end", 3), ("stopped", 2)])
+def test_a_slow_scroll_goes_on_to_the_end_of_the_page_or_a_stop(stops, sent):
+    got = []
+
+    async def step(line, state_id):
+        page = {"id": "s", "app": "Web", "window": "Page", "elements": [], "menus": []}
+        if line is not None:
+            got.append(line)
+        at = min(len(got), 2)
+        page["elements"] = [{"n": 1, "role": "text", "name": f"part {at}"}]
+        if stops == "stopped" and len(got) == 2:
+            return {"ok": False, "error": "stopped", "state": page}
+        return {"ok": True, "state": page}
+
+    async def think(system, user, images):
+        yield "scroll down slowly\ndone\n"
+
+    out = asyncio.run(Core(step, think, None).run("scroll down slowly"))
+    assert len(got) == sent and out.status == ("done" if stops == "end" else "refused")

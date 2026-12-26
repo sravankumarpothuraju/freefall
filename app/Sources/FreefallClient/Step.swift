@@ -694,6 +694,21 @@ final class CoreStepper {
             guard !path.isEmpty else { throw Refused.failed("menu needs a path like File > Save") }
             return try menu(path, root: root, app: name, gate: named, go: go)
 
+        case "scroll":
+            guard let w = root.node(kAXFocusedWindowAttribute), let f = w.frame, f.width > 0 else { throw Refused.failed("no window to scroll") }
+            // Where the pointer is when that is in the window: a page beside a list.
+            let at = CGEvent(source: nil)?.location ?? .zero
+            let p = f.contains(at) && executor.ownWindowOnTop(at: at, pid: pid) ? at : CGPoint(x: f.midX, y: f.midY)
+            guard executor.ownWindowOnTop(at: p, pid: pid) else { throw Refused.failed("something covers it") }
+            let sign = l.target == "up" ? 1 : -1, slow = l.times ?? 0
+            let steps = slow > 0 ? min(slow, 20) * 5 : 12
+            for _ in 0..<steps {
+                try go()
+                let evs = [OSEvent(.scroll, x: p.x, y: p.y, dy: sign * (slow > 0 ? 1 : 4)), OSEvent(.sleep, ms: slow > 0 ? 200 : 15)]
+                do { try executor.postAll(evs, to: .system) } catch { throw Refused.failed("the scroll did not go out") }
+            }
+            return true
+
         case "keys":
             let keys = (l.keys ?? []).map { k -> String in
                 let n = Keys.normalize(k) ?? k
@@ -866,7 +881,10 @@ final class CoreStepper {
         let hit = root.elementOrDeepest(at: p)
         if hit?.isSecure == true, hit?.isText == true { throw Refused.failed("that is a password field") }
         let r = hit.flatMap(Read.init)
-        let own = r.map { $0.name.isEmpty ? (hit?.value.map { String($0.prefix(80)) } ?? "") : $0.name } ?? ""
+        let real = r.map { $0.name.isEmpty ? (hit?.value.map { String($0.prefix(80)) } ?? "") : $0.name } ?? ""
+        // The app does not name it: what the model saw there is asked and judged.
+        let seen = l.target ?? ""
+        let own = real.isEmpty ? seen : real
         let dialog = hit.map(Self.dialogText) ?? ""
         // Nobody can tell what an unnamed place does: ask.
         let quiet = r.map { AXNode.textRoles.contains($0.role) || Self.rows.contains($0.role) } ?? false
@@ -885,8 +903,23 @@ final class CoreStepper {
             let path = item.path.joined(separator: " > ")
             return ("Press \(keys.joined(separator: "+")) (\(path)) in \(app)", StepRisk.inMenu(item.path), StepRisk.harmless(item.path))
         }
+        // Return in a search or address field searches, whatever buttons are around it.
+        if keys == ["return"], let f = root.focused, let r = Read(f), AXNode.textRoles.contains(r.role), Self.searches(r), Self.dialogText(f).isEmpty {
+            return ("Press return (search) in \(app)", false, true)
+        }
         let other = plainKeyRisk(keys, root: root, pid: pid, app: app)
         return (other.text, other.risk, false)
+    }
+
+    private static func searches(_ r: Read) -> Bool {
+        r.subrole == "AXSearchField" || isSearch(name: r.name)
+    }
+
+    /// "Search", "Address and search bar", "Search or enter address"; not "Search or send a message".
+    static func isSearch(name: String) -> Bool {
+        let w = StepRisk.words(in: name)
+        return !Set(w).isDisjoint(with: ["search", "address", "find"]) && StepRisk.word(in: name) == nil
+            && Set(w).isDisjoint(with: ["message", "email", "mail", "comment", "reply", "chat", "to", "street", "shipping", "billing"])
     }
 
     /// The menu item a shortcut stands for. Return with cmd or shift is judged as Return.

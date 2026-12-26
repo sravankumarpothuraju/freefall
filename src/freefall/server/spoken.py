@@ -68,6 +68,13 @@ def answer_verdict(text, question=None):
     return "unclear"
 
 
+def new_request(text):
+    """Said to an open question, and no answer to it: "scroll down instead".
+    Anything with a yes or a no in it may be about the question and is not."""
+    said = normalized(wake_request(text) or text).split()
+    return len(said) >= 4 and not (_SAYS_YES | _TURNS | {"sure", "ok", "okay"}).intersection(said)
+
+
 # The score can hide a target floor. Check both, including the receiving app.
 SENSITIVE = re.compile(
     r"terminal|iterm|shell|console|powershell|command|script|settings|preferences|permissions?|install|"

@@ -518,6 +518,7 @@ def second_look(np, inner, last, text: str, hints: Hints, limit: int) -> str:
 
 NAME_GAP = 10.0  # as HINT_GAP, and a little more for each word
 NAME_TOKENS = 160  # Whisper takes 224 before the recording
+NAME_WORDS = 12  # in a long sentence the reader has enough around the name
 NAME_LIKE = 0.65  # how much the letters of a name and of what was heard must agree
 
 
@@ -555,7 +556,7 @@ def _word_set(text: str) -> set[str]:
 
 def read_with_names(np, inner, last, text: str, hints: Hints, limit: int) -> None:
     """Never changes `text`: the reader of both, who sees the screen, judges."""
-    if not text or not last or hints.also is None or not hints.names or len(text.split()) > 30:
+    if not text or not last or hints.also is None or not hints.names or len(text.split()) > NAME_WORDS:
         return
     like = names_like(text, hints.names)
     if not like:
