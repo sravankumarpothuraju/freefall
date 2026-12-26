@@ -283,7 +283,7 @@ def has(state: dict, words: str) -> bool:
     """On the screen: only what the apps show, not our own words, numbers or a
     closed menu. 12 is not in 120."""
     text = (state.get("text") or {}).get("lines", [])
-    seen = [state["app"], state.get("window"), state.get("layer_text"), " ".join(text)]
+    seen = [state["app"], state.get("window"), state.get("layer_text"), (state.get("focus") or {}).get("name"), " ".join(text)]
     seen += [v for w in state.get("windows", []) for v in (w["app"], w["title"])]
     seen += [v for e in state.get("elements", []) for v in (e.get("name"), e.get("value"))]
     want = re.escape(" ".join(words.casefold().split()))
@@ -427,7 +427,7 @@ class Core:
                 if got.get("refused"):
                     return Outcome("refused", "Okay, I left it."), state, moved, ""
                 after = got.get("state") or state
-                changed = diff(state, after)
+                changed = diff(got.get("before") or state, after)
                 if after["app"] != state["app"] or line.verb == "open":
                     opened = line.verb == "open" and bool(got.get("ok"))
                 if line.verb == "open" or after["app"] != state["app"]:
@@ -442,7 +442,7 @@ class Core:
                 if not got.get("ok"):
                     error = got.get("error") or "it failed"
                     if changed or error == "stopped":
-                        self.did.append(f"{line.raw} (only partly)")
+                        self.did.append(f"{line.raw} (failed, but something changed)")
                     if error == "stopped":
                         return Outcome("refused", "Stopped."), state, moved, ""
                     self.problem, self.failed, self.maybe = _plain(error), line.verb, bool(changed)
@@ -493,8 +493,11 @@ class Core:
             if not await self.approve(what):
                 self.steps.append(f"{line.raw} -> the user said no")
                 return {"refused": True}
+            # What came while the user thought is not what the line did.
+            before = ((await self.step(None, None)) or {}).get("state")
             # One yes covers this line on this target; the client compares.
             got = await self.send(line, {**args, "approved": what}, batch)
+            got = got and {**got, "before": before}
             if got and got.get("ask"):
                 return {"ok": False, "error": "it changed while the user was asked"}
         return got
@@ -518,7 +521,7 @@ class Core:
         """The dialog that came while these lines ran: it was not there when
         the model wrote them, so "done" can not have meant it."""
         kind = state.get("layer") or ""
-        same = (kind, state.get("layer_text")) == (batch.get("layer") or "", batch.get("layer_text"))
+        same = all(state.get(k) == batch.get(k) for k in ("app", "layer", "layer_text"))
         return kind if kind in ("sheet", "dialog") and not same else ""
 
     async def finish(self, line: Line, state: dict, batch: dict):
@@ -539,8 +542,11 @@ class Core:
                 return None, state
             for _ in range(6):
                 if has(state, line.text) != line.gone and not self.opened_dialog(batch, state):
-                    cut = line.gone and bool(state.get("more"))  # a list that was cut may only not show it
-                    if cut:
+                    # A list that was cut may only not show it. And after a line that failed or did
+                    # nothing, something that went away by itself proves nothing.
+                    cut = line.gone and bool(state.get("more") or self.idle)
+                    if self.problem or cut:
+                        self.maybe, self.idle = True, ""
                         break
                     return Outcome("done", "Done."), state
                 await asyncio.sleep(0.5)

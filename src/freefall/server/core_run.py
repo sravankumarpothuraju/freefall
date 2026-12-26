@@ -110,10 +110,10 @@ class CoreRun:
         return out
 
     def remember(self, core: Core, out: Outcome) -> None:
-        did = "; ".join(core.did) or "nothing"
+        did = "; ".join(x[:150] for x in core.did[-6:]) or "nothing"
         self.s.core_history.append((
             self.s.clock.now(),
-            f"{self.t.title!r}: {out.status}, in {core.app or 'no app'}. Lines: {did[:600]}. Told the user: {out.text[:200]}",
+            f"{self.t.title!r}: {out.status}, in {core.app or 'no app'}. Lines: {did}. Told the user: {out.text[:200]}",
         ))
 
 
