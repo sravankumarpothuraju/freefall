@@ -325,7 +325,7 @@ def test_a_mixed_recording_starts_nothing_and_asks_who(monkeypatch):
         assert "confirm.request" in kinds(s)
         s.drop_who()
         await asyncio.sleep(0)
-        assert "not sure who spoke" in lines[-1] and "reopened" not in "".join(lines)
+        assert "not sure who spoke" in lines[-2] and "other words" in lines[-1] and "reopened" not in "".join(lines)
 
     asyncio.run(run())
 
