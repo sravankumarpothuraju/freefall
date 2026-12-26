@@ -30,8 +30,7 @@ extension AppState {
             // Escape is read from every app. While waiting there is nothing to
             // stop, so it only drops what was heard so far.
             if self.waitingForWake {
-                self.wakeRecording = nil
-                self.resetUtterance()
+                self.dropWake()
                 return
             }
             let active = self.handsFree || self.answerID != nil
@@ -43,12 +42,19 @@ extension AppState {
             guard let self, self.session === client, self.waitingForWake,
                   self.wakeRecording == result.recording else { return }
             self.wakeRecording = nil
-            self.resetUtterance()
             guard let request = result.request, self.wakeUnavailable == nil,
                   self.current == nil, self.overlay.model.confirm == nil,
                   !self.playbackMuted(for: 0.3) else { return }
+            // "Hey Freefall" ... "open Notes": the second part may begin while
+            // the first is still being read.
+            var said = self.utterance
+            let goesOn = request.isEmpty && !self.wakeCut && self.wakeLine.isEmpty && said.pause.speechStarted
             self.startListening(sendOnPause: true, woke: true)
             guard self.handsFree else { return }
+            if goesOn {
+                said.after = self.utterance.after
+                self.utterance = said
+            }
             if self.wakeCut {  // half a sentence is not a request
                 self.tailSince = self.audioClock()
                 self.overlay.model.transcript("Listening. Please say that again.")
@@ -69,7 +75,13 @@ extension AppState {
             }
             guard self.handsFree else { return }
             if heard.close {
+                // Without "Hey Freefall" the microphone was asked to stay off:
+                // a question of the running task must not open it again.
+                self.micOff = !self.wakeEnabled || self.wakePaused
                 self.stopListening()
+            } else if heard.text.isEmpty {  // only "Hey Freefall" again
+                if self.idleSince != nil { self.idleSince = self.audioClock() }
+                self.overlay.model.transcript("Listening. What should I do?")
             } else { self.overlay.model.transcript(heard.text) }
         }
         client.events.myVoice = { [weak self, weak client] state in
@@ -79,7 +91,7 @@ extension AppState {
         }
         overlay.model.canHearAnswer = { [weak self] in
             guard let self else { return false }
-            return self.sayYes && self.supportsHandsFree && !self.live && self.voiceSample == nil && self.micAllowed()
+            return self.sayYes && self.supportsHandsFree && !self.micOff && !self.live && self.voiceSample == nil && self.micAllowed()
                 && (!self.listening || self.handsFree)
         }
         overlay.model.replyMuted = { [weak self] in
@@ -97,9 +109,12 @@ extension AppState {
     }
 
     func micClicked() {
-        if waitingForWake || listening {
+        let answering = answerID != nil
+        if waitingForWake || listening || live || answering {
             wakePaused = wakeEnabled
-            if waitingForWake { stopWaiting() } else { stopListening() }
+            micOff = true
+            if live { endLive(notify: true) } else if waitingForWake { stopWaiting() } else if listening { stopListening() }
+            else { overlay.model.disableVoice() }  // the question stays, for a click
         } else {
             wakePaused = false
             micByHand = true
@@ -141,9 +156,59 @@ extension AppState {
     func stopWaiting() {
         guard waitingForWake else { return }
         waitingForWake = false
-        wakeRecording = nil
-        resetUtterance()
+        dropWake()
         releaseMic()
+    }
+
+    /// Nothing heard so far may wake it.
+    func dropWake() {
+        wakeRecording = nil
+        wakeLine.removeAll()
+        resetUtterance()
+    }
+
+    /// The next recording that may hold "Hey Freefall". One is read at a time;
+    /// an answer that never comes holds the others back only for a while.
+    private func sendWake(at time: Double) {
+        if wakeRecording != nil, time - wakeSentAt >= Self.wakeAnswerLost { wakeRecording = nil }
+        guard wakeRecording == nil, !wakeLine.isEmpty else { return }
+        let next = wakeLine.removeFirst()
+        var burst = AudioEnd()
+        wakeRecording = UUID().uuidString
+        wakeSentAt = time
+        wakeCut = next.cut
+        burst.recording = wakeRecording
+        burst.wake_pcm = next.pcm.base64EncodedString()
+        wakeAttempts.append(time)
+        session?.endAudio(burst)
+    }
+
+    static let wakeAnswerLost = 15.0
+
+    /// "Hey Freefall" is on, so it must come back by itself after anything: a
+    /// microphone that did not open or fell silent, an unlock macOS did not
+    /// report, a brain that was away longer than the retries.
+    func keepWaking() {
+        guard wakeEnabled, !wakePaused, disclosureAccepted else { return }
+        let now = audioClock()
+        if !wakeBlocks.isEmpty {
+            guard now - wakeBlockedAt >= 60, userIsHere() else { return }
+            wakeBlocks.removeAll()
+        }
+        if case .unreachable = status, reconnectAttempt == 0 {
+            let since = gaveUpAt ?? now
+            gaveUpAt = now - since >= 30 ? now : since
+            if now - since >= 30 { connect() }
+            return
+        }
+        startWaiting()
+    }
+
+    /// Unlocked, this user's turn, and the display on.
+    static func sessionInUse() -> Bool {
+        guard let s = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return s["CGSSessionScreenIsLocked"] as? Bool != true && s["kCGSSessionOnConsoleKey"] as? Bool == true
+            && CGDisplayIsAsleep(CGMainDisplayID()) == 0
     }
 
     func observeMic(center: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -160,6 +225,7 @@ extension AppState {
         for (source, stop, resume) in changes {
             observers.append(source.publisher(for: stop).receive(on: DispatchQueue.main).sink { [weak self] _ in
                 self?.wakeBlocks.insert(stop.rawValue)
+                self?.wakeBlockedAt = self?.audioClock() ?? 0
                 self?.discardTalk()
                 self?.endLive(notify: true)
                 self?.endVoiceCapture()
@@ -257,23 +323,23 @@ extension AppState {
         let pill = overlay.model.confirm
         // Not while a task runs: then a spoken "Stop" must work, call or no call.
         if (waitingForWake || handsFree) && answerID == nil && current == nil && !micByHand && anotherAppListens(at: time) {
-            wakeRecording = nil
-            resetUtterance()
+            dropWake()
             return
         }
         if waitingForWake {
             if current != nil || pill != nil || playbackMuted(for: 0.3) {
-                wakeRecording = nil
-                resetUtterance()
+                dropWake()
                 return
             }
             wakeAttempts.removeAll { time - $0 >= 60 }
-            guard wakeRecording == nil, wakeAttempts.count < 20 else { return }
+            guard wakeAttempts.count < 20 else { return }
+            sendWake(at: time)
         } else if playbackMuted(for: pill == nil ? 0.3 : 0.5) || (pill?.voice == true && answerID == nil) {
             resetUtterance()
             return
         }
-        if let id = answerID, pill?.id != id || pill?.recording != nil { return }
+        // An answer said while the last one is still being read waits below.
+        if let id = answerID, pill?.id != id { return }
         let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
         utterance.pause.answer = answerID != nil || pill?.who == true
         let end = utterance.append(data, level: AudioLevel.level(samples), seq: seq, time: time, working: current != nil)
@@ -282,13 +348,9 @@ extension AppState {
             guard end || utterance.pcm.count >= limit else { return }
             defer { resetUtterance() }
             guard utterance.pause.hasSpeech, wakeUnavailable == nil else { return }
-            var burst = AudioEnd()
-            wakeRecording = UUID().uuidString
-            wakeCut = !end
-            burst.recording = wakeRecording
-            burst.wake_pcm = utterance.pcm.prefix(limit).base64EncodedString()
-            wakeAttempts.append(time)
-            session?.endAudio(burst)
+            wakeLine.append((utterance.pcm.prefix(limit), !end))
+            if wakeLine.count > 2 { wakeLine.removeFirst() }
+            sendWake(at: time)
             return
         }
         if let since = tailSince, handsFree, answerID == nil {
@@ -319,6 +381,7 @@ extension AppState {
         if end {
             // As after the mic button: the pointer drifting must not cancel it.
             if recording.hands_free == true && recording.busy != true { session?.sentFromMicButton() }
+            if recording.hands_free == true { heardAt = time }
             session?.endAudio(recording)
             utterance = MicUtterance(pause: utterance.pause.next())
         }

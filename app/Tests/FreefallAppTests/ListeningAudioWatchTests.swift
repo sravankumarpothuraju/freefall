@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import FreefallClient
+@testable import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -46,6 +46,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     s.voiceOn = true
     s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: true)))
     s.startAudioWatch = { _ in { } }  // no timer in tests: tests call the check directly
+    s.startWakeWatch = { _ in { } }
     s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
     s.recordReadiness = { _ in }
     s.otherMicApp = { nil }  // not what this Mac is doing while the tests run
@@ -783,6 +784,10 @@ private func talk(_ seconds: TimeInterval, loud: Double, room: Double) -> [(Doub
                 client.events.audioHeard(try JSONDecoder().decode(AudioHeard.self, from: json))
             default: s.audioClock = { 30 }; s.checkMicrophoneAudio()
             }
+            switch reason {
+            case "mic off", "stop listening": #expect(s.micOff == (reason == "mic off"))
+            default: #expect(!s.micOff)
+            }
             #expect(!s.listening && s.waitingForWake == (reason != "mic off"))
         }
         s.wakeEnabled = false
@@ -1002,4 +1007,325 @@ private func chunks(_ s: AppState, _ seconds: Double) {
         #expect(s.tasks[1].notes.isEmpty)
         s.session = nil
     }
+}
+
+// MARK: - Every state has a way out without a click
+
+private let voicePCM = [Int16](repeating: 12000, count: 960).withUnsafeBytes { Data($0) }
+private let quietPCM = Data(count: 1920)
+
+/// Feeds sound in real order on a clock the test owns.
+@MainActor private final class Room {
+    let s: AppState
+    var now = 0.0, seq: UInt32 = 0
+    init(_ s: AppState) {
+        self.s = s
+        s.audioClock = { [unowned self] in now }
+    }
+    func hear(_ seconds: Double, _ data: Data) {
+        for _ in 0..<Int((seconds / 0.04).rounded()) {
+            now += 0.04; seq += 1
+            s.captureChunk(data, seq: seq, time: now)
+        }
+    }
+    func woke(_ request: String?) throws {
+        var d = ["recording": try #require(s.wakeRecording)]
+        d["request"] = request
+        s.session!.events.audioWake(try JSONDecoder().decode(AudioWake.self, from: JSONEncoder().encode(d)))
+    }
+}
+
+@MainActor @Test func theWakePhraseIsHeardWhileTheLastSoundIsRead() throws {
+    let s = wakeState(FakeMic())
+    let room = Room(s), client = s.session!
+    s.wakeEnabled = true
+    let sent = client.connection.sentEvents
+    room.hear(1, voicePCM)
+    room.hear(1.4, quietPCM)
+    #expect(client.connection.sentEvents == sent + 1)
+    let first = s.wakeRecording
+    room.hear(1, voicePCM)  // said before the answer came
+    room.hear(1.4, quietPCM)
+    #expect(client.connection.sentEvents == sent + 1 && s.wakeRecording == first && s.wakeLine.count == 1)
+    try room.woke(nil)
+    room.hear(0.04, quietPCM)
+    #expect(client.connection.sentEvents == sent + 2 && s.wakeRecording != first && s.wakeLine.isEmpty)
+    // Nothing of it is kept once a task, a question or a call takes over.
+    room.hear(1, voicePCM)
+    room.hear(1.4, quietPCM)
+    #expect(s.wakeLine.count == 1)
+    s.overlay.model.requestConfirm(id: "p", summary: "Open", countdown: 5)
+    room.hear(0.04, quietPCM)
+    #expect(s.wakeLine.isEmpty && s.wakeRecording == nil)
+    s.wakeEnabled = false
+}
+
+@MainActor @Test func aWakeAnswerThatNeverComesDoesNotDeafenIt() {
+    let s = wakeState(FakeMic())
+    let room = Room(s), client = s.session!
+    s.wakeEnabled = true
+    let sent = client.connection.sentEvents
+    room.hear(1, voicePCM)
+    room.hear(1.4, quietPCM)
+    #expect(s.wakeRecording != nil)
+    room.hear(AppState.wakeAnswerLost + 1, quietPCM)
+    #expect(s.wakeRecording == nil && s.waitingForWake)
+    room.hear(1, voicePCM)
+    room.hear(1.4, quietPCM)
+    #expect(client.connection.sentEvents == sent + 2)
+    s.wakeEnabled = false
+}
+
+@MainActor @Test func whatFollowsTheWakePhraseIsNotLost() throws {
+    for request in ["", "open Notes"] {
+        let s = wakeState(FakeMic())
+        let room = Room(s), client = s.session!
+        s.wakeEnabled = true
+        room.hear(1, voicePCM)
+        room.hear(1.4, quietPCM)
+        room.hear(0.6, voicePCM)  // "open No..." while "Hey Freefall" is read
+        try room.woke(request)
+        #expect(s.handsFree)
+        #expect((s.utterance.pcm.count > 24000) == request.isEmpty)
+        let frames = client.connection.sentFrames
+        room.hear(0.4, voicePCM)
+        room.hear(1.4, quietPCM)
+        #expect(client.connection.sentFrames > frames && !s.utterance.streaming)
+        s.wakeEnabled = false
+    }
+}
+
+@MainActor @Test func theWakePhraseComesBackByItself() {
+    for reason in ["cannot open", "silent", "missed unlock", "still locked", "clicked off"] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        var now = 0.0
+        s.audioClock = { now }
+        s.userIsHere = { reason != "still locked" }
+        if reason == "cannot open" { mic.startError = MicFailure() }
+        s.wakeEnabled = true
+        switch reason {
+        case "cannot open":
+            #expect(!s.waitingForWake)
+            s.keepWaking()
+            #expect(!s.waitingForWake && mic.starts == 2)
+            mic.startError = nil
+        case "silent":
+            now = AppState.micStopAfter + 1
+            s.checkMicrophoneAudio()
+        case "clicked off": s.micClicked()
+        default:
+            s.stopWaiting()
+            s.wakeBlocks.insert("com.apple.screenIsLocked")
+            s.keepWaking()
+            #expect(!s.waitingForWake, "the Mac may only be on its way to sleep")
+            now = 61
+        }
+        #expect(!s.waitingForWake)
+        s.keepWaking()
+        #expect(s.waitingForWake == !["still locked", "clicked off"].contains(reason), "\(reason)")
+        s.wakeEnabled = false
+        let starts = mic.starts
+        s.keepWaking()
+        #expect(mic.starts == starts)
+    }
+}
+
+@MainActor @Test func theWakeWatchRunsOnlyWhileThePhraseIsOn() {
+    let s = wakeState(FakeMic())
+    var running = 0
+    s.startWakeWatch = { _ in running += 1; return { running -= 1 } }
+    #expect(running == 0)
+    s.wakeEnabled = true
+    s.wakeEnabled = true
+    #expect(running == 1)
+    s.wakeEnabled = false
+    #expect(running == 0)
+}
+
+@MainActor @Test func aBrainThatWasAwayLongIsTriedAgainOnlyForTheWakePhrase() {
+    for wake in [false, true] {
+        let s = wakeState(FakeMic())
+        var now = 0.0, tries = 0
+        s.audioClock = { now }
+        s.brainURL = Freefall.defaultBrainURL
+        s.ensureBrain = { _, _ in tries += 1 }
+        s.wakeEnabled = wake
+        s.session = nil
+        s.status = .unreachable("gone")
+        s.keepWaking()
+        now = 29
+        s.keepWaking()
+        #expect(tries == 0)
+        now = 31
+        s.keepWaking()
+        #expect(tries == (wake ? 1 : 0))
+        s.keepWaking()  // connecting: wait for it
+        #expect(tries == (wake ? 1 : 0))
+        s.wakeEnabled = false
+    }
+}
+
+@MainActor @Test func aMicrophoneTurnedOffByHandIsNotOpenedByAQuestion() {
+    for (wake, off) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        s.wakeEnabled = wake
+        s.startListening(sendOnPause: true)
+        s.tasks = [TaskRecord(id: "t", title: "Open Notes", state: "active", started: Date(), mode: "dryRun")]
+        if off { s.micClicked() } else { s.stopListening() }
+        #expect(!s.listening && s.waitingForWake == (wake && !off))
+        let m = s.overlay.model, starts = mic.starts
+        m.requestConfirm(id: "pill", summary: "Close Notes", countdown: 30, voice: true)
+        m.advance(pointer: .zero, now: m.confirm!.start + 0.6)
+        #expect((s.answerID == "pill") == !off && mic.starts == starts + (off ? 0 : 1))
+        #expect(m.confirm != nil, "the question stays for a click")
+        m.answerConfirm(false)
+        s.startListening()  // held keys are for one sentence
+        s.stopListening()
+        #expect(s.micOff == off)
+        s.startListening(sendOnPause: true)  // opened again by the user
+        #expect(!s.micOff)
+        m.requestConfirm(id: "next", summary: "Close Notes", countdown: 30, voice: true)
+        #expect(m.confirm?.voice == true)
+        s.wakeEnabled = false
+        s.session = nil
+    }
+}
+
+@MainActor @Test func aClickDuringAnAnswerClosesTheMicrophoneAndKeepsTheQuestion() {
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    let m = s.overlay.model
+    m.requestConfirm(id: "pill", summary: "Close Notes", countdown: 30, voice: true)
+    m.advance(pointer: .zero, now: m.confirm!.start + 0.6)
+    #expect(s.answerID == "pill" && mic.starts == 1)
+    s.micClicked()
+    m.advance(pointer: .zero, now: m.confirm!.start + 0.7)
+    #expect(s.answerID == nil && mic.stops == 1 && mic.starts == 1 && m.confirm?.id == "pill")
+    s.session = nil
+}
+
+@MainActor @Test func aClickOnTheMicrophoneEndsLiveAndPausesTheWakePhrase() {
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    s.wakeEnabled = true
+    s.setLive(true)
+    #expect(s.live && !s.waitingForWake)
+    let stops = mic.stops, starts = mic.starts
+    s.micClicked()
+    #expect(!s.live && !s.listening && !s.waitingForWake && s.wakePaused)
+    #expect(mic.stops > stops && mic.starts == starts)
+    s.keepWaking()
+    #expect(!s.waitingForWake)
+    s.micClicked()
+    #expect(s.listening && !s.wakePaused)
+    s.wakeEnabled = false
+    s.session = nil
+}
+
+@MainActor @Test func losingTheBrainEndsPushToTalk() {
+    for replaced in [false, true] {
+        let mic = FakeMic()
+        let s = watchState(mic)
+        s.wire(s.session!)
+        s.scheduleReconnect = { _, _ in }
+        s.startListening()
+        #expect(s.listening && mic.starts == 1)
+        if replaced { s.session = nil } else { s.session!.events.disconnected("gone") }
+        #expect(!s.listening && mic.stops == 1 && mic.starts == 1)
+        s.releaseTalkKey()  // the keys come up later
+        #expect(mic.stops == 1 && s.overlay.model.state != .thinking)
+        s.session = ClientSession(config: SessionConfig())
+        s.status = .connecting
+        s.ensureBrain = { _, _ in }
+        s.startListening()
+        s.releaseTalkKey()  // let go before the brain is back
+        #expect(!s.listening && s.overlay.model.state == .error)
+        s.session = nil
+    }
+}
+
+@MainActor @Test func theThirtySecondsDoNotCutARequestOrAQuestion() {
+    for reason in ["talking", "reading", "question", "video", "knock"] {
+        let mic = FakeMic()
+        let s = wakeState(mic)
+        let room = Room(s)
+        // checkMicrophoneAudio also looks for silence from the device.
+        s.startListening(sendOnPause: true)
+        func pass(_ seconds: Double, _ data: Data) {
+            for _ in 0..<Int(seconds) {
+                room.hear(1, data)
+                mic.emit(Data())
+                s.checkMicrophoneAudio()
+            }
+        }
+        pass(reason == "reading" ? 27 : 29, quietPCM)
+        #expect(s.handsFree)
+        switch reason {
+        case "talking":
+            pass(4, voicePCM)
+            #expect(s.handsFree)
+            let events = s.session!.connection.sentEvents
+            pass(2, quietPCM)
+            #expect(s.handsFree && s.session!.connection.sentEvents == events + 1, "it was sent")
+        case "reading":
+            pass(1, voicePCM)
+            pass(5, quietPCM)
+            #expect(s.handsFree)
+        case "question":
+            s.overlay.model.requestConfirm(id: "w", summary: "open Notes", countdown: 15, who: true)
+            pass(14, quietPCM)
+            #expect(s.handsFree && s.overlay.model.confirm?.id == "w")
+            s.overlay.model.answerConfirm(false)
+        case "knock": room.hear(0.08, voicePCM)
+        default: break
+        }
+        pass(reason == "video" ? 17 : 8, reason == "video" ? voicePCM : quietPCM)
+        #expect(!s.listening, "\(reason): it still ends")
+        s.session = nil
+    }
+}
+
+@MainActor @Test func onlyTheWakePhraseAgainKeepsListening() throws {
+    let s = wakeState(FakeMic())
+    var now = 0.0
+    s.audioClock = { now }
+    s.startListening(sendOnPause: true)
+    now = 29
+    s.session!.events.audioHeard(try JSONDecoder().decode(AudioHeard.self, from: Data(#"{"text":"","close":false}"#.utf8)))
+    now = 31
+    #expect(s.idleSince == 29 && s.handsFree)
+    s.session = nil
+}
+
+/// "Yes" said while a noise before it is still being read.
+@MainActor @Test func anAnswerWaitsForTheOneBeforeIt() throws {
+    let s = wakeState(FakeMic())
+    let room = Room(s), client = s.session!, m = s.overlay.model
+    m.clock = { [unowned room] in room.now }
+    m.injectedReason = { nil }
+    var replies = [Bool]()
+    m.onConfirm = { _, ok in replies.append(ok) }
+    m.requestConfirm(id: "pill", summary: "Close Notes", countdown: 30, voice: true)
+    room.now = 1
+    m.advance(pointer: .zero, now: 1)
+    #expect(s.answerID == "pill")
+    room.hear(0.5, voicePCM)
+    room.hear(0.7, quietPCM)
+    let first = try #require(m.confirm?.recording)
+    let sent = client.connection.sentEvents
+    room.hear(0.5, voicePCM)
+    room.hear(0.7, quietPCM)
+    #expect(m.confirm?.recording == first && client.connection.sentEvents == sent)
+    func verdict(_ v: String) throws {
+        let d = ["confirm_id": "pill", "verdict": v, "recording": try #require(m.confirm?.recording)]
+        m.heard(try JSONDecoder().decode(ConfirmHeard.self, from: JSONEncoder().encode(d)))
+    }
+    try verdict("unclear")
+    room.hear(0.04, quietPCM)
+    #expect(client.connection.sentEvents == sent + 1 && m.confirm?.recording != nil && m.confirm?.recording != first)
+    try verdict("yes")
+    #expect(replies == [true] && m.confirm == nil)
+    s.session = nil
 }

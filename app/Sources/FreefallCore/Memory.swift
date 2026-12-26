@@ -44,11 +44,16 @@ public final class MemoryStore {
 
     public func load() -> Contents {
         guard let d = try? Data(contentsOf: url) else { return Contents() }
-        return (try? JSONDecoder.memory.decode(Contents.self, from: d)) ?? Contents()
+        var c = (try? JSONDecoder.memory.decode(Contents.self, from: d)) ?? Contents()
+        // Older files lose their typed text on the next save.
+        for i in c.tasks.indices { c.tasks[i].text = TypedRequest.redacted(c.tasks[i].text) ?? c.tasks[i].text }
+        return c
     }
 
     /// Record a task the user asked for, plus the preference it states, if any.
+    /// "Type X" is recorded without X: it may be a password or a private note.
     public func record(task: String, at now: Date = Date()) {
+        let task = TypedRequest.redacted(task) ?? task
         guard let t = Self.clean(task) else { return }
         contents.tasks.removeAll { $0.text.caseInsensitiveCompare(t) == .orderedSame }
         contents.tasks.insert(Entry(text: t, at: now), at: 0)
