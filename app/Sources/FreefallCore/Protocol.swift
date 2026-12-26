@@ -253,8 +253,12 @@ public struct LiveTranscript: Codable, Equatable, Sendable {
 
 /// The recording up to audio chunk `seq` is a complete plain command: it may
 /// end after a shorter pause. A hint only; nothing runs before input.audio.end.
+/// With `more` the opposite: that sentence is not finished, so wait longer.
 public struct ShortPause: Codable, Equatable, Sendable {
     public var seq: UInt32
+    public var more: Bool?
+
+    public init(seq: UInt32, more: Bool? = nil) { (self.seq, self.more) = (seq, more) }
 }
 
 public struct LiveActivity: Codable, Equatable, Sendable {
@@ -851,7 +855,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "audio.short_pause", "window.resize", "core", "usage"]
+    public static let capabilities = ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "audio.short_pause", "audio.more", "window.resize", "core", "usage"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

@@ -492,3 +492,33 @@ def test_only_a_question_for_information_is_whole(text, whole):
     from freefall.audio.utterance import whole_question
 
     assert whole_question(text) is whole
+
+
+@pytest.mark.parametrize("text,more", [
+    ("Search for Nike order in the", True),
+    ("Search for...", True),
+    ("Close this tab.", False),
+    ("Stop", False),
+])
+def test_an_unfinished_sentence_asks_for_more_time(monkeypatch, text, more):
+    from freefall.server.session import Session
+
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a: CountingSTT(text))
+
+    async def run(caps):
+        s = Session(Config(stt_early="on"))
+        s.capabilities, s.platform, hints = caps, "macos", []
+
+        async def emit(kind, **data):
+            hints.append(data)
+
+        s.emit = emit
+        await s.receive(HEADER.pack(2, 0, 1) + voiced(600))
+        for i in range(1, 20):
+            await s.receive(HEADER.pack(2, 0, 1 + i) + quiet(30))
+            await asyncio.sleep(0.001)
+        return hints
+
+    hints = asyncio.run(run({"audio.short_pause", "audio.more"}))
+    assert [h.get("more") for h in hints] == ([True] if more else [])
+    assert asyncio.run(run({"audio.short_pause"})) == []  # an older app would take it for a shorter pause

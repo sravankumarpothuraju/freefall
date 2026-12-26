@@ -400,7 +400,7 @@ final class AppState: ObservableObject {
     /// Another app (a call, a recorder) has the microphone, so hands-free hears nothing.
     @Published var micShared = false
     var otherMicApp: () -> String? = MicrophoneSharing.otherApp
-    var otherAppPlays: () -> Bool = MicrophoneSharing.otherPlays
+    var otherPlayers: () -> Set<UInt32> = MicrophoneSharing.players
     var echoWatch = EchoWatch()
     var micSharedChecked = -Double.infinity
     var micByHand = false  // the mic button was clicked: the user wants to be heard, also in a call
@@ -1159,10 +1159,10 @@ final class AppState: ObservableObject {
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
-        s.events.shortPause = { [weak self, weak s] seq in
+        s.events.shortPause = { [weak self, weak s] hint in
             guard let self, self.session === s else { return }
-            self.utterance.pause.shortPauseSeq = seq
-            self.talkPause?.shortPauseSeq = seq
+            self.utterance.pause.take(hint)
+            self.talkPause?.take(hint)
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }

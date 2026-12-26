@@ -55,6 +55,12 @@ ANSWER_SAME = 0.55
 ANSWER_S = 2.0  # longer answers are judged by the profile alone
 ANSWERS_KEPT = 6
 
+# Music taken out of the microphone, or a cold, changes the voice a little: the
+# user was asked "Was that you?" each time. A recording they said yes to is kept
+# as one more piece of the profile for requests. Never for a yes to a question.
+CONFIRMED_KEPT = 6
+CONFIRMED_FROM = 0.40
+
 
 class MyVoiceError(RuntimeError):
     """Cannot check or learn a voice. The message is for the user."""
@@ -200,7 +206,14 @@ def unload() -> None:
         _embedder = None
 
 
-def score(rows, vector) -> float:
+def _kept(part):
+    try:
+        return _profile(part)
+    except MyVoiceError:
+        return None  # none yet
+
+
+def _score(rows, vector) -> float:
     """Closeness to the whole profile, or to its nearest pieces (soft speech
     sits apart from normal speech), whichever fits better."""
     import numpy as np
@@ -222,10 +235,17 @@ def check(pcm: bytes, rate: int) -> str:
     return measure(pcm, rate)[0]
 
 
-def measure(pcm: bytes, rate: int) -> tuple[str, str]:
+def measure(pcm: bytes, rate: int, *, confirmed: bool = True) -> tuple[str, str]:
     """The verdict, and how close and how long it was, for the log. These
-    numbers say nothing about the voice itself or what was said."""
-    rows = _profile()
+    numbers say nothing about the voice itself or what was said.
+    `confirmed`: also beside what the user said yes to, "Was that you?"."""
+    rows, more = _profile(), _kept("confirmed") if confirmed else None
+
+    def score(rows, vector):
+        value = _score(rows, vector)
+        near = -1.0 if more is None else float((more @ vector).max())
+        return max(value, near) if near >= ANSWER_SAME else value  # one piece alone has to fit well
+
     wave = speech(pcm, rate)
     seconds = len(wave) / RATE
     if len(wave) < FRAME * 4:
@@ -248,14 +268,11 @@ def measure_yes(pcm: bytes, rate: int) -> tuple[str, str]:
     the user's is kept (its vector, no sound) to know the next, shorter one."""
     import numpy as np
 
-    whose, how = measure(pcm, rate)
+    whose, how = measure(pcm, rate, confirmed=False)
     wave = speech(pcm, rate)
     if whose == "other" or not RATE * SHORT_S <= len(wave) <= RATE * ANSWER_S:
         return whose, how
-    try:
-        known = _profile("answers")
-    except MyVoiceError:
-        known = None  # none yet
+    known = _kept("answers")
     try:
         with _lock:
             one = np.asarray(_embed(wave), "<f4")
@@ -264,12 +281,34 @@ def measure_yes(pcm: bytes, rate: int) -> tuple[str, str]:
     if whose == "me":
         kept = one[None] if known is None else np.concatenate([known, one[None]])[-ANSWERS_KEPT:]
         try:
-            _save(_profile(), kept)
+            _save(_profile(), answers=kept, confirmed=_kept("confirmed"))
         except MyVoiceError:
             pass  # only the next short yes is harder
         return whose, how
     near = -1.0 if known is None else float((known @ one).max())
     return "me" if near >= ANSWER_SAME else whose, f"{how}, beside earlier answers {near:.2f}"
+
+
+def remember(pcm: bytes, rate: int) -> bool:
+    """The user said yes, that was them: know this sound next time. Not when a
+    part of it was someone else, or a song would be taken for the user."""
+    import numpy as np
+
+    rows = _profile()
+    wave = speech(pcm, rate)
+    size = int(PIECE_CHECK_S * RATE)
+    if len(wave) < RATE:
+        return False
+    with _lock:
+        one = np.asarray(_embed(wave), "<f4")
+        starts = [*range(0, len(wave) - size, size // 2), len(wave) - size] if len(wave) >= size * 3 // 2 else []
+        lowest = min([_score(rows, _embed(wave[i : i + size])) for i in starts], default=1.0)
+        if _score(rows, one) < CONFIRMED_FROM or lowest < PIECE_OTHER:
+            return False
+        known = _kept("confirmed")
+        kept = one[None] if known is None else np.concatenate([known, one[None]])[-CONFIRMED_KEPT:]
+        _save(rows, answers=_kept("answers"), confirmed=kept)
+    return True
 
 
 def without_others(pcm: bytes, rate: int) -> bytes | None:
@@ -286,10 +325,10 @@ def without_others(pcm: bytes, rate: int) -> bytes | None:
     if len(wave) < size * 3 // 2:
         return None
     with _lock:
-        if verdict(score(rows, _embed(wave)), len(wave) / RATE) != "me":
+        if verdict(_score(rows, _embed(wave)), len(wave) / RATE) != "me":
             return None
         starts = [*range(0, len(wave) - size, size // 2), len(wave) - size]
-        mine = [score(rows, _embed(wave[i : i + size])) >= PIECE_OTHER for i in starts]
+        mine = [_score(rows, _embed(wave[i : i + size])) >= PIECE_OTHER for i in starts]
     other = np.zeros(len(wave), bool)
     for good in (False, True):  # what a good part covers stays
         for i, ok in zip(starts, mine):
@@ -324,13 +363,13 @@ def learn(pcm: bytes, rate: int) -> None:
     _save(rows[same])
 
 
-def _save(rows, answers=None) -> None:
+def _save(rows, **parts) -> None:
     saved = {
         "version": VERSION,
         "model": _digest(),
         "size": int(rows.shape[1]),
         "voice": base64.b64encode(rows.tobytes()).decode(),
-        **({} if answers is None else {"answers": base64.b64encode(answers.astype("<f4").tobytes()).decode()}),
+        **{k: base64.b64encode(v.astype("<f4").tobytes()).decode() for k, v in parts.items() if v is not None},
     }
     target = path()
     try:

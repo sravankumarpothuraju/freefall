@@ -116,7 +116,7 @@ public struct SessionEvents {
     public var audioWake: (AudioWake) -> Void = { _ in }
     public var audioHeard: (AudioHeard) -> Void = { _ in }
     public var escape: () -> Void = {}
-    public var shortPause: (UInt32) -> Void = { _ in }
+    public var shortPause: (ShortPause) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -1131,7 +1131,7 @@ public final class ClientSession {
         case EventType.confirmHeard:
             if let h = try? env.payload(ConfirmHeard.self) { overlay?.model.heard(h) }
         case EventType.shortPause:
-            if let hint = try? env.payload(ShortPause.self) { events.shortPause(hint.seq) }
+            if let hint = try? env.payload(ShortPause.self) { events.shortPause(hint) }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation

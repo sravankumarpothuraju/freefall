@@ -47,26 +47,31 @@ public enum MicrophoneSharing {
     }
 
     /// The bundle id of another app that is listening now. "" when it has none.
-    public static func otherApp() -> String? { other(kAudioProcessPropertyIsRunningInput) }
-
-    /// Another app plays sound now, or keeps the speakers open.
-    public static func otherPlays() -> Bool { other(kAudioProcessPropertyIsRunningOutput) != nil }
-
-    private static func other(_ running: AudioObjectPropertySelector) -> String? {
+    public static func otherApp() -> String? {
         guard #available(macOS 14.2, *) else { return nil }
+        return others(kAudioProcessPropertyIsRunningInput).first?.bundle
+    }
+
+    /// Process ids of the other apps that play sound now, or keep the speakers open.
+    public static func players() -> Set<UInt32> {
+        guard #available(macOS 14.2, *) else { return [] }
+        return Set(others(kAudioProcessPropertyIsRunningOutput).map(\.pid))
+    }
+
+    @available(macOS 14.2, *)
+    private static func others(_ running: AudioObjectPropertySelector) -> [(pid: UInt32, bundle: String)] {
         let system = AudioObjectID(kAudioObjectSystemObject)
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr else { return nil }
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return nil }
-        for id in ids where number(id, running) == 1 {
-            guard let pid = number(id, kAudioProcessPropertyPID), pid != UInt32(getpid()) else { continue }
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids.compactMap { id in
+            guard number(id, running) == 1, let pid = number(id, kAudioProcessPropertyPID), pid != UInt32(getpid()) else { return nil }
             let bundle = CoreAudioInputs.string(id, kAudioProcessPropertyBundleID) ?? ""
-            if !isSystem(bundle) { return bundle }
+            return isSystem(bundle) ? nil : (pid, bundle)
         }
-        return nil
     }
 
     private static func number(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {

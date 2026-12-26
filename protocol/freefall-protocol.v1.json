@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.session", "confirm.voice", "window.resize", "core", "usage"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.front", "live", "voice.out", "draw", "draw.visible", "routines", "audio.short_pause", "audio.more", "audio.session", "confirm.voice", "window.resize", "core", "usage"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -561,10 +561,10 @@
     },
     "ShortPause": {
       "x-events": ["audio.short_pause"], "x-direction": "brain-to-client", "x-swift": "ShortPause",
-      "description": "Only sent to clients whose session.create capabilities include audio.short_pause. The recording up to this audio chunk is a complete, plain open command, so the client may end the recording after a shorter pause. A hint only: nothing runs before input.audio.end, and speech after this chunk voids it.",
+      "description": "Only sent to clients whose session.create capabilities include audio.short_pause. The recording up to this audio chunk is a complete, plain open command, so the client may end the recording after a shorter pause. A hint only: nothing runs before input.audio.end, and speech after this chunk voids it. With more, only sent to clients with audio.more, it is the opposite: the sentence is not finished, so the client waits longer.",
       "type": "object", "required": ["seq"], "additionalProperties": false,
-      "properties": {"seq": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Sequence number of the audio chunk the transcript covers."}},
-      "examples": [{"seq": 42}]
+      "properties": {"seq": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Sequence number of the audio chunk the transcript covers."}, "more": {"type": "boolean"}},
+      "examples": [{"seq": 42}, {"seq": 42, "more": true}]
     },
     "Commands": {
       "x-events": ["computer.commands"], "x-direction": "brain-to-client", "x-swift": "CommandsEvent",

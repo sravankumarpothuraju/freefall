@@ -52,7 +52,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     s.startWakeWatch = { _ in { } }
     s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
     s.recordReadiness = { _ in }
-    s.otherAppPlays = { false }
+    s.otherPlayers = { [] }
     s.otherMicApp = { nil }  // not what this Mac is doing while the tests run
     s.session = ClientSession(config: SessionConfig())
     s.status = .connected
@@ -500,6 +500,20 @@ private func talk(_ seconds: TimeInterval, loud: Double, room: Double) -> [(Doub
     #expect(!early && full)
 }
 
+@Test func anUnfinishedSentenceGetsMoreTime() {
+    var pause = TalkPause()
+    for i in 0...20 { _ = pause.ends(level: i < 10 ? 0 : 0.6, now: Double(i) / 20, seq: UInt32(i)) }
+    pause.take(ShortPause(seq: 27, more: true))
+    let still = pause.ends(level: 0, now: 3.2, seq: 64)
+    var resumed = pause
+    let over = pause.ends(level: 0, now: 3.45, seq: 69)
+    #expect(!still && over)
+    _ = resumed.ends(level: 0.6, now: 3.3, seq: 66)  // the rest: a new hint is needed
+    let waits = resumed.ends(level: 0, now: 4.4, seq: 88)
+    let ends = resumed.ends(level: 0, now: 4.55, seq: 91)
+    #expect(!waits && ends)
+}
+
 @MainActor
 @Test func duplicateHintsEndOnlyTheCurrentMicButtonRequestOnce() async throws {
     let mic = FakeMic()
@@ -513,7 +527,7 @@ private func talk(_ seconds: TimeInterval, loud: Double, room: Double) -> [(Doub
         now = Double(i) / 20
         mic.onLevel?((10...20).contains(i) ? 0.6 : 0)
         mic.emit()
-        if i == 27 || i == 28 { session.events.shortPause(27) }
+        if i == 27 || i == 28 { session.events.shortPause(ShortPause(seq: 27)) }
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
         if i < 30 { #expect(state.listening) }
     }
@@ -1376,18 +1390,27 @@ private let quietPCM = Data(count: 1920)
     }
     s.startListening(sendOnPause: true)
     #expect(s.handsFree)
-    hear(loud, 6)
-    #expect(!mic.removesEcho, "a loud room, and no app plays")
+    s.otherPlayers = { [5] }  // a remote desktop keeps the speakers open all day
     hear(quiet, 4)
-    s.otherAppPlays = { true }
-    hear(quiet, 6)
-    #expect(!mic.removesEcho, "it plays into headphones")
-    hear(loud, 5)
-    #expect(mic.removesEcho)
-    hear(quiet, 60)
-    #expect(mic.removesEcho, "the song is still playing")
-    s.otherAppPlays = { false }
+    for _ in 0..<4 { hear(loud, 1.2); hear(quiet, 0.8) }
+    #expect(!mic.removesEcho, "the user talks, and nothing plays")
+    s.otherPlayers = { [5, 7] }
+    hear(quiet, 0.8)
+    s.otherPlayers = { [5] }
+    hear(quiet, 2)
+    #expect(!mic.removesEcho, "only a short sound")
+    s.otherPlayers = { [5, 7] }
+    hear(quiet, 3)
+    #expect(mic.removesEcho, "a song started, its first seconds are quiet")
+    hear(quiet, 200)
+    #expect(mic.removesEcho, "it is still playing")
+    s.otherPlayers = { [5] }
     hear(quiet, 8)
-    #expect(!mic.removesEcho, "plain again after the song")
+    #expect(!mic.removesEcho, "it stopped, the remote desktop did not")
+    s.otherPlayers = { [5, 8] }
+    hear(quiet, 330)
+    #expect(!mic.removesEcho, "that app plays nothing that can be heard here")
+    hear(loud, 12)
+    #expect(mic.removesEcho, "now it does")
     s.stopListening(resumeWake: false)
 }

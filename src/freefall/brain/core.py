@@ -375,11 +375,13 @@ def carries(address: str, request: str, seen: str) -> str:
         return ""
     sent = _words(unquote_plus(" ".join((site, parts.path, parts.query, parts.fragment))))
     said, there = _words(request), _words(seen)
-    known, shown = set(said), set(there)
+    # The site's own address is on the screen while it is open: it knows that already.
+    own = _words(unquote_plus(" ".join(re.findall(rf"(?<![\w.@/-]){re.escape(site)}(?:[/?#][^\s\"]*)?(?![\w.-])", seen, re.I))))
+    known, shown = set(said) | set(own), set(there)
     if any(len(w) >= 4 and any(c.isdigit() for c in w) and w in shown and w not in known for w in sent):
         return site  # a code, a number, an id
     runs = lambda ws: {tuple(ws[i : i + CARRIED]) for i in range(len(ws) - CARRIED + 1)}  # noqa: E731
-    return site if (runs(sent) & runs(there)) - runs(said) else ""
+    return site if (runs(sent) & runs(there)) - runs(said) - runs(own) else ""
 
 
 # ---- the loop -------------------------------------------------------------

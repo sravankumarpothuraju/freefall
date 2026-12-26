@@ -155,6 +155,13 @@ def whole_question(text: str) -> bool:
     )
 
 
+def unfinished(text: str) -> bool:
+    """The speech-to-text ends a finished sentence with a mark. Without one, or
+    with "...", the speaker is most likely still thinking of the rest."""
+    said = clean_transcript(text)
+    return bool(said) and not is_stop(said) and (re.search(r"[.?!][\"')\]]*$", said) is None or re.search(r"(?:\.\.|…)$", said) is not None)
+
+
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()

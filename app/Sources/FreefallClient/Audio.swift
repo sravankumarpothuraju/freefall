@@ -2,6 +2,7 @@ import AudioToolbox
 import AVFoundation
 import Combine
 import Foundation
+import FreefallCore
 
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
@@ -156,43 +157,73 @@ public extension MicrophoneStreaming {
     func removeEcho(_ on: Bool) {}
 }
 
-/// A song has no pause, so a request said over it never ended. While another
-/// app plays loud enough to be heard, macOS can take that out of the
-/// microphone. Only then: it changes how the user's own voice sounds a little.
+/// While another app plays, macOS takes what this Mac plays out of the
+/// microphone: a song has no pause, so a request said over it never ended, and
+/// its singer is not the user. Not always on, because that takes a sixth of a
+/// processor core (measured), all day.
+///
+/// On when an app starts to play, off when it stops. The one exception is an
+/// app that keeps the speakers open without a sound (a remote desktop, music in
+/// headphones): it is known by a quiet room, and left out until it stops.
 public struct EchoWatch {
-    /// The quietest moments of three seconds are louder than a room: -47 dBFS.
-    static let loud = 0.06
-    static let window: TimeInterval = 3
-    /// With it on nobody can hear if the music still plays: look again.
+    static let loud = 0.06  // -47 dBFS, more than a quiet room
+    static let quiet = 0.03
+    /// With it on nobody can hear if that app is silent: look again.
     static let again: TimeInterval = 300
     private var recent: [(at: TimeInterval, level: Double)] = []
     private var asked = -Double.infinity
     private var onSince: TimeInterval?
     private var played = 0.0
+    private var last: Set<UInt32> = []
+    private var silent: Set<UInt32> = []
+    /// Open before anyone listened, or for long: the room tells what they are.
+    private var unknown: Set<UInt32>?
+    private var cause: Set<UInt32> = []
 
     public init() {}
 
-    /// One reading; the new setting when it should change. `idle`: nobody is speaking.
-    public mutating func change(level: Double, now: TimeInterval, on: Bool, idle: Bool, playing: () -> Bool) -> Bool? {
-        guard on else {
-            onSince = nil
+    /// One reading; the new setting when it should change. `idle`: nobody is
+    /// speaking. `playing`: the other apps that have the speakers open.
+    public mutating func change(level: Double, now: TimeInterval, on: Bool, idle: Bool, playing: () -> Set<UInt32>) -> Bool? {
+        if !on {
             recent.append((now, level))
-            guard now - recent[0].at >= Self.window else { return nil }
-            recent.removeFirst(recent.firstIndex { now - $0.at <= Self.window } ?? 0)
-            guard now - asked >= 1 else { return nil }
-            asked = now
-            let levels = recent.map(\.level).sorted()
-            guard levels[levels.count / 20] >= Self.loud, playing() else { return nil }
-            recent = []
-            return true
+            recent.removeFirst(recent.firstIndex { now - $0.at <= 8 } ?? 0)
         }
-        let since = onSince ?? now
-        if onSince == nil { (onSince, played, recent) = (now, now, []) }
-        if now - asked >= 1 {
-            asked = now
-            if playing() { played = now }
+        guard now - asked >= 1 || now < asked else { return nil }
+        asked = now
+        let apps = playing()
+        defer { last = apps }
+        guard !on else {
+            let since = onSince ?? now
+            if onSince == nil { (onSince, played, recent) = (now, now, []) }
+            if !apps.isDisjoint(with: cause) { played = now }
+            guard idle, now - played >= 5 || now - since >= Self.again else { return nil }
+            unknown = apps
+            return false
         }
-        return idle && (now - played >= 5 || now - since >= Self.again) ? false : nil
+        onSince = nil
+        silent.formIntersection(apps)
+        var open = unknown ?? apps
+        open.formIntersection(apps)
+        if let l = low(2, share: 0.5), l < Self.quiet {
+            silent.formUnion(open)
+            open = []
+        }
+        unknown = open
+        // Twice in a row, so a short sound of an app does not count.
+        cause = apps.intersection(last).subtracting(silent).subtracting(open)
+        if cause.isEmpty, !apps.isEmpty, (low(2, share: 0.5) ?? 0) >= Self.loud, !open.isEmpty { cause = open }
+        // Louder for longer than people talk: a silent app is not silent any more.
+        if cause.isEmpty, !apps.isEmpty, (low(8, share: 0.25) ?? 0) >= Self.loud { cause = apps }
+        return cause.isEmpty ? nil : true
+    }
+
+    /// The level that `share` of the last `seconds` stays under; nil before that much was heard.
+    private func low(_ seconds: TimeInterval, share: Double) -> Double? {
+        guard let end = recent.last?.at else { return nil }
+        let levels = recent.filter { end - $0.at <= seconds }.map(\.level).sorted()
+        guard Double(levels.count) * 0.04 >= seconds * 0.9 else { return nil }
+        return levels[Int(Double(levels.count - 1) * share)]
     }
 }
 
@@ -438,6 +469,8 @@ public final class MicStreamer: MicrophoneStreaming {
 public struct TalkPause: Equatable, Sendable {
     /// Long enough for a breath between words.
     public static let pause: TimeInterval = 1.2
+    /// The sentence so far is not finished: time to think of the rest.
+    static let thinking: TimeInterval = 2.4
     /// Nothing said for this long after the click: stop, and say so.
     public static let giveUp: TimeInterval = 8
     /// Speech this short is a click or a knock, not a request.
@@ -475,8 +508,13 @@ public struct TalkPause: Equatable, Sendable {
     public var hasSpeech: Bool { spoken >= needed }
     public var speechStarted: Bool { lastSpeech != nil }
     public var shortPauseSeq: UInt32?
+    private var moreSeq: UInt32?
 
     public init() {}
+
+    public mutating func take(_ hint: ShortPause) {
+        if hint.more == true { moreSeq = hint.seq } else { shortPauseSeq = hint.seq }
+    }
 
     /// For the next request on the same open microphone: the room it learned
     /// stays, so a fan is not taken for a voice again.
@@ -506,8 +544,8 @@ public struct TalkPause: Equatable, Sendable {
         learnRoom(Reading(at: now, level: level, dt: dt, seq: seq, counted: counted), from: start + Self.warmUp)
         guard spoken >= needed, let heard = lastSpeech else { return now - start >= Self.giveUp }
         // A delayed hint must cover the most recent speech in this recording.
-        let short = shortPauseSeq.map { $0 > speechSeq && $0 <= seq } ?? false
-        return now - heard >= (short || answer ? 0.5 : Self.pause)
+        let covers = { [speechSeq] (hint: UInt32?) in hint.map { $0 > speechSeq && $0 <= seq } ?? false }
+        return now - heard >= (answer || covers(shortPauseSeq) ? 0.5 : covers(moreSeq) ? Self.thinking : Self.pause)
     }
 
     /// The quietest moments of the last three seconds are the room. When they

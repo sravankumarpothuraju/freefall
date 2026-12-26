@@ -423,7 +423,7 @@ def test_a_short_yes_is_known_by_an_earlier_one():
     real = my_voice._embedder
     quick = ME[:RATE]  # half a second
     for near, whose in ((0.6, "me"), (0.5, "unsure")):  # 0.4 by the profile: unsure
-        my_voice._save(kept, np.array([[0.0, 1.0, 0.0]], np.float32))
+        my_voice._save(kept, answers=np.array([[0.0, 1.0, 0.0]], np.float32))
         my_voice._embedder = lambda w, n=near: np.array([0.4, n, (1 - 0.16 - n * n) ** 0.5], np.float32)
         assert my_voice.measure_yes(quick, RATE)[0] == whose
         assert len(my_voice._profile("answers")) == 1  # only a yes the profile knows is learned from
@@ -452,3 +452,25 @@ def test_something_else_said_to_a_question_declines_it_and_is_done(said, pcm, st
         assert s.stop.await_count == int(starts)
 
     asyncio.run(run())
+
+
+def test_a_recording_the_user_said_yes_to_is_known_next_time():
+    """Dec 26: with music taken out, the user's own requests matched 0.42 to 0.46."""
+    learned()
+    kept = my_voice._profile().copy()
+    real = my_voice._embedder
+    try:
+        my_voice._embedder = lambda w: np.array([0.45, 0.0, 0.893], np.float32)
+        assert my_voice.check(ME, RATE) == "unsure"
+        assert my_voice.remember(ME, RATE)
+        assert my_voice.check(ME, RATE) == "me" and (my_voice._profile() == kept).all()
+        assert my_voice.measure_yes(ME[: RATE * 2], RATE)[0] == "unsure"  # a yes to a question is judged as before
+        my_voice._embedder = lambda w: np.array([0.05, 0.0, 0.999], np.float32)
+        assert not my_voice.remember(OTHER, RATE)  # a song
+        for _ in range(9):
+            my_voice._embedder = lambda w: np.array([0.45, 0.0, 0.893], np.float32)
+            my_voice.remember(ME, RATE)
+        assert len(my_voice._profile("confirmed")) == my_voice.CONFIRMED_KEPT
+    finally:
+        my_voice._embedder = real
+    assert my_voice.check(OTHER, RATE) == "other"

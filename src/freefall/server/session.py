@@ -25,7 +25,7 @@ from ..audio import local_speech, my_voice
 from ..audio.local_speech import Hints, LocalSpeechError, LocalTranscription, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, describe_recording, heard_speech, is_stop, whole_question
+from ..audio.utterance import clean_transcript, describe_recording, heard_speech, is_stop, unfinished, whole_question
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK, UNCONFIRMED
 from ..brain.prompt import BACKGROUND_HINT
@@ -828,7 +828,9 @@ class Session:
                 return  # looked at again with the next audio
             snapshot, self.preview_seq = self.preview_seq, None
             if short or whole_question(text):
-                return snapshot
+                return {"seq": snapshot}
+            if unfinished(text) and "audio.more" in self.capabilities:
+                return {"seq": snapshot, "more": True}
 
     def listener(self, spec, *, wake=False):
         """Speech-to-text for a request. A local Whisper also learns which short
@@ -1015,7 +1017,7 @@ class Session:
         if request is not None and self.wake_idle() and self.supports_wake():
             await self.emit("audio.wake", recording=recording, request=request)
             if held:
-                self.ask_who(held)
+                self.ask_who(held, pcm)
         else:
             await self.emit("audio.wake", recording=recording)
 
@@ -1055,8 +1057,9 @@ class Session:
         log(f"only my voice: {'the same words' if same else 'other words'} without the unsure part")
         return same
 
-    def ask_who(self, text):
-        """Hold the request until a click or a verified voice reply."""
+    def ask_who(self, text, pcm=b""):
+        """Hold the request until a click or a verified voice reply. A yes also
+        teaches the profile how the user sounded in `pcm`."""
         self.drop_who()
         key = uuid.uuid4().hex
 
@@ -1072,6 +1075,12 @@ class Session:
             if approved is True and mine and not self.turn_busy():
                 # As if heard now. Its own questions are still asked.
                 self.hear(partial(self.listen, b"", transcript=text, continuous=True))
+            if approved is True and mine and pcm:
+                try:
+                    if await asyncio.to_thread(my_voice.remember, pcm, 24000):
+                        log("only my voice: learned from a yes to \"Was that you?\"")
+                except Exception as exc:
+                    log(f"only my voice: could not learn ({type(exc).__name__})")
 
         self.who = (key, asyncio.create_task(ask()))
 
@@ -1165,7 +1174,7 @@ class Session:
                     return
                 identity = self.who
                 whose = await checking if checking else "me"
-                if identity and (answer_verdict(text) == "yes" or words in {"yes that was me", "yes it was me"}):
+                if identity and (answer_verdict(text) == "yes" or re.fullmatch(r"(?:\w+ )?(?:that|it) was me", words)):
                     if self.who is not identity or asked is not None and identity not in asked:
                         return
                     key = identity[0]
@@ -1195,7 +1204,7 @@ class Session:
                     whose = "me"
                 if whose == "unsure":
                     if not running and not self.turn_busy() and not too_late(words):
-                        self.ask_who(text)
+                        self.ask_who(text, pcm)
                     return
                 self.drop_who()
                 await self.emit("audio.heard", text=text, close=False)
@@ -1344,9 +1353,9 @@ class Session:
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
-            snapshot = self.media(msg)
-            if snapshot is not None and "audio.short_pause" in self.capabilities:
-                await self.emit("audio.short_pause", seq=snapshot)
+            hint = self.media(msg)
+            if hint is not None and "audio.short_pause" in self.capabilities:
+                await self.emit("audio.short_pause", **hint)
             return
         event = json.loads(msg)
         d = event["data"]

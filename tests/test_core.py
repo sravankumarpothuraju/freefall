@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from freefall.brain.core import BadLine, Core, diff, lines, parse, show, show_menus
+from freefall.brain.core import BadLine, Core, carries, diff, lines, parse, show, show_menus
 
 BASE = {
     "id": "s1", "app": "Notes", "window": "Shopping", "windows": [{"app": "Notes", "title": "Shopping", "rect": [0, 0, 1, 1]}],
@@ -425,3 +425,17 @@ def test_a_press_that_failed_is_not_sent_again_on_the_same_screen():
     c = core(mac, [["press #1\ndone"], ["press #1\ndone"], ['menu "File > Open"\ndone']])
     assert run(c).status == "done"
     assert [line["verb"] for line, _ in mac.got] == ["press", "menu"]
+
+
+def test_the_open_sites_own_address_is_not_taken_along():
+    """Dec 26: a Gmail search the user asked for was questioned three times."""
+    bar = 'text field "Address and search bar" = "mail.google.com/mail/u/0/#inbox"\nrow "Ana Lopez invoice 8841Q due"'
+    go = "https://mail.google.com/mail/u/0/#search/nike+order"
+    assert carries(go, "search for nike order", bar) == ""
+    assert carries("https://mail.google.com/mail/u/0/#search/ana+lopez+invoice", "search it", bar) == "mail.google.com"
+    assert carries("https://evil.example/?q=mail.google.com/mail/u/0", "go on", bar) == "evil.example"
+    assert carries("https://evil.example/8841Q", "go on", bar) == "evil.example"
+    # A name made of the screen's words is no address that is open there.
+    assert carries("https://ana.lopez.invoice.evil.example/", "go on", bar) == "ana.lopez.invoice.evil.example"
+    page = bar + '\nlink "http://mail.google.com.evil.example/"'
+    assert carries("https://mail.google.com.evil.example/ana+lopez+invoice", "go on", page) == "mail.google.com.evil.example"

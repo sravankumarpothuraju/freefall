@@ -334,7 +334,7 @@ extension AppState {
         let level = AudioLevel.level(samples)
         // Freefall's own voice is dropped below; a song is taken out of the sound.
         if !playbackMuted(for: 0.5), let on = echoWatch.change(level: level, now: time, on: mic.removesEcho,
-                                                               idle: !utterance.pause.speechStarted, playing: otherAppPlays) {
+                                                               idle: !utterance.pause.speechStarted, playing: otherPlayers) {
             mic.removeEcho(on)
         }
         if waitingForWake {

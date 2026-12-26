@@ -160,7 +160,7 @@ async def replay(monkeypatch, scripts=(), *, done=1.0, risk=0.4, score=lambda pc
     monkeypatch.setattr(apps, "installed", lambda: (IDE, "Notes", "Terminal", "Google Chrome", "Slack"))
     monkeypatch.setattr(apps, "running", lambda _: True)
 
-    def measure(pcm, rate):
+    def measure(pcm, rate, **_):
         value = score(pcm)
         return my_voice.verdict(value, len(pcm) / (2 * rate)), f"match {value:.2f}"
 
