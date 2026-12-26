@@ -42,3 +42,12 @@ import Testing
         #expect(lines.cut(1...3, caret: 1) == 1)
     }
 }
+
+@Suite struct TypedTextTests {
+    @Test func theAppsOwnQuotesAndIndentsAreStillTheText() {
+        #expect(CoreStepper.holds("I don’t know — yet…", "i don't know -- yet..."))
+        #expect(CoreStepper.holds("{\n        a\n    }", "{ a }"))
+        #expect(!CoreStepper.holds("something else", "hello"))
+        #expect(CoreStepper.holds("", "\n"))
+    }
+}
