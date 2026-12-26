@@ -901,3 +901,99 @@ def test_a_busy_model_is_left_for_the_other_one_while_nothing_is_written():
     assert not chatgpt._busy({"error": {"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 500}}}})
     assert not chatgpt._busy({"error": {"codexErrorInfo": "serverOverloaded"}})
     assert chatgpt.BUSY_FALLBACK["gpt-6.1-terra"] != "gpt-6.1-terra"
+
+
+BUSY = {"message": "429", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}}}
+
+
+@pytest.mark.parametrize("how", ["error", "completed"])
+def test_a_busy_model_that_gives_up_is_also_left_for_the_other_one(how, monkeypatch):
+    monkeypatch.setattr(chatgpt, "_BUSY_UNTIL", {})
+    async def go():
+        t = MemoryTransport()
+        turns = []
+
+        async def turn(t):
+            turns.append(1)
+            if len(turns) == 1 and how == "error":
+                await t.from_codex.put(note("error", willRetry=False, error=BUSY))
+            elif len(turns) == 1:
+                await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "failed", "error": BUSY}))
+            else:
+                await t.from_codex.put(note("item/agentMessage/delta", delta="done"))
+                await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+        peer = asyncio.create_task(fake_codex(t, turn))
+        p = chatgpt.ChatGPTProvider("gpt-6.1-terra", argv=["codex"], transport_factory=lambda argv, cwd: t)
+        try:
+            out = "".join([str(d) async for d in p.stream(MSGS)])
+            await anext(p.stream(MSGS))  # and the busy one is not asked again right away
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+        return out, [m["params"].get("model") for m in t.sent if m.get("method") == "thread/start"]
+
+    out, models = asyncio.run(go())
+    assert out.strip() == "done"
+    assert models == ["gpt-6.1-terra"] + 2 * [chatgpt.BUSY_FALLBACK["gpt-6.1-terra"]]
+
+
+def test_a_stop_before_codex_names_the_turn_still_interrupts_it():
+    async def go():
+        t = MemoryTransport()
+
+        async def peer():
+            while True:
+                msg = await t.to_codex.get()
+                if msg.get("method") == "turn/start":
+                    await asyncio.sleep(0.05)  # the stop lands here
+                    await t.from_codex.put({"id": msg["id"], "result": {"turn": {"id": "LATE"}}})
+                elif msg.get("method") == "thread/start":
+                    await t.from_codex.put({"id": msg["id"], "result": {"thread": {"id": "T"}}})
+                elif "id" in msg:
+                    await t.from_codex.put(
+                        {"id": msg["id"], "result": {"account": {"type": "chatgpt"}, "data": [], "nextCursor": None}}
+                    )
+
+        task = asyncio.create_task(peer())
+        p = chatgpt.ChatGPTProvider("", argv=["codex"], transport_factory=lambda argv, cwd: t)
+        gen = p.stream(MSGS)
+        first = asyncio.ensure_future(gen.__anext__())
+        while not any(m.get("method") == "turn/start" for m in t.sent):
+            await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        await asyncio.sleep(0.1)
+        task.cancel()
+        await chatgpt.close_all()
+        return t.sent
+
+    sent = asyncio.run(go())
+    assert [m["params"]["turnId"] for m in sent if m.get("method") == "turn/interrupt"] == ["LATE"]
+
+
+def test_a_codex_that_stops_reading_is_ended_and_not_kept():
+    class Stuck(MemoryTransport):
+        async def send(self, msg):
+            if msg.get("method") == "thread/start":
+                await asyncio.Event().wait()
+            await super().send(msg)
+
+    async def go():
+        t = Stuck()
+        peer = asyncio.create_task(fake_codex(t, lambda t: asyncio.sleep(0)))
+        try:
+            client = await chatgpt.shared_client(["codex"], None, lambda argv, cwd: t)
+            with pytest.raises(chatgpt.ProviderError, match="did not answer"):
+                await client.request("thread/start", {}, timeout=0.05)
+            assert client.closed and not client._pending
+            t2 = MemoryTransport()
+            peer2 = asyncio.create_task(fake_codex(t2, lambda t: asyncio.sleep(0)))
+            assert await chatgpt.shared_client(["codex"], None, lambda argv, cwd: t2) is not client
+            peer2.cancel()
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+
+    asyncio.run(go())

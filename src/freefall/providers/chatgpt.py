@@ -42,7 +42,9 @@ import logging
 import os
 import re
 import subprocess
+import time
 from collections import deque
+from contextlib import suppress
 from glob import glob
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
@@ -562,6 +564,9 @@ class ProcessTransport(Transport):
 
 
 # ------------------------------------------------------------------ JSON-RPC client
+WRITE_S = 10.0  # for one answer to Codex to leave
+
+
 class CodexClient:
     """JSON-RPC client for `codex app-server`. Routes server requests and
     notifications to the thread they belong to."""
@@ -573,6 +578,7 @@ class CodexClient:
         self._threads: dict[str, asyncio.Queue] = {}
         self._reader: asyncio.Task | None = None
         self.closed = False
+        self._closing: asyncio.Future | None = None
         self.account: dict | None = None
         self.loop = asyncio.get_running_loop()
 
@@ -628,15 +634,20 @@ class CodexClient:
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self.t.send({"method": method, "id": rid, "params": params})
+        sent = False
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
             # cancel that lands as the reply arrives (see stream()).
             async with asyncio.timeout(timeout):
+                await self.t.send({"method": method, "id": rid, "params": params})
+                sent = True
                 msg = await fut
         except TimeoutError as exc:
-            self._pending.pop(rid, None)
+            if not sent:
+                self._drop()
             raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+        finally:
+            self._pending.pop(rid, None)
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
             raise ProviderError(codex_error(f"Codex {method} failed", err, None))
@@ -646,9 +657,19 @@ class CodexClient:
         body: dict[str, Any] = {"id": request["id"]}
         body.update({"error": error} if error is not None else {"result": result})
         try:
-            await self.t.send(body)
+            async with asyncio.timeout(WRITE_S):
+                await self.t.send(body)
         except ProviderError:
             pass
+        except TimeoutError:
+            self._drop()
+
+    def _drop(self) -> None:
+        """It no longer reads what we write: end it, so the next request
+        starts a new one instead of waiting on this one."""
+        if not self.closed:
+            self.closed = True
+            self._closing = asyncio.ensure_future(self.close())
 
     def subscribe(self, thread_id: str) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue()
@@ -755,6 +776,10 @@ class _Busy(Exception):
     """The model was too busy for this request and nothing of it arrived."""
 
 
+BUSY_REST_S = 60.0
+_BUSY_UNTIL: dict[str, float] = {}
+
+
 def _busy(params: dict) -> bool:
     info = (params.get("error") or {}).get("codexErrorInfo")
     return isinstance(info, dict) and any(
@@ -847,15 +872,19 @@ class ChatGPTProvider:
         # before it asks it again (measured), while another model answers at
         # once. So while nothing is written yet, ask that one for this reply.
         other = BUSY_FALLBACK.get(self.model)
-        turn = self._turn(messages, images, self.model, leave_if_busy=other is not None)
-        try:
-            async for delta in turn:
-                yield delta
-            return
-        except _Busy:
-            log.warning("%s is busy; asking %s for this reply", self.model, other)
-        finally:
-            await turn.aclose()
+        # Asking a busy model again costs a second or two each time, so it is
+        # left alone for a while.
+        if other is None or time.monotonic() >= _BUSY_UNTIL.get(self.model, 0.0):
+            turn = self._turn(messages, images, self.model, leave_if_busy=other is not None)
+            try:
+                async for delta in turn:
+                    yield delta
+                return
+            except _Busy:
+                _BUSY_UNTIL[self.model] = time.monotonic() + BUSY_REST_S
+                log.warning("%s is busy; asking %s for this reply", self.model, other)
+            finally:
+                await turn.aclose()
         turn = self._turn(messages, images, other, leave_if_busy=False)
         try:
             async for delta in turn:
@@ -874,6 +903,7 @@ class ChatGPTProvider:
             raise ProviderError("Codex thread/start returned no thread id")
         queue = client.subscribe(thread_id)
         turn_id = ""
+        starting: asyncio.Future | None = None
         finished = False
         sent_lines = 0
         text: list[str] = []
@@ -889,7 +919,10 @@ class ChatGPTProvider:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
                 turn_params["effort"] = self.effort
-            turn = await client.request("turn/start", turn_params)
+            # Shielded: Codex may already have started when a stop lands here,
+            # and only this answer has the id to interrupt it with.
+            starting = asyncio.ensure_future(client.request("turn/start", turn_params))
+            turn = await asyncio.shield(starting)
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             self.timing.mark_headers()
             # A deadline per read, never around the yields below: those would
@@ -966,6 +999,8 @@ class ChatGPTProvider:
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
+                    if leave_if_busy and not sent_lines and not calls_seen and _busy(params):
+                        raise _Busy
                     err = params.get("error") or {}
                     raise ProviderError(codex_error("Codex error", err, model))
                 elif method == "error":
@@ -983,6 +1018,8 @@ class ChatGPTProvider:
                     finished = True
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
+                        if leave_if_busy and not sent_lines and not calls_seen and _busy(t):
+                            raise _Busy
                         err = t.get("error") or {}
                         raise ProviderError(codex_error("Codex turn failed", err, model))
                     break
@@ -995,16 +1032,25 @@ class ChatGPTProvider:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
             client.unsubscribe(thread_id)
-            if turn_id and not finished and not client.closed:
+            if not finished and not client.closed:
                 # Stopped (Esc twice, a new utterance, an error): stop Codex too.
                 # Fire and forget, so cancellation is never held up.
-                try:
-                    task = asyncio.ensure_future(
-                        client.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=5)
-                    )
-                    task.add_done_callback(lambda t: t.cancelled() or t.exception())
-                except RuntimeError:
-                    pass  # the event loop is already shutting down
+                def interrupt(tid: str) -> None:
+                    with suppress(RuntimeError):  # the event loop is already shutting down
+                        task = asyncio.ensure_future(
+                            client.request("turn/interrupt", {"threadId": thread_id, "turnId": tid}, timeout=5)
+                        )
+                        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+                def started_late(f: asyncio.Future) -> None:
+                    if not f.cancelled() and not f.exception():
+                        if tid := str(((f.result() or {}).get("turn") or {}).get("id") or ""):
+                            interrupt(tid)
+
+                if turn_id:
+                    interrupt(turn_id)
+                elif starting is not None:
+                    starting.add_done_callback(started_late)
             self.timing.mark_done()
 
     @staticmethod

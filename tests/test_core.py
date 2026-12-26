@@ -30,6 +30,7 @@ BASE = {
         ('type "it\'s risky"', {"verb": "type", "text": "it's risky"}),
         ('text 4-6 ""', {"verb": "text", "from": 4, "to": 6, "text": ""}),
         ('text 4 "    x"', {"verb": "text", "from": 4, "to": 4, "text": "    x"}),
+        ("text at 4", {"verb": "text", "from": 4, "to": 3}),
         ("text 4-6", {"verb": "text", "from": 4, "to": 6}),
         ('text after 0 "top"', {"verb": "text", "from": 1, "to": 0, "text": "top"}),
         ('window "Mail" 0 0 .5 1', {"verb": "window", "target": "Mail", "rect": [0, 0, 0.5, 1]}),
@@ -219,3 +220,53 @@ def test_no_app_or_job_is_named_in_the_core():
     code = Path(m.__file__).read_text().casefold()
     for name in ("intellij", "chrome", "safari", "gmail", "vscode", "finder", "slack", "claude"):
         assert name not in code
+
+
+def test_a_new_order_is_a_change():
+    a, b = copy.deepcopy(BASE), copy.deepcopy(BASE)
+    a["elements"] = [{"n": 1, "role": "row", "name": "beta"}, {"n": 2, "role": "row", "name": "alpha"}]
+    b["elements"] = [{"n": 1, "role": "row", "name": "alpha"}, {"n": 2, "role": "row", "name": "beta"}]
+    assert "another order" in diff(a, b)[0] and '"alpha", "beta"' in diff(a, b)[0]
+
+
+def test_a_menu_item_that_was_on_already_counts_as_done():
+    mac = Mac({})
+    step = mac.step
+
+    async def ticked(line, state_id):
+        got = await step(line, state_id)
+        return {**got, "ticked": True} if line else got
+
+    mac.step = ticked
+    out = run(core(mac, [['menu "View > as List"\ndone']]))
+    assert (out.status, out.text, out.rounds) == ("done", "Done.", 1)
+
+
+def test_keys_after_an_open_are_for_the_app_that_came():
+    mac = Mac({"app": "Mail", "window": "Inbox"}, {"window": "Inbox 2"})
+    run(core(mac, [['open "Mail"\nkeys "cmd+n"\ndone']]))
+    assert [s for _, s in mac.got] == ["s1", "s2"]
+
+
+def test_numbers_after_an_open_still_mean_the_state_they_were_read_from():
+    mac = Mac({"app": "Mail", "window": "Inbox"}, {"window": "Inbox 2"})
+    run(core(mac, [['open "Mail"\npress #1\ndone']]))
+    assert [s for _, s in mac.got] == ["s1", "s1"]
+
+
+def test_keys_do_not_follow_an_app_that_came_by_itself():
+    mac = Mac({"app": "Mail", "window": "Inbox"}, {"window": "Inbox 2"})
+    run(core(mac, [['press #1\nkeys "cmd+n"\ndone']]))
+    assert [s for _, s in mac.got] == ["s1", "s1"]
+
+
+def test_a_caret_move_within_a_line_is_a_change():
+    a, b = copy.deepcopy(BASE), copy.deepcopy(BASE)
+    a["text"]["column"], b["text"]["column"] = 1, 5
+    assert diff(a, b) == ["the caret is at column 5"]
+
+
+def test_a_copy_is_seen_by_its_count():
+    a, b = {**BASE, "copies": 4}, {**BASE, "copies": 5}
+    assert diff(a, b) == ["something new is on the clipboard"]
+    assert show(a) == show(b)

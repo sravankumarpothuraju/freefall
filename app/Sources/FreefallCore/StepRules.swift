@@ -45,6 +45,8 @@ public struct CoreResult: Codable, Equatable, Sendable {
     public var ask: String?
     /// It acted, but the app shows too little to check it.
     public var unchecked: Bool?
+    /// The menu item had its tick before and after: that choice was already on.
+    public var ticked: Bool?
     public var state: CoreState?
     public var ms: Int?
     public init(_ id: String, ok: Bool, error: String? = nil, ask: String? = nil, state: CoreState? = nil) {
@@ -88,14 +90,17 @@ public struct CoreText: Codable, Equatable, Sendable {
     public var first: Int  // number of the first line in `lines`
     public var total: Int
     public var caret: Int
+    /// Where the caret is in its line, from 1.
+    public var column: Int?
     /// First and last selected line; nil without a selection.
     public var selected: [Int]?
     public var selection: String?
     public var lines: [String]
-    public init(first: Int, total: Int, caret: Int, selected: [Int]? = nil, selection: String? = nil, lines: [String]) {
+    public init(first: Int, total: Int, caret: Int, column: Int? = nil, selected: [Int]? = nil, selection: String? = nil, lines: [String]) {
         self.first = first
         self.total = total
         self.caret = caret
+        self.column = column
         self.selected = selected
         self.selection = selection
         self.lines = lines
@@ -116,6 +121,8 @@ public struct CoreState: Codable, Equatable, Sendable {
     public var more: Bool?
     public var menus: [CoreMenu]
     public var thin: Bool?
+    /// Goes up with every copy: the only sign of one. Never what was copied.
+    public var copies: Int?
     public init(id: String, app: String, window: String) {
         self.id = id
         self.app = app
@@ -162,6 +169,23 @@ public enum StepRisk {
         return phrases.first { line.contains(" \($0) ") }
     }
 
+    /// A menu item says what it does by its name, so more words count there
+    /// than on a button, where "Clear" empties a search box.
+    static let menuWords: Set<String> = ["empty", "clear", "wipe", "destroy", "forget", "drop", "unpair"]
+
+    public static func inMenu(_ path: [String]) -> Bool {
+        word(in: path.joined(separator: " > ")) != nil || words(in: path.last ?? "") == ["exit"]
+            || words(in: path.last ?? "").contains { menuWords.contains($0) }
+    }
+
+    /// Whether these rules, which are in English, can judge the name at all.
+    /// "OK", "Yes" or "Run" leave open what will happen.
+    public static func readable(_ name: String) -> Bool {
+        let said = words(in: name)
+        let vague: Set<String> = ["ok", "yes", "confirm", "continue", "proceed", "apply", "finish", "run", "execute", "start", "do"]
+        return !said.isEmpty && name.unicodeScalars.allSatisfy { !$0.properties.isAlphabetic || $0.isASCII } && !said.contains { vague.contains($0) }
+    }
+
     /// A terminal, by its own name or its panel's: Return there runs a command.
     public static func isTerminal(app: String, focus: String) -> Bool {
         let said = words(in: app) + words(in: focus)
@@ -171,6 +195,12 @@ public enum StepRisk {
 
 /// Finding a menu item by a name the model wrote.
 public enum StepNames {
+    /// "Undo Typing" is "Undo Paste" a moment later; the list is read less often.
+    public static func lasting(_ title: String) -> String {
+        for word in ["Undo", "Redo"] where title.hasPrefix(word + " ") { return word }
+        return title
+    }
+
     public static func plain(_ s: String) -> String { StepRisk.words(in: s).joined(separator: " ") }
 
     public enum Match: Equatable, Sendable {
@@ -273,7 +303,7 @@ public struct StepLines: Equatable, Sendable {
         let c = number(at: min(caret, length))
         let first = max(1, min(c - span / 2, count - span + 1)), last = min(count, first + span - 1)
         let cut = { (s: String) in s.count > lineLimit ? String(s.prefix(lineLimit)) + "…" : s }
-        var t = CoreText(first: first, total: count, caret: c, lines: (first...last).map { cut(line($0)) })
+        var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: (first...last).map { cut(line($0)) })
         if selected.length > 0, selected.location + selected.length <= length {
             t.selected = [number(at: selected.location), number(at: selected.location + selected.length)]
             t.selection = String((text as NSString).substring(with: selected).prefix(200))

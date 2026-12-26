@@ -96,6 +96,12 @@ public struct AXNode: CustomStringConvertible {
         return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
     }
 
+    /// Presses it. A timeout counts as sent: an app can press the control and
+    /// answer only after the dialog it opened closes, so a second press could act twice.
+    func press() -> Bool { Self.wasSent(AXUIElementPerformAction(element, kAXPressAction as CFString)) }
+
+    static func wasSent(_ status: AXError) -> Bool { status == .success || status == .cannotComplete }
+
     @discardableResult
     public func perform(_ action: String) -> Bool {
         AXUIElementPerformAction(element, action as CFString) == .success

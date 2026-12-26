@@ -25,7 +25,7 @@ press #N                     press or focus a listed element. Add x2 to double-c
 menu "File > Save"           an item of the menu bar of the app in front; ▸ marks an item that holds more: continue the path with the one they named, even though the state does not list it. A part of a name is enough
 keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down" 3
 type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that field
-text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text after 4 "new line" inserts below line 4 (after 0: at the top)
+text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
 open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward
 look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y (a point in it)
@@ -108,6 +108,8 @@ def parse(raw: str) -> Line:
     if m := re.fullmatch(rf"text after (\d+)\s+{_STR}", s, re.S):
         at = int(m[1])
         return line("text", **{"from": at + 1, "to": at, "text": _unquote(m[2])})
+    if (m := re.fullmatch(r"text at (\d+)", s)) and int(m[1]):
+        return line("text", **{"from": int(m[1]), "to": int(m[1]) - 1})
     if m := re.fullmatch(rf"text (\d+)(?:\s*-\s*(\d+))?(?:\s+{_STR})?", s, re.S):
         first, last = int(m[1]), int(m[2] or m[1])
         if last < first or first < 1:
@@ -233,8 +235,12 @@ def diff(a: dict, b: dict) -> list[str]:
             out.append("text changed on line " + ", ".join(map(str, changed[:6])))
         if ta["caret"] != tb["caret"]:
             out.append(f"the caret is on line {tb['caret']}")
+        elif ta.get("column") != tb.get("column"):
+            out.append(f"the caret is at column {tb.get('column')}")
         if ta.get("selection") != tb.get("selection") or ta.get("selected") != tb.get("selected"):
             out.append("the selection changed")
+    if a.get("copies") != b.get("copies"):
+        out.append("something new is on the clipboard")
     x, y = _bag(a), _bag(b)
     if x != y:
         have, had = set(x), set(y)
@@ -244,6 +250,9 @@ def diff(a: dict, b: dict) -> list[str]:
             out.append(f"{len(new)} new: " + ", ".join(new[:5]))
         if gone:
             out.append(f"{len(gone)} gone: " + ", ".join(gone[:3]))
+        if not new and not gone:
+            now = [f"\"{q[1]}\"" for p, q in zip(x, y) if p != q and q[1]]
+            out.append("the same elements are in another order" + (": " + ", ".join(now[:5]) if now else ""))
     return out
 
 
@@ -320,6 +329,7 @@ class Core:
         images, self.shown = ([self.frame[0]] if self.frame else []), self.frame
         self.frame = None
         batch = state  # #N and line numbers mean this state
+        opened = False
         moved, why, ran = False, "", 0
         reply = lines(self.think(SYSTEM, self.ask_text(request, state), images))
         try:
@@ -348,18 +358,22 @@ class Core:
                 if key in self.tried:
                     self.steps.append(f"{line.raw} -> not run: it did nothing here before; choose another way")
                     return None, state, moved, why or "The same step did nothing before."
-                got = await self.do(line, batch)
+                # After an `open` the keys are for the app that came, not the one before.
+                numbered = line.verb == "text" or "n" in line.args or "x" in line.args
+                got = await self.do(line, state if opened and not numbered else batch)
                 if got is None:
                     return Outcome("failed", "The app did not answer."), state, moved, ""
                 if got.get("refused"):
                     return Outcome("refused", "Okay, I left it."), state, moved, ""
                 after = got.get("state") or state
                 changed = diff(state, after)
+                if after["app"] != state["app"] or line.verb == "open":
+                    opened = line.verb == "open" and bool(got.get("ok"))
                 if line.verb == "open" or after["app"] != state["app"]:
                     self.states = []
                 else:
                     self.states.append(state)
-                if got.get("ok") and (changed or line.verb in ("open", "window")):
+                if got.get("ok") and (changed or line.verb in ("open", "window") or line.verb == "text" and "text" not in line.args):
                     self.idle, self.problem = False, ""
                 state = after
                 moved = moved or bool(changed)
@@ -374,12 +388,15 @@ class Core:
                     return None, state, moved, _plain(error)
                 if changed:
                     self.steps.append(f"{line.raw} -> " + "; ".join(changed)[:500])
-                elif self.unchecked or line.verb in ("open", "window"):
+                elif got.get("ticked"):
+                    self.idle, self.problem = False, ""
+                    self.steps.append(f"{line.raw} -> it was on already (it has a tick)")
+                elif self.unchecked or line.verb in ("open", "window") or line.verb == "text" and "text" not in line.args:
                     # Already in front, or already in place: the client read it back.
                     self.steps.append(f"{line.raw} -> " + ("sent, but the app shows no result" if self.unchecked else "it is so"))
                 else:
                     self.tried.add(key)
-                    self.idle = True
+                    self.idle, self.problem = True, ""
                     self.steps.append(f"{line.raw} -> nothing changed on the screen")
                     return None, state, moved, "Nothing changed on the screen."
         finally:

@@ -10,11 +10,29 @@ import Testing
     @Test(arguments: ["Open Recent", "Save", "New Window", "Exit Full Screen", "Order.java", "Closure", "Postfix", "Undo", "Sender name", "Replace…"])
     func doesNot(_ name: String) { #expect(StepRisk.word(in: name) == nil) }
 
+    @Test(arguments: [["File", "New Folder"], ["File", "Save"], ["View", "Sort By", "Name"], ["Edit", "Find", "Find…"]])
+    func menuItemsThatSpeakForThemselvesNeedNoQuestion(_ path: [String]) {
+        #expect(!StepRisk.inMenu(path))
+        #expect(StepRisk.readable(path.last!))
+    }
+
+    @Test(arguments: [["File", "Close Tab"], ["File", "Move to Trash"], ["History", "Clear History…"], ["Finder", "Empty…"], ["Git", "Push…"], ["File", "Exit"]])
+    func menuItemsThatAsk(_ path: [String]) { #expect(StepRisk.inMenu(path)) }
+
+    @Test(arguments: ["", "OK", "Run 'Shop'", "Confirm", "Löschen", "削除"])
+    func namesThatLeaveItOpenKeepTheModelsMark(_ name: String) { #expect(!StepRisk.readable(name)) }
+
     @Test func dialogButtonsAskMore() {
         #expect(StepRisk.word(in: "Replace", dialog: true) == "replace")
         #expect(StepRisk.isTerminal(app: "iTerm2", focus: ""))
         #expect(StepRisk.isTerminal(app: "Editor", focus: "Terminal"))
         #expect(!StepRisk.isTerminal(app: "Notes", focus: "Body"))
+    }
+
+    @Test func undoIsListedWithoutWhatItUndoes() {
+        #expect(StepNames.lasting("Undo Typing") == "Undo")
+        #expect(StepNames.lasting("Undock") == "Undock")
+        #expect(StepNames.find("Undo", in: ["Undo Paste", "Redo"]) == .one(0))
     }
 
     @Test func findsMenuItems() {
