@@ -39,6 +39,7 @@ __all__ = [
     "StreamTiming",
     "ProviderError",
     "Delta",
+    "ReplyCut",
 ]
 
 
@@ -71,6 +72,11 @@ class ProviderError(RuntimeError):
         # seconds, when there was one (blip_delay and next_step read them).
         self.status = status
         self.retry_after = retry_after
+
+
+class ReplyCut(ProviderError):
+    """The reply broke off after part of it was passed on. What came before is
+    whole lines; text after the last line break is half a line and never runs."""
 
 
 # A model blip: the server was busy or failed, or the connection did. Planning

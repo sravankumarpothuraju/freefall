@@ -7,10 +7,12 @@ import asyncio
 import re
 import time
 import uuid
+from contextlib import suppress
 
 from ..audio.stt import voice_stays_local
-from ..brain.core import Core, Outcome
+from ..brain.core import SYSTEM, Core, Outcome
 from ..providers import get_provider
+from ..providers.base import ReplyCut
 from ..safety.acting import AgentActing, acting
 from ..types import Message
 
@@ -32,6 +34,24 @@ def wanted(s, *, user: bool, key, provider, mode) -> bool:
     )
 
 
+def planner(s):
+    p = get_provider(s.cfg.provider, s.cfg)
+    if hasattr(p, "plain"):
+        p.plain = True  # the lines are the reply itself
+    if hasattr(p, "live"):
+        p.live = True  # and each runs when it is whole
+    return p
+
+
+async def get_ready(s) -> None:
+    """The user starts to talk: a provider that needs a second to get going
+    does that now. It gets the fixed instructions, nothing said or seen."""
+    with suppress(Exception):  # the request itself reports what is wrong
+        p = planner(s)
+        if hasattr(p, "get_ready"):
+            await p.get_ready(SYSTEM)
+
+
 class CoreRun:
     def __init__(self, s, t):
         self.s, self.t = s, t
@@ -47,15 +67,20 @@ class CoreRun:
         return await self.s.request(q, "core.step", STEP_S, **data)
 
     async def think(self, system, user, images):
-        p = get_provider(self.s.cfg.provider, self.s.cfg)
-        if hasattr(p, "plain"):
-            p.plain = True  # the lines are the reply itself
+        p = planner(self.s)
         t0, first = time.perf_counter(), None
-        async for d in p.stream([Message("system", system), Message("user", user)], images=images, max_tokens=1500):
-            if first is None:
-                first = time.perf_counter() - t0
-            yield d
+        reply = p.stream([Message("system", system), Message("user", user)], images=images, max_tokens=1500)
+        try:
+            async for d in reply:
+                if first is None:
+                    first = time.perf_counter() - t0
+                yield d
+        finally:
+            if close := getattr(reply, "aclose", None):
+                await close()  # a stop ends the model's work at once
         self.log("core_model", first_ms=round((first or 0) * 1000), ms=round((time.perf_counter() - t0) * 1000), chars=len(user))
+        if getattr(getattr(p, "timing", None), "truncated", False):
+            raise ReplyCut("the reply reached its length limit")
 
     async def approve(self, what: str) -> bool:
         s = self.s

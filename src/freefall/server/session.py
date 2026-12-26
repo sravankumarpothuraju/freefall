@@ -406,6 +406,7 @@ class Session:
         self.early = None
         self.preview_seq = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.readying = None  # the core's planner, while the user talks (ready_core)
         self.display = 0
         self.live = None
         # Live start attempts so far: a late stop of an older Live reports its
@@ -643,6 +644,15 @@ class Session:
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
+    def ready_core(self):
+        """The first sound of a request: get its planner going meanwhile."""
+        if split_spec(self.cfg.provider)[0] not in WARM_VENDORS or (self.readying and not self.readying.done()):
+            return
+        if core_run.wanted(self, user=True, key=None, provider=None, mode=None):
+            with suppress(RuntimeError):  # no event loop (unit tests)
+                asyncio.get_running_loop()
+                self.readying = asyncio.create_task(core_run.get_ready(self))
+
     def media(self, msg):
         kind, ts, seq = HEADER.unpack_from(msg)
         if not math.isfinite(ts) or ts < 0:
@@ -666,6 +676,7 @@ class Session:
                 self.audio_overflow = True
                 return
             if not self.audio:
+                self.ready_core()
                 self.audio_busy = self.turn_busy()
                 self.audio_confirm = self.voice_confirm
             self.audio.extend(payload)
@@ -2462,10 +2473,11 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
-            if self.warming and not self.warming.done():
-                self.warming.cancel()  # a half-started app-server is closed by shared_client
-                with suppress(asyncio.CancelledError):
-                    await self.warming
+            for task in (self.warming, self.readying):
+                if task and not task.done():
+                    task.cancel()  # a half-started app-server is closed by shared_client
+                    with suppress(asyncio.CancelledError):
+                        await task
             await self.stop(False)
 
     async def call(self, op, **args):

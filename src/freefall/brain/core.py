@@ -135,25 +135,35 @@ def _open_quote(s: str) -> bool:
 async def lines(stream: AsyncIterator[str]) -> AsyncIterator[str]:
     """Whole lines out of the text as it is written. A line break inside
     quotes belongs to the text."""
+    from ..providers.base import ReplyCut
     from .stream_guard import StreamGuard
 
     guard = StreamGuard()
     buf = ""
-    async for delta in stream:
-        buf += guard.feed(delta)
-        if guard.diverged is not None:
-            return  # half of two plans: look again
-        while "\n" in buf:
-            at = -1
-            while True:
-                at = buf.find("\n", at + 1)
-                if at < 0 or not _open_quote(buf[:at]):
+    try:
+        async for delta in stream:
+            buf += guard.feed(delta)
+            if guard.diverged is not None:
+                return  # half of two plans: look again
+            while "\n" in buf:
+                at = -1
+                while True:
+                    at = buf.find("\n", at + 1)
+                    if at < 0 or not _open_quote(buf[:at]):
+                        break
+                if at < 0:
                     break
-            if at < 0:
-                break
-            one, buf = buf[:at], buf[at + 1 :]
-            if one.strip() and not one.strip().startswith("```"):
-                yield one.replace("\n", "\\n")
+                one, buf = buf[:at], buf[at + 1 :]
+                if one.strip() and not one.strip().startswith("```"):
+                    yield one.replace("\n", "\\n")
+        if guard.missing:
+            return  # a part never came
+    except ReplyCut:
+        return  # what is left is half a line: look again
+    finally:
+        # Now, not when the garbage collector gets to it: this stops the model.
+        if close := getattr(stream, "aclose", None):
+            await close()
     if buf.strip() and not buf.strip().startswith("```"):
         yield buf.strip().replace("\n", "\\n")
 
