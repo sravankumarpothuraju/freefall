@@ -3,6 +3,7 @@
 import re
 import unicodedata
 
+from ..audio.utterance import is_stop
 from ..decide.local import risky
 from ..safety.gate import CLOSE_REASON, COMMIT_REASON, LINK_SCHEME, SENSITIVE_FIELD, plain_line
 from ..shortcuts import is_ide
@@ -15,28 +16,43 @@ def normalized(text):
 
 # Said twice or together is the same answer: "yes yes", "okay go ahead", "no thanks".
 # Anything else in it ("yes but wait") is not an answer.
-_YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|approved?|allow(?: it)?|go ahead|do (?:it|that)|please)(?: |$))+")
+_YES = re.compile(r"(?:(?:yes|yeah|yea|yah|yep|yup|sure|ok|okay|approved?|allow(?: it)?|go ahead|do (?:it|that)|please)(?: |$))+")
 _NO = re.compile(
-    r"(?:no|nope|don t|do not|cancel|stop|deny)"
-    r"(?: (?:no|nope|don t|do it|do that|cancel|stop|it|that|thanks|thank you|please))*"
+    r"(?:no|nope|nah|don t|do not|cancel|stop|deny)"
+    r"(?: (?:no|nope|nah|don t|do it|do that|cancel|stop|it|that|thanks|thank you|please))*"
 )
 
 
 # A yes in a short sentence: "yes, close it", "I said yes", "Hey Freefall, yes".
 # Every word must be one of these, so "yes but wait", "yes no" and "is it
 # approved" stay unclear.
-_SAYS_YES = frozenset("yes yeah yep yup approve approved allow confirm confirmed".split())
+_SAYS_YES = frozenset("yes yeah yea yah yep yup approve approved allow confirm confirmed".split())
 _AROUND_YES = frozenset(
     "i said told you already just again sure ok okay it this that the app window tab please "
     "go ahead and now sir of course thank thanks close quit press".split()
 )
 
 
-def answer_verdict(text):
+# Said right after a question, any sentence that begins so declines it.
+_BEGINS_NO = re.compile(r"(?:no|nope|nah|don t|do not|not|never|cancel|stop|deny)\b")
+# Never taken from the question's own words: they turn a yes around.
+_TURNS = frozenset("no nope nah not don t never stop cancel deny wait but or except until unless later without".split())
+
+
+def answer_verdict(text, question=None):
+    """`question`: the words of the open question this can only be an answer
+    to. "Yes, delete it" repeats the question, and "no, leave it open" is a no.
+    Without it (hands-free, where a new request may come) only plain answers count."""
     after_wake = wake_request(text)
     words = normalized(after_wake or text)
     said = words.split()
-    if len(said) <= 12 and _SAYS_YES.intersection(said) and _SAYS_YES.union(_AROUND_YES).issuperset(said):
+    says, around = _SAYS_YES, _AROUND_YES
+    if question is not None:
+        if _BEGINS_NO.match(words) and not _SAYS_YES.intersection(said):
+            return "no"
+        says = says | {"sure", "ok", "okay"}
+        around = around | (set(normalized(question).split()) - _TURNS)
+    if len(said) <= 12 and says.intersection(said) and (says | around).issuperset(said):
         return "yes"
     if words.replace("please", "").strip() and _YES.fullmatch(words):
         return "yes"
@@ -152,6 +168,24 @@ def too_late(words):
     return answer_verdict(words) != "unclear" or bool(
         re.fullmatch(r"(?:please )?(?:stop|cancel|wait|never mind)(?: (?:it|this|that|now|please|listening|a (?:second|minute)))*", words)
     )
+
+
+_STOPS = re.compile(
+    r"(?:(?:no|oh|ok|okay|hey|please|just|wait|freefall|free fall) )*"
+    r"(?:stop|cancel|wait|hold on|halt|abort|never mind|nevermind)"
+    r"(?: (?:it|this|that|now|right now|please|stop|wait|everything|all|working|there|a (?:second|minute|moment)"
+    r"|the task|this task|doing (?:it|this|that)|freefall|free fall))*"
+)
+
+
+def stops_task(text):
+    """Said while a task runs, when nothing but a stop is acted on. One sentence
+    is enough: a voice or a video near the microphone may talk before and after it."""
+    for part in (text, *re.split(r"[.!?…。।]+", text)):
+        said = wake_request(part) or part
+        if is_stop(said) or _STOPS.fullmatch(normalized(said)):
+            return True
+    return False
 
 
 def mic_off(words):
