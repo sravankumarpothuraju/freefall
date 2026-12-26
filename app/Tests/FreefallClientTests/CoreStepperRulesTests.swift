@@ -111,9 +111,12 @@ import Testing
     }
 
     @Test func excerptsClipByCharacterAndKeepUTF16Selections() {
-        let lines = StepLines("a😀\na😀b")
-        let text = lines.around(caret: 3, selected: NSRange(location: 1, length: 2), lineLimit: 2)
-        #expect(text.lines == ["a😀", "a😀…"])
+        let long = String(repeating: "😀", count: 241)
+        let lines = StepLines("a😀\na😀b\n\n\n" + long)
+        let text = lines.around(caret: 3, selected: NSRange(location: 1, length: 2))
+        #expect(text.lines == ["a😀", "a😀b", "", "", String(long.prefix(240)) + "…"])
+        #expect(lines.cut(1...5, caret: 1) == 5)
+        #expect(lines.cut(1...5, caret: 3) == nil)
         #expect(text.column == 4)
         #expect(text.selection == "😀")
     }

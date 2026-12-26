@@ -398,7 +398,7 @@ def compatible(swift: str, types: set[str] | None) -> bool:
     if types is None:
         return True
     if swift.startswith("["):
-        return "array" in types
+        return ("object" if ":" in swift else "array") in types
     js = SWIFT_JSON.get(swift, "object")
     if js is None:
         return True

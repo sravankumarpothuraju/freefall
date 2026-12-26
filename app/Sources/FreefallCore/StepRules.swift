@@ -46,7 +46,7 @@ public struct CoreResult: Codable, Equatable, Sendable {
     /// It acted, but the app shows too little to check it.
     public var unchecked: Bool?
     /// The menu item had its tick before and after: that choice was already on.
-    public var ticked: Bool?
+    public var already: Bool?
     public var state: CoreState?
     public var ms: Int?
     public var phases_ms: [String: Int]?
@@ -124,6 +124,8 @@ public struct CoreState: Codable, Equatable, Sendable {
     public var thin: Bool?
     /// Goes up with every copy: the only sign of one. Never what was copied.
     public var copies: Int?
+    /// When the file of the window was last written: the sign of a save.
+    public var saved: Double?
     public init(id: String, app: String, window: String) {
         self.id = id
         self.app = app
@@ -187,9 +189,9 @@ public enum StepRisk {
         "make", "bold", "italic", "underline", "align", "fill", "center", "minimize", "enter",
     ]
 
-    /// `path` without its menu: "Sort By > Name" is harmless by its first part.
     public static func harmless(_ path: [String]) -> Bool {
-        !inMenu(path) && path.dropFirst().contains { words(in: $0).first.map(harmlessVerbs.contains) == true }
+        guard !inMenu(path), let first = words(in: path.last ?? "").first else { return false }
+        return harmlessVerbs.contains(first)
     }
 
     /// A terminal, by its own name or its panel's: Return there runs a command.
@@ -304,17 +306,25 @@ public struct StepLines: Equatable, Sendable {
 
     public func applying(_ e: Edit) -> String { (text as NSString).replacingCharacters(in: e.range, with: e.text) }
 
+    /// How much of a line the state shows: a paragraph can be one long line, and
+    /// near the caret it is the one being edited.
+    public static func shown(_ n: Int, caret: Int) -> Int { abs(n - caret) <= 2 ? 3000 : 240 }
+
+    /// The first of these lines that the state only showed the start of.
+    public func cut(_ lines: ClosedRange<Int>, caret: Int) -> Int? {
+        lines.first { $0 <= count && line($0).count > Self.shown($0, caret: caret) }
+    }
+
     /// About `span` lines around the caret, for the state.
-    public func around(caret: Int, selected: NSRange, span: Int = 40, lineLimit: Int = 240) -> CoreText {
+    public func around(caret: Int, selected: NSRange, span: Int = 40) -> CoreText {
         let c = number(at: min(caret, length))
         let first = max(1, min(c - span / 2, count - span + 1)), last = min(count, first + span - 1)
-        // Bridge once for the whole excerpt. Counting every character of a
-        // long line just to return its prefix can dominate a look.
+        // Bridge once for the whole excerpt, and never count all of a long line.
         let source = text as NSString
         let excerpt = (first...last).map { n -> String in
             let line = source.substring(with: range(n))
-            let end = line.index(line.startIndex, offsetBy: lineLimit, limitedBy: line.endIndex) ?? line.endIndex
-            return end == line.endIndex ? line : String(line[..<end]) + "…"
+            guard let end = line.index(line.startIndex, offsetBy: Self.shown(n, caret: c), limitedBy: line.endIndex), end < line.endIndex else { return line }
+            return line[..<end] + "…"
         }
         var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: excerpt)
         if selected.length > 0, selected.location + selected.length <= length {

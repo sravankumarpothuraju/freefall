@@ -432,7 +432,8 @@
         "elements": {"type": "array", "items": {"$ref": "#/$defs/CoreElement"}},
         "more": {"type": ["boolean", "null"]}, "menus": {"type": "array", "items": {"$ref": "#/$defs/CoreMenu"}},
         "thin": {"type": ["boolean", "null"], "description": "the app shows too little as text; a picture is needed"},
-        "copies": {"type": ["integer", "null"], "description": "goes up with every copy to the clipboard; never what was copied"}
+        "copies": {"type": ["integer", "null"], "description": "goes up with every copy to the clipboard; never what was copied"},
+        "saved": {"type": ["number", "null"], "description": "when the file of the window was last written"}
       },
       "examples": [{"id": "s1", "app": "Notes", "window": "Plan", "windows": [], "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": []}]
     },
@@ -460,11 +461,12 @@
     },
     "CoreResult": {
       "x-events": ["core.result"], "x-direction": "client-to-brain", "x-swift": "CoreResult",
-      "description": "ask: nothing was done, the user must say yes to this first. unchecked: done, but the app shows too little to tell. ticked: the menu item had a tick before and after.",
+      "description": "ask: nothing was done, the user must say yes to this first. unchecked: done, but the app shows too little to tell. already: it was so before (the menu item has its tick, the lines read like that).",
       "type": "object", "required": ["query_id", "ok"], "additionalProperties": false,
       "properties": {
         "query_id": {"type": "string"}, "ok": {"type": "boolean"}, "error": {"type": ["string", "null"]}, "ask": {"type": ["string", "null"]},
-        "unchecked": {"type": ["boolean", "null"]}, "ticked": {"type": ["boolean", "null"]}, "state": {"$ref": "#/$defs/CoreState"}, "ms": {"type": ["integer", "null"]}, "phases_ms": {"type": ["object", "null"], "additionalProperties": {"type": "integer"}}
+        "unchecked": {"type": ["boolean", "null"]}, "already": {"type": ["boolean", "null"]}, "state": {"$ref": "#/$defs/CoreState"}, "ms": {"type": ["integer", "null"]},
+        "phases_ms": {"type": ["object", "null"], "additionalProperties": {"type": "integer"}}
       },
       "examples": [{"query_id": "core_2", "ok": false, "ask": "Menu File > Close in Notes"}]
     },
