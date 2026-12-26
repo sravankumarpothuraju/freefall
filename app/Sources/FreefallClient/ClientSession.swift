@@ -845,10 +845,14 @@ public final class ClientSession {
             micGraceUntil = -.infinity
         }
         work.async { [weak self] in
-            guard let self, self.generation == ticket else { return }
+            guard let self else { return }
+            // A stop ends the wait of the brain too: without a word it would
+            // take 25 s and say the app did not answer.
+            func halted() { self.send(EventType.coreResult, CoreResult(q.query_id, ok: false, error: "stopped")) }
+            guard self.generation == ticket else { DispatchQueue.main.async(execute: halted); return }
             let r = self.stepper.run(q, areas: areas, mapping: mapping, stop: stop) { [weak self] in self?.generation == ticket }
             DispatchQueue.main.async {
-                guard self.generation == ticket else { return }
+                guard self.generation == ticket else { halted(); return }
                 self.busy = self.inFlight != nil || !self.queue.isEmpty
                 self.publishState(force: true)
                 self.send(EventType.coreResult, r)
