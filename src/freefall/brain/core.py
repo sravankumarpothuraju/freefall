@@ -318,6 +318,8 @@ class Core:
         self.history, self.notes = list(history), notes
         self.steps: list[str] = []  # what was done, as the model reads it
         self.tried: set[tuple[str, str, str]] = set()
+        self.on: set[tuple[str, str, str]] = set()  # menu items that had their tick already
+        self.on_again = False
         self.did: list[str] = []  # the lines that acted, for "undo that"
         self.unchecked: set[tuple] = set()  # sent, and nobody saw a result
         self.frame = None
@@ -417,6 +419,10 @@ class Core:
                 numbered = line.verb == "text" or "n" in line.args or "x" in line.args
                 # The same #N of another state is another thing.
                 key = (line.raw, show(state), show(batch) if numbered else "")
+                if key in self.on:  # told before, and written again: go on
+                    self.on_again = True
+                    self.steps.append(f"{line.raw} -> it is on already")
+                    continue
                 if key in self.tried:
                     self.steps.append(f"{line.raw} -> not run: it did nothing here before; choose another way")
                     return None, state, moved, why or "The same step did nothing before."
@@ -464,7 +470,7 @@ class Core:
                     self.steps.append(f"{line.raw} -> " + "; ".join(changed)[:500])
                 elif got.get("already") and line.verb == "menu":
                     # The model must see this: it may have been asked to turn it off.
-                    self.tried.add(key)
+                    self.on.add(key)
                     self.steps.append(f"{line.raw} -> nothing changed; it is on (it has a tick){REST}")
                     return None, state, True, "It is on."
                 elif so or unseen:
@@ -567,6 +573,8 @@ class Core:
             return Outcome("done", words + (" But I could not check it." if unsure else "")), state
         if not self.ok:
             return Outcome("done", "I did nothing: it looks done already."), state
+        if self.on_again and not self.did:  # true too when they wanted it off
+            return Outcome("done", "It is on already."), state
         return Outcome("done", UNCHECKED if unsure else "Done."), state
 
 
