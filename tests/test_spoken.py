@@ -253,7 +253,8 @@ def test_wake_only_at_start(phrase):
     assert wake_request(phrase + "!") == ""
     assert wake_request(phrase + ", open Notes") == "open Notes"
     assert wake_request("I said " + phrase) is None
-    assert answer_verdict(phrase + " yes") == "unclear"
+    assert answer_verdict(phrase + " yes") == "yes"
+    assert answer_verdict(phrase) == "unclear"
 
 
 @pytest.mark.parametrize("line", [

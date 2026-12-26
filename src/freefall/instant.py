@@ -890,6 +890,24 @@ _SELECT_WORDS = re.compile(
 _TIMES = re.compile(
     rf"press (?:the )?(up|down|left|right|tab|delete|backspace)(?: arrow)?(?: key)?(?: ({'|'.join(k for k in _TIMES_N)}))?", re.I
 )
+# "Add three blank lines", "put some enters here": Return, in a code editor only.
+_ADD_LINES = re.compile(
+    r"(?:add|put|insert|give|make|press|hit)(?: me)? (?P<n>a|an|one|some|a few|a couple of|two|three|tree|four|five|six|seven|eight|nine|ten|\d{1,2})"
+    r"(?: more)?(?: (?:blank|empty|new))? ?(?:lines?|enters?|returns?|line breaks?)(?: here| there| at the cursor| below)?", re.I
+)
+_LINES_N = {"a": 1, "an": 1, "some": 3, "a few": 3, "a couple of": 2, "tree": 3, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10} | _NUM
+MAX_LINES_ADDED = 10
+_REMOVE_LINES = re.compile(
+    r"(?:remove|delete|clear|undo|take out|take away)(?: all)?(?: of)? (?:(?:the|those|these|that) )?(?:(?:two|three|four|five|\d{1,2}|extra|added|new) )?"
+    r"(?:(?:blank|empty) (?:lines?|spaces?)|enters?|line breaks?)(?: (?:that )?(?:you|i|we)(?: just)?(?: have)? added)?(?: again)?", re.I
+)
+
+
+def removes_lines(text: str) -> bool:
+    """"Remove the blank lines": the ones Freefall just added, when it did."""
+    return bool(_REMOVE_LINES.fullmatch(_spoken_request(text.strip()).rstrip(" .!?")))
+
+
 # "Enter the text hello", "write out hello". "Write release notes" is a task.
 _WRITE = re.compile(
     r"(?:(?P<plain>(?:type|write|enter|insert|dictate)(?: in)? the (?:text|words?)|type out|type in)|(?:put in|write out)(?= \w+ \w))[,:]? (?P<text>.+)", re.I
@@ -922,6 +940,11 @@ def _clause(request, *, names, mac, spoken, drive, everyday, platform, app, brow
             return Intent("line", text=number, app=app)
         if (box := shortcuts.by_name(request, app)) and not shortcuts.match(request, app, False):
             return Intent("line", text=box[1], keys=box[0], app=app)
+        if shortcuts.is_ide(app) and (lines := _ADD_LINES.fullmatch(request.rstrip(" .!?"))):
+            said_n = lines["n"].lower()
+            n = _LINES_N.get(said_n) or (int(said_n) if said_n.isdigit() else 0)
+            if 1 <= n <= MAX_LINES_ADDED:
+                return Intent("press", keys=("return",), count=n, app=app, heard="lines")
         if mark := _MARK.fullmatch(request.rstrip(" .!")):
             return Intent("type", text=_MARKS[" ".join(mark[1].lower().split())])
         if times := _TIMES.fullmatch(request.rstrip(" .!")):

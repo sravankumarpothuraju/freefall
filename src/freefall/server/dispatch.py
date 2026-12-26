@@ -15,7 +15,7 @@ from PIL import Image, ImageChops
 from .. import chrome_tabs, draw, named
 from ..audio.stt import voice_stays_local
 from ..shortcuts import is_ide
-from .spoken import sends_prompt, voice_allowed
+from .spoken import REMOVES_AGAIN, about_focus, sends_prompt, voice_allowed
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
@@ -42,10 +42,13 @@ from ..act.keys import normalize_key
 from ..instant import is_browser
 from ..safety.gate import (
     CLOSE_REASON,
+    CODE_EDITOR_APPS,
     COMMIT_REASON,
     MODIFIER_KEYS,
     SafetyGate,
+    Verdict,
     _unside,
+    editor_text_area,
     presses_focus,
     text_field,
 )
@@ -57,6 +60,15 @@ _FINAL = re.compile(
     r"\b(?:close|quit|discard|delete|remove|erase|send|submit|publish|revert|roll ?back|overwrite|don.?t save)\b"
     r"|^(?:exit|post|merge|reset|drop|empty|replace|force|end|terminate|kill|shut ?down|restart|log ?out|sign ?out)\b",
     re.I,
+)
+# In a code editor's own text these only edit what the user sees and can undo.
+EDITOR_KEYS = frozenset(frozenset(k.split("+")) for k in ("return", "shift+return", "delete", "forwarddelete"))
+# In a code editor these only move the cursor or open a search box.
+EDITOR_MOVES = frozenset(
+    frozenset(k.split("+")) for k in (
+        "cmd+left", "cmd+right", "cmd+home", "cmd+end", "option+left", "option+right", "cmd+o", "cmd+shift+o", "cmd+e",
+        "cmd+shift+a", "cmd+b", "cmd+l", "cmd+shift+[", "cmd+shift+]", "cmd+shift+f", "option+f7", "cmd+f12",
+    )
 )
 # Keys and scrolling whose check needs nothing from the screen, so they do not
 # wait for the app's list of controls. Paste, Return and the like do.
@@ -203,6 +215,8 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        self.retrying = False  # the loop refused a "done" in this task and goes on
+        self.named_focus = {}  # the field a Return or Space was planned for
         self.assessed = {}  # what had focus when a Return or Space was checked
         self.line = session.typed_line
 
@@ -242,10 +256,51 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def editor_key(self, cmd, targets, held):
+        """Why this key needs no question and no model call, or None: a plain
+        editing key in a code editor's own text, or a shortcut that only moves
+        or opens a search there. The client looks again before it presses."""
+        s = self.s
+        front, bundle = s.state.get("frontmost_app"), s.state.get("frontmost_bundle")
+        if (
+            cmd.verb != "press" or s.mode != "drive" or self.platform != "macos" or s.target_app or self.mode == "off"
+            or not isinstance(front, str) or str(bundle).lower() not in CODE_EDITOR_APPS
+            or self.held_keys(held) or self.mouse_held(held) or getattr(s, "must_ask", "")
+        ):
+            return None
+        keys = frozenset(cmd.args["keys"])
+        if keys in EDITOR_MOVES:
+            why = "moves or searches in a code editor"
+        elif keys in EDITOR_KEYS:
+            # The planned focus, else what the client last said. An old report
+            # is enough: the client presses nothing when focus is not there.
+            els = list(targets) or [s.focus_seen()]
+            if not all(editor_text_area(el, bundle) and element_name(el) and not element_dialog(el) for el in els):
+                return None
+            cmd.args["focus"] = {"role": str(els[0]["role"]), "title": element_name(els[0])}
+            why = "edits text in a code editor"
+        else:
+            return None
+        cmd.args["front"] = front
+        if type(pid := s.state.get("frontmost_pid")) is int:
+            cmd.args["front_pid"] = pid
+        return why
+
     async def assess(self, cmd, *args, **kwargs):
+        targets = kwargs.get("targets") or ()
+        if self.retrying and cmd.verb == "press" and set(cmd.args["keys"]) & {"delete", "forwarddelete"}:
+            # The first try may have worked. On Dec 25 a second one jumped to
+            # the end of the file and removed the user's own text there.
+            return Verdict("confirm", REMOVES_AGAIN)
+        if self.rule_check(cmd, kwargs.get("held") or ()) is None and (
+            why := self.editor_key(cmd, targets, kwargs.get("held") or ())
+        ):
+            return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path")
         if cmd.raw in ("press return", "press space"):
             self.assessed[id(cmd)] = self.s.focus_seen()
-            self.pin_focus(cmd, kwargs.get("targets") or ())
+            self.pin_focus(cmd, targets)
+            if len(targets) == 1 and any(targets[0].get(k) for k in ("title", "label", "placeholder", "help")):
+                self.named_focus[id(cmd)] = {"role": targets[0].get("role"), "title": element_name(targets[0])}
         v = await super().assess(cmd, *args, **kwargs)
         if "decider failed" in (v.backend or ""):
             await self.checker_failed(v.backend)
@@ -294,9 +349,10 @@ class WireGate(SafetyGate):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 
-    async def aim(self, cmd, front, after=False):
+    async def aim(self, cmd, front, after=False, unseen=False):
         """What these keys would act on, to compare before and after a spoken
-        yes. None: it cannot be told, so only a click may approve."""
+        yes. None: it cannot be told, so only a click may approve. `unseen`: the
+        question itself says the focus is not known, so that alone is no reason."""
         if cmd.verb != "press":
             return (front,)
         if cmd.quit_app:
@@ -304,6 +360,11 @@ class WireGate(SafetyGate):
             return (front if after and front else cmd.quit_app,)
         if cmd.raw in ("press return", "press space"):
             focus = self.s.focus_seen()
+            if unseen:
+                # The report arrives a moment after the key before this one, so
+                # it says nothing here. The client checks the app and, when the
+                # question names a field, that field (ask, below).
+                return (front, {}) if front else None
             if not after and self.assessed.pop(id(cmd), focus) != focus:
                 return None  # it moved while the check ran
             return (front, focus) if front and focus else None
@@ -346,11 +407,11 @@ class WireGate(SafetyGate):
         named = getattr(s, "still_right", None) is not None and verdict.reason.startswith(f"{COMMIT_REASON}: ")
         voice = (
             capable and s.voice_task is s.job and s.job is not None and not s.job.done()
-            and (named or not verdict.force or sends_prompt(cmd, verdict, front)) and s.live is None and voice_stays_local(s.cfg)
+            and (named or not verdict.force or sends_prompt(cmd, verdict, front) or about_focus(cmd, verdict)) and s.live is None and voice_stays_local(s.cfg)
             and not self.held and not self.reported_held()
             and voice_allowed(cmd, verdict, s.target_app or s.state.get("frontmost_app"), front)
         )
-        aim = await self.aim(cmd, front) if voice else None
+        aim = await self.aim(cmd, front, unseen=about_focus(cmd, verdict)) if voice else None
         voice = voice and aim is not None
         if voice:
             s.voice_confirm = key
@@ -367,11 +428,12 @@ class WireGate(SafetyGate):
             **({"voice": voice} if capable else {}),
         )
         await s.label("Working")
-        if approved is True and voice and await self.aim(cmd, self.front_name(), after=True) != aim:
+        if approved is True and voice and await self.aim(cmd, self.front_name(), after=True, unseen=about_focus(cmd, verdict)) != aim:
             await s.emit("say", text="Something else is in front now, so I stopped.")
             return False
         if approved is True and voice and cmd.raw in ("press return", "press space"):
-            cmd.args["focus"] = {k: str(aim[1].get(k) or "") for k in ("role", "title")}
+            if want := aim[1] or self.named_focus.get(id(cmd)):
+                cmd.args["focus"] = {k: str(want.get(k) or "") for k in ("role", "title")}
         if approved is True and cmd.verb == "press" and front and not cmd.quit_app and not self.s.target_app:
             # The yes was for this app: the client checks it is still in front.
             cmd.args["front"] = front

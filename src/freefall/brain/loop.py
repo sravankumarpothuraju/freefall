@@ -3304,6 +3304,7 @@ class Brain:
                         break
                     if self._done_retry is None and turn < self.cfg.max_turns:
                         self._done_retry = self._ran_lines.copy()
+                        self.gate.retrying = True
                         self._done_retry_turn = turn
                         self.feedback.append("Do not repeat actions that already ran.")
                         self._done_summary = None
@@ -3330,6 +3331,7 @@ class Brain:
                         break
                     if not self.cfg.dry_run and self._done_retry is None and turn < self.cfg.max_turns:
                         self._done_retry = self._ran_lines.copy()
+                        self.gate.retrying = True
                         self._done_retry_turn = turn
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(

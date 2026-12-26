@@ -243,10 +243,13 @@ def _point(value):
     return {"x": float(x), "y": float(y)}
 
 
+ADDED_LINES_S = 90.0  # how long "remove the blank lines" means the ones just added
+
+
 def log(line: str) -> None:
     """One line on stderr: the app keeps the brain's stderr as brain.log.
     Typed values print as their length and kind only."""
-    print(scrub_typed(line), file=sys.stderr, flush=True)
+    print(f"{time.strftime('%H:%M:%S')} {scrub_typed(line)}", file=sys.stderr, flush=True)
 
 
 def slow_local_hint(cfg, platform) -> str:
@@ -469,6 +472,8 @@ class Session:
         self.audio_busy = False
         self.voice_task = None
         self.voice_confirm = None
+        self.unsure_yes = ("", [])  # the open question, and yes answers too short to tell whose
+        self.added_lines = None  # (app, how many, field, when): blank lines the last command added
         self.click_confirm = None  # an open question that only a click may approve
         self.audio_confirm = None
         self.only_my_voice = False  # my_voice.set: hands-free acts only on the user's own voice
@@ -797,6 +802,10 @@ class Session:
         # Browser shortcuts need the app input goes to: the target, else
         # the app the client reports in front (None when it does not say).
         front = self.state.get("frontmost_app")
+        if spoken and drive and self.added_lines and instant.removes_lines(text):
+            app, n, field, at = self.added_lines
+            if app == (self.target_app or front) and field == self.focus_seen() and self.clock.now() - at <= ADDED_LINES_S:
+                return instant.Intent("press", keys=("delete",), count=n, app=app)
         return instant.match(
             text,
             names=names,
@@ -1095,15 +1104,31 @@ class Session:
                 verdict = answer_verdict(await self.transcribe(pcm))
                 # A "no" counts from anyone. A "yes" that may be someone
                 # else's leaves the question open for a click.
-                if verdict == "yes" and await self.whose(pcm) != "me":
+                if verdict == "yes" and not await self.yes_is_mine(key, pcm):
                     verdict, unsure = "unclear", True
-            except Exception:
-                pass  # Unavailable local speech leaves the pill clickable.
+            except Exception as exc:
+                log(f"answer: could not be heard ({type(exc).__name__})")  # the pill stays clickable
+        log(f"answer: {'yes, but not sure whose voice' if unsure else verdict}, {len(pcm) / 48000:.1f} s")
         if self.can_answer(key):
             await self.emit("confirm.heard", confirm_id=key, verdict=verdict, recording=recording)
             if unsure:
                 # Never the words of an answer: this is read aloud beside an open microphone.
                 await self.emit("say", text="Not sure that was you. Please answer again, or click Approve.")
+
+    async def yes_is_mine(self, key, pcm):
+        """One short "yes" is often too short to tell whose voice it is. Said
+        again to the same question, the answers are judged together, at the
+        same limit. A clearly other voice starts over."""
+        whose = await self.whose(pcm)
+        if whose == "me":
+            return True
+        asked, before = self.unsure_yes
+        if whose != "unsure":
+            self.unsure_yes = ("", [])
+            return False
+        parts = [*(before if asked == key else []), pcm][-4:]
+        self.unsure_yes = (key, parts)
+        return len(parts) > 1 and await self.whose(b"".join(parts)) == "me"
 
     async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
@@ -1810,6 +1835,7 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
+        self.added_lines = None
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, self.spoken))
         return self.describe(t)
 
@@ -1879,7 +1905,7 @@ class Session:
                 else:
                     pointer = self.pointer_px(frame)
                     groups = [(item, instant.plan(item, frame.width, frame.height, pointer)) for item in items]
-                if intent.heard:
+                if intent.heard and intent.heard != "lines":
                     self.tasks.note(f"heard {intent.heard!r}, opening {intent.text}", t.id)
                 # Wait for each acknowledgement before sending a dependent step.
                 batches = []
@@ -1985,6 +2011,8 @@ class Session:
             else:
                 status = "done"
                 self.failed = None
+                if intent.heard == "lines" and self.focus_seen():
+                    self.added_lines = (intent.app, intent.count, self.focus_seen(), self.clock.now())
                 if message:
                     self.tasks.note(message, t.id)
                     if intent.kind == "ask":

@@ -5,6 +5,7 @@ import unicodedata
 
 from ..decide.local import risky
 from ..safety.gate import CLOSE_REASON, COMMIT_REASON, LINK_SCHEME, SENSITIVE_FIELD, plain_line
+from ..instant import is_browser
 from ..shortcuts import is_ide
 
 
@@ -22,8 +23,22 @@ _NO = re.compile(
 )
 
 
+# A yes in a short sentence: "yes, close it", "I said yes", "Hey Freefall, yes".
+# Every word must be one of these, so "yes but wait", "yes no" and "is it
+# approved" stay unclear.
+_SAYS_YES = frozenset("yes yeah yep yup approve approved allow confirm confirmed".split())
+_AROUND_YES = frozenset(
+    "i said told you already just again sure ok okay it this that the app window tab please "
+    "go ahead and now sir of course thank thanks close quit press".split()
+)
+
+
 def answer_verdict(text):
-    words = normalized(text)
+    after_wake = wake_request(text)
+    words = normalized(after_wake or text)
+    said = words.split()
+    if len(said) <= 12 and _SAYS_YES.intersection(said) and _SAYS_YES.union(_AROUND_YES).issuperset(said):
+        return "yes"
     if words.replace("please", "").strip() and _YES.fullmatch(words):
         return "yes"
     if _NO.fullmatch(words):
@@ -59,10 +74,28 @@ def sends_prompt(cmd, verdict, receiver):
     return cmd.raw == "press return" and not verdict.force and bool(_RETURN_SENDS.fullmatch(verdict.reason))
 
 
+REMOVES_AGAIN = "removes text again after a step that could not be checked"
+UNSEEN_BOX = "could not see the box that opens"
+
+
+def about_focus(cmd, verdict):
+    """The question is only where the keys land: the focus could not be read, or
+    it is a text field where Return may send. Not credentials or a payment."""
+    reason = verdict.reason.removeprefix("always asks: ")
+    return verdict.action != "deny" and (
+        reason == UNSEEN_BOX
+        or cmd.raw in ("press return", "press shift+return") and reason.startswith("the focused element is ")
+        and (reason.endswith("is unknown") or "where Return may send" in reason)
+        or cmd.verb == "type" and reason == "the focused element is unknown"
+    )
+
+
 def voice_allowed(cmd, verdict, app="", receiver=None):
     """`app` is in front. `receiver` is the app keys really go to ("" when
     unknown, as in Background); None: the same as `app`."""
     receiver = app if receiver is None else receiver
+    if verdict.reason == REMOVES_AGAIN:
+        return verdict.action == "confirm" and bool(receiver)
     opened = cmd.quit_app
     context = f"{app} {receiver} {opened} {cmd.raw} {cmd.args.get('element', '')}"
     if verdict.action == "confirm" and verdict.reason == f"{CLOSE_REASON}: cmd+q" and not verdict.force and not verdict.sensitive:
@@ -80,6 +113,13 @@ def voice_allowed(cmd, verdict, app="", receiver=None):
         cmd.verb == "type" and bool(receiver)
         or cmd.verb in {"click", "el_press"} and (receiver or "").casefold() in ASSISTANTS
     )
+    if about_focus(cmd, verdict):
+        # It still asks, and one spoken yes answers it. A click only where a
+        # blind key could pay, delete or run something: a browser that does not
+        # say what has focus, a terminal, or names that sound like it.
+        unknown = "where Return may send" not in verdict.reason
+        return bool(receiver) and not (unknown and is_browser(receiver)) and not risky(f"{context} {verdict.reason}") and not SENSITIVE.search(
+            f"{context} {verdict.reason.replace('where Return may send', '')}")
     if verdict.action != "confirm" or (verdict.sensitive and not typing) or risky(context) or SENSITIVE.search(context):
         return False
     if cmd.verb in {"press", "type"} and not receiver and not opened:
