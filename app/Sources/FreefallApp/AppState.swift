@@ -926,7 +926,7 @@ final class AppState: ObservableObject {
     private func endLiveWithoutSession() {
         guard live else { return }
         endLive(notify: false)
-        overlay.model.showError("No brain to talk to: Live is off")
+        overlay.model.showError("Can't connect: Live is off")
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.

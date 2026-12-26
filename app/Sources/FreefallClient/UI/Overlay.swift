@@ -92,30 +92,30 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            if model.visible && onThisScreen {
+            // A question shows even with the companion hidden: unseen, it
+            // would only time out.
+            if (model.visible || model.confirm != nil) && onThisScreen {
                 BuddyView(state: model.confirm?.listening == true ? .listening : model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
                           burst: model.burstStart.map { pose.time - $0 })
                     .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .allowsHitTesting(false)
-                if let b = model.bubble {
-                    let flip = center.x + 24 + 240 > size.width
-                    let w: CGFloat = 264, h: CGFloat = 140
-                    // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
-                    let x = flip ? center.x - 16 - w / 2 : center.x + 16 + w / 2
-                    SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
-                        .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
-                        .position(x: x, y: center.y)
-                        .allowsHitTesting(false)
+                let pillShows = model.confirm != nil || (model.state != .idle && !model.labelText.isEmpty)
+                let spot = CompanionPlaces.bubble(body: center, pill: pillShows, screen: size)
+                CompanionLayout(center: center, spot: spot) {
+                    // Pill first: the bubble may have to go below it.
+                    ZStack { PillContent(model: model, time: pose.time) }
+                        .background(GeometryReader { g in
+                            Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
+                        })
+                    ZStack {
+                        if let b = model.bubble {
+                            SpeechBubble(bubble: b, time: pose.time, tailOnLeft: spot.right, tail: spot.tail)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
-                PillContent(model: model, time: pose.time)
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
-                    })
-                    .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
             }
         }
         .coordinateSpace(name: "overlay")
@@ -124,6 +124,76 @@ struct OverlayRootView: View {
             model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
         }
         .accessibilityHidden(model.confirm == nil)
+    }
+}
+
+/// Where the pill and the bubble go. Both stay on the screen, and never over
+/// each other. Points are local to the screen, top-left origin.
+enum CompanionPlaces {
+    static let margin: CGFloat = 8
+    /// The tallest bubble (seven lines).
+    static let bubbleHeight: CGFloat = 140
+    static let bubbleWidth: CGFloat = 244
+
+    struct Bubble: Equatable {
+        var right: Bool  // on the right of the companion
+        var tail: BubbleShape.Tail
+    }
+
+    /// Under the companion; above it when the screen ends first.
+    static func pill(body: CGPoint, size: CGSize, screen: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return CGRect(origin: body, size: .zero) }
+        let x = min(max(margin, body.x - size.width / 2), max(margin, screen.width - size.width - margin))
+        let under = body.y + Theme.Buddy.pillGap
+        let over = body.y - Theme.Buddy.pillGap - size.height
+        let y = under + size.height + margin <= screen.height ? under : max(margin, over)
+        return CGRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    /// Beside the companion, growing up. Near the top it grows down, or goes
+    /// under the pill when one is there.
+    static func bubble(body: CGPoint, pill: Bool, screen: CGSize) -> Bubble {
+        let right = body.x + 24 + 240 <= screen.width
+        let fitsAbove = body.y + BubbleShape.tailInset - bubbleHeight >= margin
+        return Bubble(right: right, tail: fitsAbove ? .bottom : pill ? .none : .top)
+    }
+
+    static func bubbleFrame(body: CGPoint, size: CGSize, spot: Bubble, pill: CGRect, screen: CGSize) -> CGRect {
+        var x = spot.right ? body.x + 16 : body.x - 16 - size.width
+        var y: CGFloat
+        switch spot.tail {
+        case .bottom:
+            y = body.y - size.height / 2
+            if size.height > 2 * BubbleShape.tailInset { y = body.y + BubbleShape.tailInset - size.height }
+            // The pill had to go above the companion: the bubble goes above the pill.
+            if pill.height > 0, pill.midY < body.y { y = min(y, pill.minY - margin - size.height) }
+        case .top:
+            y = body.y - min(size.height / 2, BubbleShape.tailInset)
+        case .none:
+            y = max(pill.maxY, body.y + Theme.Buddy.pillGap) + margin
+        }
+        x = min(max(margin, x), max(margin, screen.width - size.width - margin))
+        y = min(max(margin, y), max(margin, screen.height - size.height - margin))
+        return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
+}
+
+/// Places the pill (first subview) and the bubble (second) with `CompanionPlaces`.
+struct CompanionLayout: Layout {
+    let center: CGPoint
+    let spot: CompanionPlaces.Bubble
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let pill = CompanionPlaces.pill(body: center, size: subviews[0].sizeThatFits(.unspecified), screen: bounds.size)
+        let wide = ProposedViewSize(width: CompanionPlaces.bubbleWidth, height: nil)
+        let bubble = CompanionPlaces.bubbleFrame(body: center, size: subviews[1].sizeThatFits(wide), spot: spot, pill: pill, screen: bounds.size)
+        subviews[0].place(at: CGPoint(x: bounds.minX + pill.minX, y: bounds.minY + pill.minY), proposal: .unspecified)
+        subviews[1].place(at: CGPoint(x: bounds.minX + bubble.minX, y: bounds.minY + bubble.minY), proposal: wide)
     }
 }
 
@@ -206,9 +276,8 @@ struct PillContent: View {
     var body: some View {
         Group {
             if let c = model.confirm {
-                let hint = c.who ? "Was that you? Say “Yes, that was me” or “No”" : c.listening ? "Say “Yes, please go ahead” or “No”" : "Click Approve"
-                ConfirmPill(summary: "\(hint) · \(c.summary)", remaining: c.remaining(at: time),
-                            total: c.total, hovering: c.hoverStart != nil, who: c.who,
+                ConfirmPill(summary: c.summary, remaining: c.remaining(at: time),
+                            total: c.total, hovering: c.hoverStart != nil, who: c.who, listening: c.listening,
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false, source: .click) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
@@ -290,7 +359,7 @@ public final class OverlayController {
     func step() {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
-        drawing.step(pointer: pointer, now: model.pose.time)
+        drawing.step(pointer: pointer, now: BuddyModel.now)  // `pose.time` stands still at rest
         // Clicks pass through except over a pill.
         let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
         // The pill takes clicks once the pointer reaches it, so drive mode

@@ -72,6 +72,7 @@ struct HistoryView: View {
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(t.state == "active" ? "Working" : t.landed ? "Done" : "Not finished")
     }
 
     func detail(_ t: TaskRecord) -> some View {

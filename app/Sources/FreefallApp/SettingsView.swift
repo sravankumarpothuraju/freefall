@@ -133,7 +133,7 @@ struct SettingsView: View {
             Stepper(value: $state.countdown, in: 5...60, step: 5) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Time to answer"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-                    Text("How long a confirmation waits. If you don't choose Approve, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("How long a question waits. If you don't say yes, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Toggle(isOn: $state.driveConsent) {
