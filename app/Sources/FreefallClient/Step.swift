@@ -149,6 +149,7 @@ final class CoreStepper {
         while let x = stack.popLast(), seen < limit, out.count < 6 {
             seen += 1
             guard let r = Read(x), !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
+            if AXNode.textRoles.contains(r.role), Executor.mayBeSecure(x) { continue }
             let own = r.role == "AXStaticText" || r.role == "AXTextField" ? (x.value ?? r.name) : r.name
             if !own.isEmpty, !out.contains(own) { out.append(String(own.prefix(80))) }
             stack.append(contentsOf: r.children.reversed())

@@ -669,7 +669,7 @@ class Session:
         """The first sound of a request: get its planner going meanwhile."""
         if split_spec(self.cfg.provider)[0] not in WARM_VENDORS or (self.readying and not self.readying.done()):
             return
-        if core_run.wanted(self, user=True, key=None, provider=None, mode=None):
+        if core_run.wanted(self, user=True, provider=None, mode=None):
             with suppress(RuntimeError):  # no event loop (unit tests)
                 asyncio.get_running_loop()
                 self.readying = asyncio.create_task(core_run.get_ready(self))
