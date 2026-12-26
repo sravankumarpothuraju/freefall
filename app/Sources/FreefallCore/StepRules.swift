@@ -49,6 +49,7 @@ public struct CoreResult: Codable, Equatable, Sendable {
     public var ticked: Bool?
     public var state: CoreState?
     public var ms: Int?
+    public var phases_ms: [String: Int]?
     public init(_ id: String, ok: Bool, error: String? = nil, ask: String? = nil, state: CoreState? = nil) {
         query_id = id
         self.ok = ok
@@ -307,11 +308,18 @@ public struct StepLines: Equatable, Sendable {
     public func around(caret: Int, selected: NSRange, span: Int = 40, lineLimit: Int = 240) -> CoreText {
         let c = number(at: min(caret, length))
         let first = max(1, min(c - span / 2, count - span + 1)), last = min(count, first + span - 1)
-        let cut = { (s: String) in s.count > lineLimit ? String(s.prefix(lineLimit)) + "…" : s }
-        var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: (first...last).map { cut(line($0)) })
+        // Bridge once for the whole excerpt. Counting every character of a
+        // long line just to return its prefix can dominate a look.
+        let source = text as NSString
+        let excerpt = (first...last).map { n -> String in
+            let line = source.substring(with: range(n))
+            let end = line.index(line.startIndex, offsetBy: lineLimit, limitedBy: line.endIndex) ?? line.endIndex
+            return end == line.endIndex ? line : String(line[..<end]) + "…"
+        }
+        var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: excerpt)
         if selected.length > 0, selected.location + selected.length <= length {
             t.selected = [number(at: selected.location), number(at: selected.location + selected.length)]
-            t.selection = String((text as NSString).substring(with: selected).prefix(200))
+            t.selection = String(source.substring(with: selected).prefix(200))
         }
         return t
     }

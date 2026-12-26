@@ -304,8 +304,14 @@ class Core:
         out.append("STATE NOW:\n" + show(state))
         return "\n\n".join(out)
 
+    async def _step(self, line: dict | None, state_id: str | None) -> dict | None:
+        got = await self.step(line, state_id)
+        if got and "ms" in got:
+            self.log("core_step", verb=line["verb"] if line else "look", ms=got["ms"], phases_ms=got.get("phases_ms"))
+        return got
+
     async def run(self, request: str) -> Outcome:
-        first = await self.step(None, None)
+        first = await self._step(None, None)
         state = (first or {}).get("state")
         if not state:
             return Outcome("failed", _plain((first or {}).get("error") or "no answer"))
@@ -415,14 +421,14 @@ class Core:
             if not self.shown:
                 return {"ok": False, "error": "look first, then press a point"}
             args["frame_seq"] = self.shown[1]
-        got = await self.step(args, batch["id"])
+        got = await self._step(args, batch["id"])
         if got and got.get("ask"):
             what = got["ask"]
             if not await self.approve(what):
                 self.steps.append(f"{line.raw} -> the user said no")
                 return {"refused": True}
             # One yes covers this line on this target; the client compares.
-            got = await self.step({**args, "approved": what}, batch["id"])
+            got = await self._step({**args, "approved": what}, batch["id"])
             if got and got.get("ask"):
                 return {"ok": False, "error": "it changed while the user was asked"}
         return got
@@ -440,7 +446,7 @@ class Core:
                 if has(state, line.text) != line.gone:
                     return Outcome("done", "Done."), state
                 await asyncio.sleep(0.5)
-                got = await self.step(None, None)
+                got = await self._step(None, None)
                 state = (got or {}).get("state") or state
             return None, state
         if self.problem:

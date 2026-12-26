@@ -22,3 +22,99 @@ import Testing
         #expect(StepLines("one\ntwo").around(caret: 6, selected: NSRange(location: 6, length: 0)).column == 3)
     }
 }
+
+@Suite struct CoreSettlementTests {
+    typealias Glance = CoreStepper.Glance
+    typealias Settlement = CoreStepper.Settlement
+
+    @Test(arguments: [0.2, 0.35, 0.7, 2.5])
+    func nothingSeenKeepsTheFullWait(first: Double) {
+        let before = Glance()
+        var wait = Settlement(before, first: first)
+        for time in [0.0, 0.05, 0.10, first - 0.001] {
+            #expect(wait.ready(before, elapsed: time) == false)
+        }
+        #expect(wait.ready(before, elapsed: first) == true)
+    }
+
+    @Test func lateDialogAndAnimationNeedTwoQuietIntervals() {
+        var wait = Settlement(Glance(), first: 0.7)
+        var now = Glance()
+        #expect(wait.ready(now, elapsed: 0.65) == false)
+        now.layer = "sheet"
+        #expect(wait.ready(now, elapsed: 0.71) == false)
+        #expect(wait.ready(now, elapsed: 0.76) == false)
+        now.layer = "sheet expanded"
+        #expect(wait.ready(now, elapsed: 0.81) == false)
+        #expect(wait.ready(now, elapsed: 0.86) == false)
+        #expect(wait.ready(now, elapsed: 0.91) == true)
+    }
+
+    @Test func aLabelToggleOrRowCanBeTheOnlyChange() {
+        let old = Glance.Sample(name: "Total", value: 0, position: .zero)
+        let before = Glance(content: [1: old])
+        for sample in [Glance.Sample(name: "Result", value: 0, position: .zero),
+                       Glance.Sample(name: "Total", value: 1, position: .zero),
+                       Glance.Sample(name: "Total", value: 0, position: CGPoint(x: 0, y: 40))] {
+            var wait = Settlement(before, first: 0.7)
+            let now = Glance(content: [1: sample])
+            #expect(wait.ready(now, elapsed: 0) == false)
+            #expect(wait.ready(now, elapsed: 0.05) == false)
+            #expect(wait.ready(now, elapsed: 0.10) == true)
+        }
+    }
+
+    @Test func lostReadAndRevertedHighlightAreNotProof() {
+        let before = Glance(content: [1: .init(name: "Switch", value: 0)])
+        var wait = Settlement(before, first: 0.7)
+        let highlight = Glance(content: [1: .init(name: "Switch", value: 1)])
+        #expect(wait.ready(highlight, elapsed: 0) == false)
+        for time in [0.05, 0.10, 0.15] { #expect(wait.ready(before, elapsed: time) == false) }
+        let missing = Glance(content: [1: .init(name: "Switch")])
+        #expect(!missing.changed(from: before))
+        #expect(!before.changed(from: missing))
+        #expect(!Glance().changed(from: before))
+        #expect(!before.changed(from: Glance()))
+        #expect(wait.ready(before, elapsed: 0.7) == true)
+    }
+
+    @Test func continuousMotionHasABound() {
+        var wait = Settlement(Glance(), first: 0.7)
+        #expect(wait.ready(Glance(windows: 1), elapsed: 3.19) == false)
+        #expect(wait.ready(Glance(windows: 2), elapsed: 3.21) == true)
+    }
+
+    @Test func aClockOrPlayingSliderDoesNotMakeItLonger() {
+        func at(_ v: Int) -> Glance { Glance(content: [1: .init(name: "Time", value: v)]) }
+        var wait = Settlement(at(0), first: 0.7)
+        for i in 1...13 { #expect(wait.ready(at(i), elapsed: Double(i) * 0.05) == false) }
+        #expect(wait.ready(at(14), elapsed: 0.70) == false)
+        #expect(wait.ready(at(15), elapsed: 0.75) == true)
+    }
+
+    @Test func aTitleCountsOnlyInTheAppInFront() {
+        let r = CGRect(x: 0, y: 0, width: 500, height: 400)
+        func h(_ mine: String, _ behind: String, _ f: CGRect? = nil) -> Int {
+            CoreStepper.hash([(1, mine, r), (2, behind, f ?? r)], front: 1)
+        }
+        #expect(h("a", "make 1") == h("a", "make 2"))
+        #expect(h("a", "x") != h("b", "x"))
+        #expect(h("a", "x") != h("a", "x", r.offsetBy(dx: 9, dy: 0)))
+        #expect(CoreStepper.hash([(1, "a", r)], front: 1) != h("a", "x"))
+    }
+
+    @Test func neverProbeTextInputOrUnidentifiedNodes() {
+        for role in AXNode.textRoles.union(["", "AXSecureTextField", "AXButton"]) {
+            #expect(!CoreStepper.watches(role))
+        }
+        for role in ["AXStaticText", "AXCheckBox", "AXRow"] { #expect(CoreStepper.watches(role)) }
+    }
+
+    @Test func excerptsClipByCharacterAndKeepUTF16Selections() {
+        let lines = StepLines("a😀\na😀b")
+        let text = lines.around(caret: 3, selected: NSRange(location: 1, length: 2), lineLimit: 2)
+        #expect(text.lines == ["a😀", "a😀…"])
+        #expect(text.column == 4)
+        #expect(text.selection == "😀")
+    }
+}

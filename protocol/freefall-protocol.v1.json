@@ -464,7 +464,7 @@
       "type": "object", "required": ["query_id", "ok"], "additionalProperties": false,
       "properties": {
         "query_id": {"type": "string"}, "ok": {"type": "boolean"}, "error": {"type": ["string", "null"]}, "ask": {"type": ["string", "null"]},
-        "unchecked": {"type": ["boolean", "null"]}, "ticked": {"type": ["boolean", "null"]}, "state": {"$ref": "#/$defs/CoreState"}, "ms": {"type": ["integer", "null"]}
+        "unchecked": {"type": ["boolean", "null"]}, "ticked": {"type": ["boolean", "null"]}, "state": {"$ref": "#/$defs/CoreState"}, "ms": {"type": ["integer", "null"]}, "phases_ms": {"type": ["object", "null"], "additionalProperties": {"type": "integer"}}
       },
       "examples": [{"query_id": "core_2", "ok": false, "ask": "Menu File > Close in Notes"}]
     },

@@ -19,6 +19,9 @@ final class CoreStepper {
     }
     private var woken: Set<pid_t> = []
     private var menuCache: [pid_t: (at: Date, items: [MenuItem])] = [:]
+    private var nameCache: [pid_t: (at: Date, window: String, menus: [CoreMenu])] = [:]
+    private var alive: () -> Bool = { true }  // only during run, on the executor queue
+    private var stop = DispatchSemaphore(value: 0)
     private var count = 0
     private var ownCopies = 0  // clipboard changes made to paste, and taken back
     private var ticked: AXNode?  // the menu item just chosen, if it was on already
@@ -40,14 +43,13 @@ final class CoreStepper {
         let nodes: [Int: (node: AXNode, role: String, name: String, inDialog: Bool)]
         let focus: AXNode?
         let lines: StepLines?
+        var window: AXUIElement?
     }
 
     struct MenuItem {
         var path: [String]
-        var enabled: Bool
         var char: String  // lowercased key of its shortcut, "" without one
         var mods: Int  // AXMenuItemCmdModifiers
-        var holds = false  // more items under it
     }
 
     enum Refused: Error {
@@ -57,31 +59,39 @@ final class CoreStepper {
 
     // MARK: - reading
 
+    private static func attributes(_ n: AXNode, _ names: [String]) -> [AnyObject]? {
+        var out: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(n.element, names as CFArray, [], &out) == .success,
+              let values = out as? [AnyObject], values.count == names.count else { return nil }
+        return values
+    }
+
+    private static func frame(_ position: AnyObject, _ size: AnyObject) -> CGRect? {
+        var p = CGPoint.zero, z = CGSize.zero
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &p), AXValueGetValue(size as! AXValue, .cgSize, &z) else { return nil }
+        return CGRect(origin: p, size: z)
+    }
+
     /// Several attributes in one call: one app answer instead of ten.
     struct Read {
-        var role = "", subrole = "", title = "", label = "", placeholder = "", help = "", id = ""
+        var role = "", subrole = "", title = "", label = "", placeholder = "", help = ""
         var enabled = true, selected = false
         var frame: CGRect?
         var children: [AXNode] = []
 
         static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue",
-                            kAXHelpAttribute, kAXIdentifierAttribute, kAXEnabledAttribute, kAXSelectedAttribute,
+                            kAXHelpAttribute, kAXEnabledAttribute, kAXSelectedAttribute,
                             kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute]
 
         init?(_ n: AXNode) {
-            var out: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(n.element, Self.names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &out) == .success,
-                  let v = out as? [AnyObject], v.count == Self.names.count else { return nil }
+            guard let v = CoreStepper.attributes(n, Self.names) else { return nil }
             func s(_ i: Int) -> String { (v[i] as? String) ?? "" }
-            role = s(0); subrole = s(1); title = s(2); label = s(3); placeholder = s(4); help = s(5); id = s(6)
-            enabled = (v[7] as? Bool) ?? true
-            selected = (v[8] as? Bool) ?? false
-            var p = CGPoint.zero, z = CGSize.zero
-            if CFGetTypeID(v[9]) == AXValueGetTypeID(), CFGetTypeID(v[10]) == AXValueGetTypeID(),
-               AXValueGetValue(v[9] as! AXValue, .cgPoint, &p), AXValueGetValue(v[10] as! AXValue, .cgSize, &z) {
-                frame = CGRect(origin: p, size: z)
-            }
-            children = ((v[11] as? [AXUIElement]) ?? []).map(AXNode.init)
+            role = s(0); subrole = s(1); title = s(2); label = s(3); placeholder = s(4); help = s(5)
+            enabled = (v[6] as? Bool) ?? true
+            selected = (v[7] as? Bool) ?? false
+            frame = CoreStepper.frame(v[8], v[9])
+            children = ((v[10] as? [AXUIElement]) ?? []).map(AXNode.init)
         }
 
         var name: String {
@@ -138,11 +148,11 @@ final class CoreStepper {
     private static let rows: Set<String> = ["AXRow", "AXCell"]
 
     /// The words inside a row, for a row without a name of its own.
-    private func words(in n: AXNode, limit: Int = 24) -> String {
+    private func words(in n: AXNode, read: Read? = nil, limit: Int = 24) -> String {
         var out: [String] = [], stack = [n], seen = 0
-        while let x = stack.popLast(), seen < limit, out.count < 6 {
+        while let x = stack.popLast(), seen < limit, out.count < 6, alive() {
             seen += 1
-            guard let r = Read(x), !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
+            guard let r = (seen == 1 ? read : nil) ?? Read(x), !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
             let own = r.role == "AXStaticText" || r.role == "AXTextField" ? (x.value ?? r.name) : r.name
             if !own.isEmpty, !out.contains(own) { out.append(String(own.prefix(80))) }
             stack.append(contentsOf: r.children.reversed())
@@ -158,7 +168,6 @@ final class CoreStepper {
         let id = "s\(count)"
         var state = CoreState(id: id, app: app.localizedName ?? "", window: "")
         state.copies = NSPasteboard.general.changeCount - ownCopies
-        let area = screen(for: nil)
         for w in screenWindows() where state.windows.count < 12 {
             guard let owner = NSRunningApplication(processIdentifier: w.pid), owner.activationPolicy == .regular, !Self.isVault(owner, title: w.title) else { continue }
             let a = screen(for: w.frame)
@@ -188,8 +197,7 @@ final class CoreStepper {
             state.focus = CoreElement(n: 0, role: secure && isText ? "password field" : Self.short(r.role, r.subrole),
                                       name: secure && isText ? "" : r.name)
             if isText, !secure, let v = focus.value, v.utf16.count < 4_000_000 {
-                let field = Executor.AXTextField(focus)
-                let sel = field.readRange() ?? NSRange(location: 0, length: 0)
+                let sel = focus.attr(kAXSelectedTextRangeAttribute).flatMap(Self.range) ?? NSRange(location: 0, length: 0)
                 let l = StepLines(v)
                 lines = l
                 state.text = l.around(caret: sel.location + sel.length, selected: sel)
@@ -201,9 +209,8 @@ final class CoreStepper {
             l.node.role != "AXWindow" || window.map { CFEqual($0.element, l.node.element) } ?? true
         }
         if let top = layers.last, top.layer == "menu" { layers.append((Self.innermost(top.node), "menu")) }
-        let bounds = window?.frame
         var nodes: [Int: (node: AXNode, role: String, name: String, inDialog: Bool)] = [:]
-        if let top = layers.last ?? layers.first {
+        if let top = layers.last {
             state.layer = top.layer
             if top.layer != "menu" {
                 let text = AXSearch.dialogText(top.node, title: top.node.title)
@@ -211,11 +218,13 @@ final class CoreStepper {
             }
             walk(top.node, bounds: nil, dialog: top.layer != "menu", focus: focus, into: &state, nodes: &nodes)
         } else if let window {
-            walk(window, bounds: bounds.map { $0.intersection(area.union($0)) }, dialog: false, focus: focus, into: &state, nodes: &nodes)
+            walk(window, bounds: window.frame, dialog: false, focus: focus, into: &state, nodes: &nodes)
         }
         if state.elements.count < 4, state.text == nil, state.layer == nil { state.thin = true }
-        state.menus = menuNames(root, pid)
-        remember(Seen(id: id, pid: pid, nodes: nodes, focus: focus, lines: lines))
+        guard alive() else { return (nil, "stopped") }
+        state.menus = menuNames(root, pid, window: state.window)
+        guard alive() else { return (nil, "stopped") }
+        remember(Seen(id: id, pid: pid, nodes: nodes, focus: focus, lines: lines, window: window?.element))
         return (state, nil)
     }
 
@@ -241,6 +250,7 @@ final class CoreStepper {
         var seen = 0
         let deadline = Date().addingTimeInterval(0.7)
         while let (n, near, inDialog) = stack.popLast() {
+            guard alive() else { return }
             if seen >= 3000 || state.elements.count >= 170 || Date() > deadline { state.more = true; break }
             seen += 1
             guard let r = Read(n), !r.role.isEmpty else { continue }
@@ -251,10 +261,11 @@ final class CoreStepper {
                 nodes[k] = (n, "AXSecureTextField", "", inDialog)
                 continue
             }
-            let nowDialog = inDialog || ElementContext.isDialog(role: r.role, subrole: r.subrole, title: r.name)
+            let own = r.name
+            let nowDialog = inDialog || ElementContext.isDialog(role: r.role, subrole: r.subrole, title: own)
             var down = true
             if Self.listed.contains(r.role), let f = r.frame, f.width > 1, f.height > 1 {
-                var name = r.name
+                var name = own
                 var value: String?
                 switch r.role {
                 case "AXStaticText", "AXHeading":
@@ -266,7 +277,7 @@ final class CoreStepper {
                     }
                     down = r.role == "AXHeading" && name.isEmpty
                 case "AXRow", "AXCell":
-                    if name.isEmpty { name = words(in: n) }
+                    if name.isEmpty { name = words(in: n, read: r) }
                 case _ where AXNode.textRoles.contains(r.role):
                     // The focused text is in `text`, with its lines.
                     if focus.map({ CFEqual($0.element, n.element) }) != true, !Executor.mayBeSecure(n), let v = n.value, !v.isEmpty {
@@ -299,53 +310,62 @@ final class CoreStepper {
                     if let v = n.attr(a) as? [AXUIElement], !v.isEmpty { kids = v.map(AXNode.init); break }
                 }
             }
-            let inner = r.role == "AXWindow" || r.name.isEmpty ? near : r.name
+            let inner = r.role == "AXWindow" || own.isEmpty ? near : own
             stack.append(contentsOf: kids.reversed().map { ($0, inner, nowDialog) })
         }
     }
 
     // MARK: - menus
 
-    /// The menu bar's items two levels down, with their shortcuts.
-    private func menuItems(_ root: AXNode, _ pid: pid_t, fresh: Bool = false) -> [MenuItem] {
-        if !fresh, let c = menuCache[pid], Date().timeIntervalSince(c.at) < 120 { return c.items }
-        guard let bar = root.node(kAXMenuBarAttribute) else { return [] }
-        var out: [MenuItem] = []
-        let deadline = Date().addingTimeInterval(1.5)
-        let names = [kAXTitleAttribute, kAXEnabledAttribute, kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute,
-                     kAXMenuItemCmdVirtualKeyAttribute, kAXChildrenAttribute] as CFArray
-        func visit(_ menu: AXNode, _ path: [String], _ depth: Int) {
-            for item in menu.children where Date() < deadline && out.count < 900 {
-                var v: CFArray?
-                guard AXUIElementCopyMultipleAttributeValues(item.element, names, AXCopyMultipleAttributeOptions(rawValue: 0), &v) == .success,
-                      let a = v as? [AnyObject], a.count == 6, let title = a[0] as? String, !title.isEmpty else { continue }
-                var char = ((a[2] as? String) ?? "").lowercased()
-                if char.isEmpty, let k = a[4] as? Int { char = Self.key(for: k) }
-                out.append(MenuItem(path: path + [title], enabled: (a[1] as? Bool) ?? true, char: char, mods: (a[3] as? Int) ?? 0,
-                                    holds: !((a[5] as? [AXUIElement]) ?? []).isEmpty))
-                if depth < 3, let sub = (a[5] as? [AXUIElement])?.first { visit(AXNode(sub), path + [title], depth + 1) }
-            }
-        }
-        for (i, top) in bar.children.enumerated() where i > 0 || !top.title.isEmpty {
-            // The Apple menu (sleep, restart, log out) belongs to no app.
-            if i == 0 { continue }
-            let t = top.title
-            if let m = top.children.first, !t.isEmpty { visit(m, [t], 1) }
-        }
-        menuCache[pid] = (Date(), out)
-        return out
-    }
-
     private static let codes: [Int: String] = Dictionary(Keys.codes.map { (Int($0.value), $0.key) }, uniquingKeysWith: { a, b in min(a, b) })
     private static func key(for code: Int) -> String { codes[code] ?? "" }
 
-    private func menuNames(_ root: AXNode, _ pid: pid_t) -> [CoreMenu] {
-        var order: [String] = [], by: [String: [String]] = [:]
-        for i in menuItems(root, pid) where i.path.count == 2 || i.path.count == 3 {
-            if by[i.path[0]] == nil { order.append(i.path[0]); by[i.path[0]] = [] }
-            if i.path.count == 2 { by[i.path[0]]!.append(StepNames.lasting(i.path[1]) + (i.holds ? " ▸" : "")) }
+    /// The menus of the app, without the Apple menu (sleep, restart, log out): it belongs to no app.
+    private func menuBar(_ root: AXNode) -> [(title: String, menu: AXNode)] {
+        (root.node(kAXMenuBarAttribute)?.children.dropFirst() ?? []).compactMap { top in
+            guard let a = Self.attributes(top, [kAXTitleAttribute, kAXChildrenAttribute]), let t = a[0] as? String, !t.isEmpty,
+                  let m = (a[1] as? [AXUIElement])?.first else { return nil }
+            return (t, AXNode(m))
         }
-        return order.map { CoreMenu(title: $0, items: Array(by[$0]!.prefix(60))) }
+    }
+
+    /// What the state shows of them: the first level. Read anew when the window
+    /// is another one or a command ran, for names follow both.
+    private func menuNames(_ root: AXNode, _ pid: pid_t, window: String) -> [CoreMenu] {
+        if let c = nameCache[pid], c.window == window, Date().timeIntervalSince(c.at) < 120 { return c.menus }
+        let deadline = Date().addingTimeInterval(1.5)
+        var out: [CoreMenu] = []
+        for (title, menu) in menuBar(root) {
+            var items: [String] = []
+            for item in menu.children where items.count < 60 && Date() < deadline && alive() {
+                guard let a = Self.attributes(item, [kAXTitleAttribute, kAXChildrenAttribute]), let t = a[0] as? String, !t.isEmpty else { continue }
+                items.append(StepNames.lasting(t) + ((a[1] as? [AXUIElement] ?? []).isEmpty ? "" : " ▸"))
+            }
+            if !items.isEmpty { out.append(CoreMenu(title: title, items: items)) }
+        }
+        if alive() { nameCache[pid] = (Date(), window, out) }
+        return out
+    }
+
+    /// Every item with its shortcut, two levels down. Slow: only a shortcut needs it.
+    private func menuItems(_ root: AXNode, _ pid: pid_t) -> [MenuItem] {
+        if let c = menuCache[pid], Date().timeIntervalSince(c.at) < 120 { return c.items }
+        var out: [MenuItem] = []
+        let deadline = Date().addingTimeInterval(1.5)
+        func visit(_ menu: AXNode, _ path: [String]) {
+            for item in menu.children where Date() < deadline && out.count < 900 && alive() {
+                guard let a = Self.attributes(item, [kAXTitleAttribute, kAXChildrenAttribute, kAXMenuItemCmdCharAttribute,
+                                                     kAXMenuItemCmdModifiersAttribute, kAXMenuItemCmdVirtualKeyAttribute]),
+                      let title = a[0] as? String, !title.isEmpty else { continue }
+                var char = ((a[2] as? String) ?? "").lowercased()
+                if char.isEmpty, let k = a[4] as? Int { char = Self.key(for: k) }
+                out.append(MenuItem(path: path + [title], char: char, mods: (a[3] as? Int) ?? 0))
+                if path.count < 3, let sub = (a[1] as? [AXUIElement])?.first { visit(AXNode(sub), path + [title]) }
+            }
+        }
+        for (title, menu) in menuBar(root) { visit(menu, [title]) }
+        if alive() { menuCache[pid] = (Date(), out) }
+        return out
     }
 
     /// The menu item a shortcut runs, nil when no menu lists it.
@@ -373,66 +393,180 @@ final class CoreStepper {
 
     // MARK: - one line
 
-    /// Where the light checks look for a change after a step.
-    private struct Glance: Equatable {
+    /// What can be the only thing that changes: a label, a switch, a row.
+    static func watches(_ role: String) -> Bool {
+        ["AXStaticText", "AXHeading", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle",
+         "AXSlider", "AXPopUpButton", "AXIncrementor", "AXRow", "AXCell"].contains(role)
+    }
+
+    /// The pressed one and a few of each kind from the last look, also when a long list comes first.
+    private func watch(_ line: CoreLine, _ state: String?) -> [(node: AXNode, role: String)] {
+        guard ["press", "keys", "menu"].contains(line.verb), let last = states.last else { return [] }
+        // `n` counts in the state the line was written for, which can be an older one.
+        let pressed = line.n.flatMap { n in states.last { $0.id == state }?.nodes[n] }
+        var counts: [String: Int] = [:], out: [(node: AXNode, role: String)] = []
+        for e in (pressed.map { [$0] } ?? []) + last.nodes.sorted(by: { $0.key < $1.key }).map(\.value)
+        where out.count < 12 && Self.watches(e.role) && counts[e.role, default: 0] < 6 {
+            counts[e.role, default: 0] += 1
+            out.append((e.node, e.role))
+        }
+        return out
+    }
+
+    struct Glance: Equatable {
         var pid: pid_t = 0
         var window = "", focus = "", layer = "", value = 0, windows = 0, copies = 0
         var range = NSRange(location: 0, length: 0)
+        struct Sample: Equatable {
+            var name: String
+            var value: Int?
+            var position: CGPoint?
+
+            func changed(from old: Sample) -> Bool {
+                if !name.isEmpty, !old.name.isEmpty, name != old.name { return true }
+                if let value, let was = old.value, value != was { return true }
+                if let position, let was = old.position, position != was { return true }
+                return false
+            }
+        }
+        var content: [Int: Sample] = [:]
+        var frame: Glance { var g = self; g.content = [:]; return g }  // all but the content
+
+        // A failed probe or a disappearing reference is not evidence.
+        func changed(from before: Glance) -> Bool {
+            frame != before.frame || content.contains { n, sample in
+                before.content[n].map { sample.changed(from: $0) } ?? false
+            }
+        }
     }
 
-    private func glance() -> Glance {
+    private func glance(_ watch: [(node: AXNode, role: String)]) -> Glance {
         var g = Glance()
         guard let app = frontApp() else { return g }
         g.pid = app.processIdentifier
-        g.copies = NSPasteboard.general.changeCount
+        g.copies = NSPasteboard.general.changeCount - ownCopies
+        g.windows = Self.hash(screenWindows().map { ($0.pid, $0.title, $0.frame) }, front: g.pid)
         let root = AXNode.application(pid: g.pid)
         AXUIElementSetMessagingTimeout(root.element, 0.5)
         if let w = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) {
-            g.window = w.title + "\(w.frame ?? .zero)"
+            let a = Self.attributes(w, [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute])
+            let title = a?[0] as? String ?? ""
+            g.window = title + "\(a.flatMap { Self.frame($0[1], $0[2]) } ?? .zero)"
+            guard !Self.isVault(app, title: title), alive() else { return g }
             g.layer = AXSearch.transientRoots(root, windows: [w]).map { "\($0.layer)\($0.node.frame ?? .zero)\($0.node.children.count)" }.joined()
+            if !watch.isEmpty, let window = states.last?.window, CFEqual(w.element, window) {
+                for (n, e) in watch.enumerated() {
+                    guard alive() else { return g }
+                    guard let attrs = Self.attributes(e.node, [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute,
+                                                              kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute]),
+                          attrs[0] as? String == e.role,
+                          !ElementContext.isSecure(role: e.role, subrole: attrs[1] as? String ?? "") else { continue }
+                    // A sort can move the same rows without changing their names.
+                    let row = Self.rows.contains(e.role)
+                    let name = (attrs[2] as? String ?? "") + (attrs[3] as? String ?? "")
+                    g.content[n] = Glance.Sample(name: name, value: row ? nil : e.node.value?.hashValue,
+                                                 position: row ? Self.frame(attrs[4], attrs[5])?.origin : nil)
+                }
+            }
         }
-        if let f = root.focused {
-            g.focus = f.role + f.title + f.label + "\(f.frame ?? .zero)"
+        guard alive() else { return g }
+        if let f = root.focused, let a = Self.attributes(f, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                                                           kAXPositionAttribute, kAXSizeAttribute, kAXSelectedTextRangeAttribute]) {
+            g.focus = (a[0] as? String ?? "") + (a[1] as? String ?? "") + (a[2] as? String ?? "") + "\(Self.frame(a[3], a[4]) ?? .zero)"
             if !f.isSecure { g.value = (f.value ?? "").hashValue }
-            g.range = Executor.AXTextField(f).readRange() ?? g.range
+            g.range = Self.range(a[5]) ?? g.range
         }
-        g.windows = screenWindows().map { "\($0.pid)\($0.title)\($0.frame)" }.joined().hashValue
         return g
     }
 
-    /// Waits for the first change, then until two looks agree.
-    private func settle(from before: Glance, first: Double, alive: () -> Bool) {
-        let start = Date()
-        var last = before, changed = false, same = 0
-        while alive() {
-            Thread.sleep(forTimeInterval: 0.05)
-            let now = glance()
-            if now != before { changed = true }
-            same = now == last ? same + 1 : 0
+    /// A title counts only in the app in front: a terminal or a page behind changes its own at any time.
+    static func hash(_ windows: [(pid: pid_t, title: String, frame: CGRect)], front: pid_t) -> Int {
+        var h = Hasher()
+        for w in windows {
+            h.combine(w.pid)
+            if w.pid == front { h.combine(w.title) }
+            h.combine(w.frame.minX); h.combine(w.frame.minY); h.combine(w.frame.width); h.combine(w.frame.height)
+        }
+        return h.finalize()
+    }
+
+    static func range(_ raw: AnyObject) -> NSRange? {
+        var r = CFRange()
+        guard CFGetTypeID(raw) == AXValueGetTypeID(), AXValueGetValue(raw as! AXValue, .cfRange, &r) else { return nil }
+        return NSRange(location: r.location, length: r.length)
+    }
+
+    /// A transient change that reverts (e.g. a button highlight) cannot
+    /// shorten the first-change wait. Keep two quiet intervals after a change.
+    /// A clock or a playing slider never gets quiet: it cannot make the wait longer.
+    struct Settlement {
+        let before: Glance
+        let first: Double
+        private var last: Glance?
+        private var same = 0
+        private var moved = false
+
+        init(_ before: Glance, first: Double) {
+            self.before = before
+            self.first = first
+        }
+
+        mutating func ready(_ now: Glance, elapsed: Double) -> Bool {
+            let quiet = elapsed < first ? now == last : now.frame == last?.frame
+            same = quiet ? same + 1 : 0
             last = now
-            let t = Date().timeIntervalSince(start)
-            if changed ? same >= 2 || t > first + 2.5 : t > first { return }
+            let changed = now.changed(from: before)
+            moved = moved || changed
+            if !moved { return elapsed >= first }
+            return (same >= 2 && (changed || elapsed >= first)) || elapsed >= first + 2.5
+        }
+    }
+
+    private func settle(from before: Glance, watch: [(node: AXNode, role: String)], first: Double) {
+        let start = ProcessInfo.processInfo.systemUptime
+        var wait = Settlement(before, first: first)
+        while alive() {
+            let next = DispatchTime.now() + 0.05
+            let now = glance(watch)
+            if wait.ready(now, elapsed: ProcessInfo.processInfo.systemUptime - start) { return }
+            guard alive(), stop.wait(timeout: max(next, .now() + 0.01)) == .timedOut else { return }
         }
     }
 
     func run(_ q: CoreStep, areas: [CGRect], mapping: Mapping?, stop: DispatchSemaphore, alive: @escaping () -> Bool) -> CoreResult {
-        let t0 = Date()
+        let t0 = ProcessInfo.processInfo.systemUptime
+        var mark = t0
+        func phase() -> Int {
+            let now = ProcessInfo.processInfo.systemUptime
+            defer { mark = now }
+            return Int((now - mark) * 1000)
+        }
+        self.stop = stop
+        self.alive = alive
+        defer { self.alive = { true } }
         executor.visibleAreas = areas
         var r = CoreResult(q.query_id, ok: true)
+        r.phases_ms = [:]
         if let line = q.line {
-            let before = glance()
+            let watched = watch(line, q.state)
+            let before = glance(watched)
+            r.phases_ms?["before"] = phase()
+            guard alive() else { return CoreResult(q.query_id, ok: false, error: "stopped") }
             executor.injected.begin()
             defer { executor.injected.end() }
             ticked = nil
             do {
-                r.unchecked = try act(line, state: q.state, mapping: mapping, stop: stop, alive: alive) ? nil : true
+                r.unchecked = try act(line, state: q.state, mapping: mapping) ? nil : true
+                r.phases_ms?["act"] = phase()
+                if line.verb == "menu" || (line.keys?.count ?? 0) > 1 { nameCache = [:] }  // Show Sidebar is Hide Sidebar now
                 let wait = ["open": 2.5, "window": 0.2, "text": 0.2, "type": 0.35][line.verb] ?? 0.7
-                settle(from: before, first: wait, alive: alive)
-                if let ticked, Self.isTicked(ticked) { r.ticked = true }
+                settle(from: before, watch: watched, first: wait)
+                r.phases_ms?["settle"] = phase()
+                if alive(), let ticked, Self.isTicked(ticked) { r.ticked = true }
             } catch Refused.ask(let what) {
                 r.ok = false
                 r.ask = what
-                r.ms = Int(Date().timeIntervalSince(t0) * 1000)
+                r.ms = Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
                 return r  // nothing moved: the brain has the state
             } catch Refused.failed(let why) {
                 r.ok = false
@@ -447,15 +581,21 @@ final class CoreStepper {
             r.error = "stopped"
             return r
         }
+        mark = ProcessInfo.processInfo.systemUptime
         let (s, why) = look()
+        r.phases_ms?["look"] = phase()
         r.state = s
         if s == nil { r.ok = false; r.error = r.error ?? why }
-        r.ms = Int(Date().timeIntervalSince(t0) * 1000)
+        r.ms = Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
         return r
     }
 
+    private func pause(_ seconds: Double) throws {
+        guard alive(), stop.wait(timeout: .now() + seconds) == .timedOut, alive() else { throw Refused.failed("stopped") }
+    }
+
     /// Does the line. True: what it did was read back, or its effect will show in the next state.
-    private func act(_ l: CoreLine, state: String?, mapping: Mapping?, stop: DispatchSemaphore, alive: @escaping () -> Bool) throws -> Bool {
+    private func act(_ l: CoreLine, state: String?, mapping: Mapping?) throws -> Bool {
         let seen = states.last { $0.id == state }
         guard let app = frontApp() else { throw Refused.failed("no app in front") }
         let pid = app.processIdentifier, name = app.localizedName ?? "this app"
@@ -541,17 +681,17 @@ final class CoreStepper {
                 guard node.isText else { throw Refused.failed("#\(n) is not a text box; press it first if that is meant") }
                 try go()
                 node.set(kAXFocusedAttribute, kCFBooleanTrue)
-                Thread.sleep(forTimeInterval: 0.05)
+                try pause(0.05)
                 if root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
-                Thread.sleep(forTimeInterval: 0.08)
+                try pause(0.08)
             }
             return try type(text, root: root, pid: pid, risky: l, app: name, gate: gate, go: go)
 
         case "text":
-            return try editText(l, seen: seen, root: root, gate: gate, go: go, alive: alive)
+            return try editText(l, seen: seen, root: root, gate: gate, go: go)
 
         case "window":
-            return try place(l, front: app, stop: stop, go: go)
+            return try place(l, front: app, go: go)
 
         case "open":
             guard let what = l.target, !what.isEmpty else { throw Refused.failed("open what?") }
@@ -562,7 +702,13 @@ final class CoreStepper {
                 var app: String?
                 if let url = try? OpenTarget.linkURL(what) { app = executor.defaultHandler(url)?.path }
                 else if case .app(let p)? = executor.resolveOpen(what) { app = p }
-                for _ in 0..<60 where app.flatMap({ executor.runningPID($0) }) == nil && app != nil { try go(); Thread.sleep(forTimeInterval: 0.1) }
+                if let app {
+                    for _ in 0..<60 {
+                        if executor.runningPID(app) != nil { break }
+                        try go()
+                        try pause(0.1)
+                    }
+                }
                 if let app, let id = executor.runningPID(app), !front(id) { throw Refused.failed("\(what) opened, but it did not come to the front") }
                 return true
             }
@@ -591,10 +737,11 @@ final class CoreStepper {
 
     @discardableResult
     private func front(_ pid: pid_t) -> Bool {
+        guard alive() else { return false }
         if isShown(pid) { return true }
         func wait(_ s: Double) -> Bool {
             let end = Date().addingTimeInterval(s)
-            while Date() < end {
+            while alive(), Date() < end {
                 if isShown(pid) { return true }
                 Thread.sleep(forTimeInterval: 0.05)
             }
@@ -608,6 +755,7 @@ final class CoreStepper {
         let item = AXNode.application(pid: dock.processIdentifier).children.flatMap(\.children).first {
             ($0.attr(kAXURLAttribute) as? URL)?.standardizedFileURL == url
         }
+        guard alive() else { return false }
         item?.perform(kAXPressAction)
         return wait(2.0)
     }
@@ -769,6 +917,7 @@ final class CoreStepper {
                 Thread.sleep(forTimeInterval: 0.03)
             }
         }
+        defer { if !alive() { leave() } }
         guard !wanted.isEmpty else {
             try go()
             at!.perform(kAXPressAction)
@@ -785,7 +934,7 @@ final class CoreStepper {
                 if full.count == 1 || opened != nil { parent.perform(kAXPressAction) } else { tops.first { $0.title == full[0] }?.perform(kAXPressAction); parent.perform(kAXPressAction) }
                 opened = parent.children.first ?? opened
                 for _ in 0..<12 {
-                    Thread.sleep(forTimeInterval: 0.05)
+                    try pause(0.05)
                     items = parent.children.first?.children ?? []
                     titles = items.map(\.title)
                     hit = StepNames.find(part, in: titles)
@@ -815,7 +964,7 @@ final class CoreStepper {
                 if opened == nil { tops.first { $0.title == full[0] }?.perform(kAXPressAction) }
                 item.perform(kAXPressAction)
                 opened = tops.first { $0.title == full[0] }?.children.first
-                for _ in 0..<10 where inside.isEmpty { Thread.sleep(forTimeInterval: 0.05); inside = sub.children.map(\.title).filter { !$0.isEmpty } }
+                for _ in 0..<10 where inside.isEmpty { try pause(0.05); inside = sub.children.map(\.title).filter { !$0.isEmpty } }
             }
             leave()
             throw Refused.failed("\(shown) holds more items, continue the path with one of: \(inside.prefix(60).joined(separator: " | "))")
@@ -855,11 +1004,11 @@ final class CoreStepper {
             guard out.ok else { throw Refused.failed(out.error ?? "typing failed") }
         }
         guard let before else { return !isText }
-        let want = Executor.normalizeAXText(text)
-        for _ in 0..<20 {
-            Thread.sleep(forTimeInterval: 0.04)
+        let want = Executor.normalizeAXText(text), original = Executor.normalizeAXText(before)
+        for i in 0...20 {
+            if i > 0 { try pause(0.04) }
             let now = Executor.normalizeAXText((root.focused ?? f).value ?? "")
-            if now != Executor.normalizeAXText(before), now.contains(want) { return true }
+            if now != original, now.contains(want) { return true }
         }
         if let now = (root.focused ?? f).value, now != before { return true }  // the app changed it (closing brackets); the state shows it
         return false
@@ -880,19 +1029,22 @@ final class CoreStepper {
         board.writeObjects([item])
         let mine = board.changeCount
         defer {
-            Thread.sleep(forTimeInterval: 0.35)  // apps read it a moment later
-            if board.changeCount == mine {
+            let restore = {
+                guard board.changeCount == mine else { return 0 }
                 board.clearContents()
                 if !old.isEmpty { board.writeObjects(old) }
-                ownCopies += board.changeCount - before
+                return board.changeCount - before
             }
+            try? pause(0.35)  // apps read it a moment later
+            // Stop waits for nothing, but a paste already sent must not get the old one.
+            if alive() { ownCopies += restore() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { _ = restore() } }
         }
         try go()
         let out = executor.execute(.press(keys: ["cmd", "v"]), mapping: nil)
         guard out.ok else { throw Refused.failed(out.error ?? "paste failed") }
     }
 
-    private func editText(_ l: CoreLine, seen: Seen?, root: AXNode, gate: (String, Bool) throws -> Void, go: () throws -> Void, alive: () -> Bool) throws -> Bool {
+    private func editText(_ l: CoreLine, seen: Seen?, root: AXNode, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
         guard let from = l.from, let to = l.to else { throw Refused.failed("text needs line numbers") }
         guard let seen, let old = seen.lines, let was = seen.focus else { throw Refused.failed("no text had focus in that state") }
         guard !was.isSecure else { throw Refused.failed("that is a password field") }
@@ -915,25 +1067,29 @@ final class CoreStepper {
         try go()
         guard l.text != nil else {
             let all = NSRange(location: now.starts[from - 1], length: caret ? 0 : now.range(to).upperBound - now.starts[from - 1])
-            guard select(all, field, now, alive) else { throw Refused.failed("the lines could not be selected") }
+            guard select(all, field, now) else { throw Refused.failed("the lines could not be selected") }
             return true
         }
         let want = now.applying(edit)
         if want == value { throw Refused.failed("the lines are already like that") }
-        guard select(edit.range, field, now, alive) else { throw Refused.failed("the lines could not be selected") }
+        guard select(edit.range, field, now) else { throw Refused.failed("the lines could not be selected") }
         try go()
+        let expected = Executor.normalizeAXText(want)
         func done(_ tries: Int) -> Bool {
             for _ in 0..<tries {
-                if let v = field.readValue(), Executor.normalizeAXText(v) == Executor.normalizeAXText(want) { return true }
+                guard alive() else { return false }
+                if let v = field.readValue(), Executor.normalizeAXText(v) == expected { return true }
                 Thread.sleep(forTimeInterval: 0.04)
             }
             return false
         }
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, edit.text), done(6) { return true }
+        try go()
         // Say it once more only when the first way changed nothing.
         guard field.readValue() == value else { throw Refused.failed("the edit came out different; look at the lines") }
-        guard field.readRange() == edit.range || select(edit.range, field, now, alive) else { throw Refused.failed("the selection moved") }
+        guard field.readRange() == edit.range || select(edit.range, field, now) else { throw Refused.failed("the selection moved") }
         if edit.text.isEmpty {
+            try go()
             _ = executor.execute(.press(keys: ["delete"]), mapping: nil)
         } else {
             try paste(edit.text, go: go)
@@ -945,15 +1101,19 @@ final class CoreStepper {
     }
 
     /// Selects a range: directly, else with the arrow keys, reading the caret after each move.
-    private func select(_ want: NSRange, _ field: Executor.AXTextField, _ lines: StepLines, _ alive: () -> Bool) -> Bool {
+    private func select(_ want: NSRange, _ field: Executor.AXTextField, _ lines: StepLines) -> Bool {
         func now() -> NSRange? { field.readRange() }
         if now() == want { return true }
         if field.setRange(want) {
-            for _ in 0..<6 { if now() == want { return true }; Thread.sleep(forTimeInterval: 0.03) }
+            for _ in 0..<6 {
+                guard alive() else { return false }
+                if now() == want { return true }
+                Thread.sleep(forTimeInterval: 0.03)
+            }
         }
         func press(_ keys: [String], _ times: Int) {
             for _ in 0..<min(times, 400) where alive() { _ = executor.execute(.press(keys: keys), mapping: nil) }
-            Thread.sleep(forTimeInterval: 0.06)
+            try? pause(0.06)
         }
         guard now() != nil else { return false }
         press(["right"], 1)  // drops a selection
@@ -991,7 +1151,7 @@ final class CoreStepper {
         return all.max { $0.overlap(f) < $1.overlap(f) } ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
-    private func place(_ l: CoreLine, front app: NSRunningApplication, stop: DispatchSemaphore, go: () throws -> Void) throws -> Bool {
+    private func place(_ l: CoreLine, front app: NSRunningApplication, go: () throws -> Void) throws -> Bool {
         guard let r = l.rect, r.count == 4, r.allSatisfy({ $0 >= 0 && $0 <= 1 }), r[2] > 0.05, r[3] > 0.05 else { throw Refused.failed("window needs x y w h between 0 and 1") }
         var owner = app
         if let name = l.target, !name.isEmpty {
@@ -1011,18 +1171,18 @@ final class CoreStepper {
             window = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) ?? root.windows.first
             if window != nil { break }
             try go()
-            Thread.sleep(forTimeInterval: 0.1)
+            try pause(0.1)
         }
         // A panel on top is not the window meant.
         if let w = window, w.subrole != kAXStandardWindowSubrole, let real = root.windows.first(where: { $0.subrole == kAXStandardWindowSubrole }) { window = real }
         guard let w = window else { throw Refused.failed("\(owner.localizedName ?? "it") has no window open") }
         try go()
-        if w.attr(kAXMinimizedAttribute) as? Bool == true { w.set(kAXMinimizedAttribute, kCFBooleanFalse); Thread.sleep(forTimeInterval: 0.4) }
+        if w.attr(kAXMinimizedAttribute) as? Bool == true { w.set(kAXMinimizedAttribute, kCFBooleanFalse); try pause(0.4) }
         if w.isFullScreen {
             w.leaveFullScreen()
             var last: CGRect?
             for _ in 0..<27 {
-                Thread.sleep(forTimeInterval: 0.15)
+                try pause(0.15)
                 try go()
                 if !w.isFullScreen, let f = w.frame, f == last { break }
                 last = w.frame
@@ -1037,7 +1197,10 @@ final class CoreStepper {
         root.set("AXFrontmost", kCFBooleanTrue)
         w.perform(kAXRaiseAction)
         // Only a window on another desktop needs more than that.
-        for _ in 0..<8 where !screenWindows().contains(where: { $0.pid == pid }) { Thread.sleep(forTimeInterval: 0.05) }
+        for _ in 0..<8 {
+            if screenWindows().contains(where: { $0.pid == pid }) { break }
+            try pause(0.05)
+        }
         if !screenWindows().contains(where: { $0.pid == pid }) { front(pid) }
         let start = w.frame
         for _ in 0..<3 {
@@ -1047,7 +1210,7 @@ final class CoreStepper {
             w.resize(want.size)
             try go()
             w.move(want.origin)
-            Thread.sleep(forTimeInterval: 0.08)
+            try pause(0.08)
             if let f = w.frame, Self.near(f, want) { return true }
         }
         guard var f = w.frame else { return false }
