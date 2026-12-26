@@ -409,9 +409,15 @@ class Core:
         out.append("STATE NOW:\n" + shown)
         return "\n\n".join(out)
 
+    async def _step(self, line: dict | None, state_id: str | None) -> dict | None:
+        got = await self.step(line, state_id)
+        if got and "ms" in got:
+            self.log("core_step", verb=line["verb"] if line else "look", ms=got["ms"], phases_ms=got.get("phases_ms"))
+        return got
+
     async def run(self, request: str) -> Outcome:
         self.request = request
-        first = await self.step(None, None)
+        first = await self._step(None, None)
         state = (first or {}).get("state")
         if not state:
             return Outcome("failed", _plain((first or {}).get("error") or "no answer"))
@@ -437,7 +443,7 @@ class Core:
     async def again(self, state: dict) -> tuple[dict, bool]:
         """A dialog or a page can come after the step was read: the next
         model call must not get the screen from before it."""
-        now = ((await self.step(None, None)) or {}).get("state")
+        now = ((await self._step(None, None)) or {}).get("state")
         if not now:
             return state, False
         late = diff(state, now)
@@ -572,7 +578,7 @@ class Core:
                 self.steps.append(f"{line.raw} -> the user said no")
                 return {"refused": True}
             # What came while the user thought is not what the line did.
-            before = ((await self.step(None, None)) or {}).get("state")
+            before = ((await self._step(None, None)) or {}).get("state")
             # One yes covers this line on this target; the client compares.
             got = await self.send(line, {**args, "approved": what}, batch)
             got = got and {**got, "before": before}
@@ -583,13 +589,13 @@ class Core:
     async def send(self, line: Line, args: dict, batch: dict) -> dict | None:
         # Stays when the user stops it or the app never answers: it may have run.
         self.did.append(f"{line.raw} (stopped or no answer, it may have run)")
-        got = await self.step(args, batch["id"])
+        got = await self._step(args, batch["id"])
         if got is None:
             return None
         self.did.pop()
         if got.get("error") == "no_front_app":  # the line went out; its app is closing
             await asyncio.sleep(0.5)
-            now = await self.step(None, None)
+            now = await self._step(None, None)
             if now and now.get("state"):
                 return {**got, "ok": True, "error": None, "state": now["state"]}
         return got
@@ -628,7 +634,7 @@ class Core:
                         break
                     return Outcome("done", "Done."), state
                 await asyncio.sleep(0.5)
-                got = await self.step(None, None)
+                got = await self._step(None, None)
                 state = (got or {}).get("state") or state
             else:
                 self.unseen = "not so after 3 seconds", f"\"{line.text}\" " + ("is still there." if line.gone else "did not show.")
