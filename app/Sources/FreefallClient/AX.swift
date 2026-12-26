@@ -174,6 +174,16 @@ public struct AXNode: CustomStringConvertible {
         return true
     }
 
+    var isInScroller: Bool {
+        var at: AXNode? = self
+        for _ in 0..<40 {
+            guard let n = at else { return false }
+            if n.role == "AXScrollArea" || n.role == "AXWebArea" { return true }
+            at = n.parent
+        }
+        return false
+    }
+
     var isInPage: Bool {
         var at: AXNode? = self
         for _ in 0..<40 {

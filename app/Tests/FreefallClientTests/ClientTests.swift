@@ -683,6 +683,11 @@ import Testing
         let panel = [row(other, layer: 3, 150, 150, 100, 80), base]
         #expect(refused(panel, 200, 200))
         #expect(!refused(panel, 400, 300))
+
+        // The mouse pointer, drawn as a window, covers nothing; another app at that level does.
+        let level = Int(CGWindowLevelForKey(.cursorWindow))
+        #expect(!refused([row(626, layer: level, 190, 190, 28, 40, name: "Window Server"), base], 200, 200))
+        #expect(refused([row(other, layer: level, 190, 190, 28, 40, name: "Panel"), base], 200, 200))
         // Notification banner (layer 23), Dock (layer 20), another app's menu (layer 101).
         #expect(refused([row(other, layer: 23, 300, 100, 200, 60), base], 350, 120))
         #expect(refused([row(other, layer: 20, 0, 350, 800, 80), base], 200, 380))

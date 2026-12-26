@@ -696,9 +696,9 @@ final class CoreStepper {
 
         case "scroll":
             guard let w = root.node(kAXFocusedWindowAttribute), let f = w.frame, f.width > 0 else { throw Refused.failed("no window to scroll") }
-            // Where the pointer is when that is in the window: a page beside a list.
+            // Where the pointer is, when that scrolls: a page beside a list. Not on a tab or a toolbar.
             let at = CGEvent(source: nil)?.location ?? .zero
-            let p = f.contains(at) && executor.ownWindowOnTop(at: at, pid: pid) ? at : CGPoint(x: f.midX, y: f.midY)
+            let p = f.contains(at) && executor.ownWindowOnTop(at: at, pid: pid) && root.element(at: at)?.isInScroller == true ? at : CGPoint(x: f.midX, y: f.midY)
             guard executor.ownWindowOnTop(at: p, pid: pid) else { throw Refused.failed("something covers it") }
             let sign = l.target == "up" ? 1 : -1, slow = l.times ?? 0
             let steps = slow > 0 ? min(slow, 20) * 5 : 12
