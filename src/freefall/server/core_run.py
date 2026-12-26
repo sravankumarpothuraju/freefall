@@ -24,13 +24,18 @@ KEPT_S = 1800.0
 MONEY = re.compile(r"\b(?:pay|buy|purchase|checkout|transfer|donate|subscribe|place (?:your )?order)\b", re.I)
 
 
-def wanted(s, *, user: bool, key, provider, mode) -> bool:
-    """Requests of the user in Drive, on a client that has the core's hands."""
+def wanted(s, *, user: bool, provider, mode) -> bool:
+    """Requests of the user in Drive, on a client that has the core's hands:
+    typed, spoken, or started again from the task list."""
     return bool(
-        getattr(s.cfg, "core", True) and user and key is None and provider is None
+        getattr(s.cfg, "core", True) and user and provider is None
         and (mode or s.mode) == "drive" and "core" in s.capabilities and not s.local and not s.target_app
-        and s.live is None
     )
+
+
+def asking(s) -> bool:
+    """The last request ended on a question the user has not answered yet."""
+    return s.core_asked is not None and s.clock.now() - s.core_asked < KEPT_S
 
 
 class CoreRun:
@@ -63,7 +68,7 @@ class CoreRun:
         self.asks += 1
         key = uuid.uuid4().hex
         capable = "confirm.voice" in s.capabilities
-        voice = capable and s.voice_task is s.job and s.job is not None and voice_stays_local(s.cfg) and not MONEY.search(what)
+        voice = capable and s.live is None and s.voice_task is s.job and s.job is not None and voice_stays_local(s.cfg) and not MONEY.search(what)
         if voice:
             s.voice_confirm = key
         else:
@@ -127,6 +132,7 @@ async def plan(s, t) -> None:
         s.failed = None
         if out.status == "asked":
             s.asked.add(t.id)
+            s.core_asked = s.clock.now()
             s.failed = (t.title, out.text)
             s.tasks.note(out.text, t.id)
         elif out.status in ("done", "refused"):

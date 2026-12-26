@@ -456,6 +456,7 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.core_history = []  # (time, line) of earlier core requests
+        self.core_asked = None  # when the core's last request ended on a question
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
@@ -797,7 +798,7 @@ class Session:
         words = normalized(text)
         return (
             not self.wake_idle() or bool(self.pending_left) or is_stop(text) or mic_off(words) or too_late(words)
-            or bool(answer_hint(text, history)) or routines.match(self.routines, text) is not None
+            or core_run.asking(self) or bool(answer_hint(text, history)) or routines.match(self.routines, text) is not None
             or named.parse(instant.spoken_request(text)) is not None
             or self.instant_match(text, spoken=True, drive=True) is not None
         )
@@ -1030,7 +1031,9 @@ class Session:
                     return
                 # Said while the last task was ending: do it now. A late "stop"
                 # or "yes" was about that task, which is over.
-                if running and too_late(words) and not (self.pending_left or answer_hint(text, self.history)):
+                # A yes or no to the question that task ended on is its answer.
+                answers = core_run.asking(self) and answer_verdict(text) != "unclear"
+                if running and too_late(words) and not (answers or self.pending_left or answer_hint(text, self.history)):
                     return
                 if whose == "unsure":
                     if not running and not self.turn_busy() and not too_late(words):
@@ -1585,8 +1588,9 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
-        if core_run.wanted(self, user=user, key=key, provider=provider, mode=mode):
-            return self.start_core(text)
+        if core_run.wanted(self, user=user, provider=provider, mode=mode):
+            return self.start_core(text, key)
+        self.core_asked = None
         pending, self.pending_left = self.pending_left, None
         drive = (mode or self.mode) == "drive"
         names = apps.installed() if (drive or self.spoken) and resolve_platform(self.platform) == "macos" else ()
@@ -1736,11 +1740,14 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    def start_core(self, text):
-        """The general core does it (brain/core.py): no phrase lists, no screenshots by default."""
+    def start_core(self, text, key=None):
+        """The general core does it (brain/core.py): no phrase lists, no screenshots by default.
+        `key`: the user started this task again from the list."""
         self.require_key(self.cfg.provider)
-        self.pending_left = self.voice_task = None
-        t = self.tasks.add(text, activate=True)
+        if scripted(self.cfg.provider) and not self.scripted_ok("drive"):
+            raise DryRunOnly()
+        self.pending_left = self.voice_task = self.core_asked = None
+        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, core=True)
         self.user_tasks.add(t.id)
