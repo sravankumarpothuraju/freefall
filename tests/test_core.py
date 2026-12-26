@@ -276,3 +276,9 @@ def test_a_failure_is_not_forgotten_by_a_step_that_changed_nothing():
     mac = Mac({"error": "it is gone"}, {})
     c = core(mac, [["press #1"], ['keys "cmd+s"'], ["done"]])
     assert run(c).status == "failed"
+
+
+def test_a_save_is_seen_by_the_date_of_the_file():
+    a, b = {**BASE, "saved": 1.5}, {**BASE, "saved": 2.5}
+    assert diff(a, b) == ["the file was saved"]
+    assert diff(a, {**b, "window": "Other"}) == ['the window is now "Other"']

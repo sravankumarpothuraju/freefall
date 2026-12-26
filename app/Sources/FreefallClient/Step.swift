@@ -171,6 +171,7 @@ final class CoreStepper {
         AXUIElementSetMessagingTimeout(root.element, 1.0)
         let window = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) ?? root.windows.first
         state.window = String((window?.title ?? "").prefix(160))
+        state.saved = Self.lastWritten(window)
         // A vault is never read.
         if Self.isVault(app, title: state.window) {
             state.window = ""
@@ -228,6 +229,14 @@ final class CoreStepper {
             m = sub
         }
         return m
+    }
+
+    /// When the file this window shows was last written. Only its date is read.
+    private static func lastWritten(_ window: AXNode?) -> Double? {
+        guard let s = window?.attr(kAXDocumentAttribute) as? String, let url = URL(string: s), url.isFileURL else { return nil }
+        var st = stat()
+        guard stat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return nil }
+        return Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
     }
 
     private func remember(_ s: Seen) {

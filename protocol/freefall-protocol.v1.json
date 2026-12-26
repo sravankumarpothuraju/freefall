@@ -432,7 +432,8 @@
         "elements": {"type": "array", "items": {"$ref": "#/$defs/CoreElement"}},
         "more": {"type": ["boolean", "null"]}, "menus": {"type": "array", "items": {"$ref": "#/$defs/CoreMenu"}},
         "thin": {"type": ["boolean", "null"], "description": "the app shows too little as text; a picture is needed"},
-        "copies": {"type": ["integer", "null"], "description": "goes up with every copy to the clipboard; never what was copied"}
+        "copies": {"type": ["integer", "null"], "description": "goes up with every copy to the clipboard; never what was copied"},
+        "saved": {"type": ["number", "null"], "description": "when the file of the window was last written"}
       },
       "examples": [{"id": "s1", "app": "Notes", "window": "Plan", "windows": [], "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": []}]
     },

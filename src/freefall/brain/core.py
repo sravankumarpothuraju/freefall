@@ -241,6 +241,8 @@ def diff(a: dict, b: dict) -> list[str]:
             out.append("the selection changed")
     if a.get("copies") != b.get("copies"):
         out.append("something new is on the clipboard")
+    if a.get("saved") and b.get("saved") and a["saved"] != b["saved"] and a.get("window") == b.get("window"):
+        out.append("the file was saved")
     x, y = _bag(a), _bag(b)
     if x != y:
         have, had = set(x), set(y)
@@ -390,7 +392,7 @@ class Core:
                     self.steps.append(f"{line.raw} -> " + "; ".join(changed)[:500])
                 elif got.get("ticked"):
                     # The model must see this: it may have been asked to turn it off.
-                    self.idle, self.problem = False, ""
+                    self.idle = False
                     self.tried.add(key)
                     self.steps.append(f"{line.raw} -> nothing changed; it is on (it has a tick)")
                     return None, state, moved, "It is on."

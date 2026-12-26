@@ -123,6 +123,8 @@ public struct CoreState: Codable, Equatable, Sendable {
     public var thin: Bool?
     /// Goes up with every copy: the only sign of one. Never what was copied.
     public var copies: Int?
+    /// When the file of the window was last written: the sign of a save.
+    public var saved: Double?
     public init(id: String, app: String, window: String) {
         self.id = id
         self.app = app
@@ -186,9 +188,9 @@ public enum StepRisk {
         "make", "bold", "italic", "underline", "align", "fill", "center", "minimize", "enter",
     ]
 
-    /// `path` without its menu: "Sort By > Name" is harmless by its first part.
     public static func harmless(_ path: [String]) -> Bool {
-        !inMenu(path) && path.dropFirst().contains { words(in: $0).first.map(harmlessVerbs.contains) == true }
+        guard !inMenu(path), let first = words(in: path.last ?? "").first else { return false }
+        return harmlessVerbs.contains(first)
     }
 
     /// A terminal, by its own name or its panel's: Return there runs a command.

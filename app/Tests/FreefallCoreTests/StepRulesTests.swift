@@ -10,7 +10,7 @@ import Testing
     @Test(arguments: ["Open Recent", "Save", "New Window", "Exit Full Screen", "Order.java", "Closure", "Postfix", "Undo", "Sender name", "Replace…"])
     func doesNot(_ name: String) { #expect(StepRisk.word(in: name) == nil) }
 
-    @Test(arguments: [["File", "New Folder"], ["File", "Save"], ["View", "Sort By", "Name"], ["Edit", "Find", "Find…"]])
+    @Test(arguments: [["File", "New Folder"], ["File", "Save"], ["View", "Sort By"], ["Edit", "Find", "Find…"]])
     func menuItemsThatSpeakForThemselvesNeedNoQuestion(_ path: [String]) {
         #expect(!StepRisk.inMenu(path))
         #expect(StepRisk.harmless(path))
