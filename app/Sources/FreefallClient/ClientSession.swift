@@ -1025,7 +1025,8 @@ public final class ClientSession {
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
-            overlay?.model.showError(why.overlayText)
+            // A notice must not take a question away and answer it "no".
+            if overlay?.model.confirm == nil { overlay?.model.showError(why.overlayText) }
         } else {
             events.log("frames flow again")
         }
