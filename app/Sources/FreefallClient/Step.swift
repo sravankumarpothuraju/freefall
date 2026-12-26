@@ -503,7 +503,7 @@ final class CoreStepper {
                 || (inDialog && !Self.isWayOut(own) && StepRisk.word(in: around, dialog: true) != nil)
                 || (inDialog && own.isEmpty && AXNode.pressRoles.contains(role)))
             try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,
-                    clear: Self.isWayOut(own) || ["done", "save"].contains(StepNames.plain(own)))
+                    clear: Self.isWayOut(own) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
             try go()
             if r.role.isEmpty == false, AXNode.textRoles.contains(r.role) {
                 if !node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
