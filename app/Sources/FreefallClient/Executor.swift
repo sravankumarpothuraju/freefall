@@ -1277,11 +1277,27 @@ public final class Executor {
     /// Nothing else of the same app (a dialog) covers `node` at `p`: what is
     /// there is the element itself or something inside it.
     func onTop(_ node: AXNode, at p: CGPoint, of app: AXNode) -> Bool {
-        var hit = app.element(at: p)
-        for _ in 0..<8 {
-            guard let h = hit else { return false }
-            if CFEqual(h.element, node.element) { return true }
-            hit = h.parent
+        func inside(_ a: AXNode?) -> Bool {
+            var at = a
+            for _ in 0..<8 {
+                guard let h = at else { return false }
+                if CFEqual(h.element, node.element) { return true }
+                at = h.parent
+            }
+            return false
+        }
+        guard let hit = app.element(at: p) else { return false }
+        if inside(hit) { return true }
+        // Chrome keeps an empty layer without a name over its tabs and answers
+        // with that. It covers nothing if the smallest named thing there is the
+        // element. In a web page such a layer can be a real cover, and a dialog
+        // on top is a window of its own: neither passes.
+        var up: AXNode? = hit
+        for _ in 0..<12 {
+            guard let h = up, h.role == "AXGroup" || h.role == "AXWindow" || h.holds(node), h.role != "AXApplication" else { return false }
+            if h.holds(node) { return !node.isInPage && inside(h.smallest(at: p)) }
+            guard h.isEmptyGroup else { return false }
+            up = h.parent
         }
         return false
     }

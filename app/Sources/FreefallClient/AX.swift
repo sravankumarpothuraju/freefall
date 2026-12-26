@@ -151,6 +151,52 @@ public struct AXNode: CustomStringConvertible {
         return best?.0
     }
 
+    /// Whether `node` is somewhere inside this one.
+    func holds(_ node: AXNode) -> Bool {
+        var at = node.parent
+        for _ in 0..<16 {
+            guard let n = at else { return false }
+            if CFEqual(n.element, element) { return true }
+            at = n.parent
+        }
+        return false
+    }
+
+    /// A group with no name and nothing in it but such groups.
+    var isEmptyGroup: Bool {
+        var stack = [self], seen = 0
+        while let n = stack.popLast() {
+            seen += 1
+            guard seen < 20, n.role == "AXGroup", (n.title ?? "").isEmpty, (n.attr(kAXDescriptionAttribute) as? String ?? "").isEmpty,
+                  !n.actions.contains(kAXPressAction) else { return false }
+            stack.append(contentsOf: n.children)
+        }
+        return true
+    }
+
+    var isInPage: Bool {
+        var at: AXNode? = self
+        for _ in 0..<40 {
+            guard let n = at else { return false }
+            if n.role == "AXWebArea" { return true }
+            at = n.parent
+        }
+        return true
+    }
+
+    /// The smallest element inside this one whose frame holds the point,
+    /// without groups that have nothing in them.
+    func smallest(at p: CGPoint) -> AXNode? {
+        var best: (AXNode, CGFloat)?, stack = children, seen = 0
+        while let n = stack.popLast(), seen < 600 {
+            seen += 1
+            guard let f = n.frame, f.contains(p), f.width > 0, f.height > 0 else { continue }
+            if (best == nil || f.width * f.height <= best!.1) && !n.isEmptyGroup { best = (n, f.width * f.height) }
+            stack.append(contentsOf: n.children)
+        }
+        return best?.0
+    }
+
     /// Depth-first search, bounded so a huge tree cannot stall the executor.
     public func first(maxNodes: Int = 4000, where match: (AXNode) -> Bool) -> AXNode? {
         var stack = [self]
