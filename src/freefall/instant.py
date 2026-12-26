@@ -898,7 +898,7 @@ _ADD_LINES = re.compile(
 _LINES_N = {"a": 1, "an": 1, "some": 3, "a few": 3, "a couple of": 2, "tree": 3, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10} | _NUM
 MAX_LINES_ADDED = 10
 _REMOVE_LINES = re.compile(
-    r"(?:remove|delete|clear|undo|take out|take away)(?: all)?(?: of)? (?:(?:the|those|these|that) )?(?:(?:two|three|four|five|\d{1,2}|extra|added|new) )?"
+    r"(?:remove|delete|clear|undo|take out|take away)(?: all)?(?: of)? (?:(?:the|those|these|that) )?(?:(?:extra|added|new) )?"
     r"(?:(?:blank|empty) (?:lines?|spaces?)|enters?|line breaks?)(?: (?:that )?(?:you|i|we)(?: just)?(?: have)? added)?(?: again)?", re.I
 )
 

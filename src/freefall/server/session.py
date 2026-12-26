@@ -48,7 +48,7 @@ from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
+from .dispatch import same_screen, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import routines
 from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, normalized, too_late, wake_request
 from .windows import WindowFocus
@@ -244,6 +244,7 @@ def _point(value):
 
 
 ADDED_LINES_S = 90.0  # how long "remove the blank lines" means the ones just added
+ADDED_LOOK_S = 0.8  # the editor has drawn them by then
 
 
 def log(line: str) -> None:
@@ -473,7 +474,8 @@ class Session:
         self.voice_task = None
         self.voice_confirm = None
         self.unsure_yes = ("", [])  # the open question, and yes answers too short to tell whose
-        self.added_lines = None  # (app, how many, field, when): blank lines the last command added
+        self.added_lines = None  # (app, how many, field, when, screen): blank lines the last command added
+        self.line_return = False  # the next Return only jumps to a line number
         self.click_confirm = None  # an open question that only a click may approve
         self.audio_confirm = None
         self.only_my_voice = False  # my_voice.set: hands-free acts only on the user's own voice
@@ -803,8 +805,11 @@ class Session:
         # the app the client reports in front (None when it does not say).
         front = self.state.get("frontmost_app")
         if spoken and drive and self.added_lines and instant.removes_lines(text):
-            app, n, field, at = self.added_lines
-            if app == (self.target_app or front) and field == self.focus_seen() and self.clock.now() - at <= ADDED_LINES_S:
+            app, n, field, at, seen = self.added_lines
+            if (
+                app == (self.target_app or front) and field == self.focus_seen() and self.clock.now() - at <= ADDED_LINES_S
+                and same_screen(seen, self.ring.newest())  # else the cursor may be elsewhere: the planner looks
+            ):
                 return instant.Intent("press", keys=("delete",), count=n, app=app)
         return instant.match(
             text,
@@ -1929,11 +1934,12 @@ class Session:
                         if why := await self.quick_check(item):
                             raise instant.InstantError(why)
                         self.still_right = lambda item=item: self.quick_check(item)
+                        self.line_return = item.kind == "line" and not item.keys and item.text.isdigit()
                         if item.kind == "line" and part[0].startswith("press cmd+"):
                             focus_before = self.focus_seen()
                         if item.kind == "line" and part[0] == "press return":
                             now = self.focus_seen()
-                            if not now or now == focus_before:
+                            if not self.line_return and (not now or now == focus_before):
                                 self.must_ask = "could not see the box that opens"
                     expected += len(part)
                     if intent.parts or intent.kind == "pair":
@@ -1943,7 +1949,7 @@ class Session:
                     try:
                         await b.raw(part)
                     finally:
-                        self.still_right, self.must_ask = None, ""
+                        self.still_right, self.must_ask, self.line_return = None, "", False
                     failed = [
                         m for m in b.timings
                         if m.extra.get("error") or m.extra.get("verdict") == "deny"
@@ -2012,7 +2018,14 @@ class Session:
                 status = "done"
                 self.failed = None
                 if intent.heard == "lines" and self.focus_seen():
-                    self.added_lines = (intent.app, intent.count, self.focus_seen(), self.clock.now())
+                    added = (intent.app, intent.count, self.focus_seen(), self.clock.now())
+                    self.added_lines = (*added, None)
+
+                    def look():
+                        if self.added_lines == (*added, None):
+                            self.added_lines = (*added, self.ring.newest())
+
+                    asyncio.get_running_loop().call_later(ADDED_LOOK_S, look)
                 if message:
                     self.tasks.note(message, t.id)
                     if intent.kind == "ask":

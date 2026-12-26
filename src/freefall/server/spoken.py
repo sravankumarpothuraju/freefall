@@ -5,7 +5,6 @@ import unicodedata
 
 from ..decide.local import risky
 from ..safety.gate import CLOSE_REASON, COMMIT_REASON, LINK_SCHEME, SENSITIVE_FIELD, plain_line
-from ..instant import is_browser
 from ..shortcuts import is_ide
 
 
@@ -16,7 +15,7 @@ def normalized(text):
 
 # Said twice or together is the same answer: "yes yes", "okay go ahead", "no thanks".
 # Anything else in it ("yes but wait") is not an answer.
-_YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|approved?|allow(?: it)?|go ahead|do it|please)(?: |$))+")
+_YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|approved?|allow(?: it)?|go ahead|do (?:it|that)|please)(?: |$))+")
 _NO = re.compile(
     r"(?:no|nope|don t|do not|cancel|stop|deny)"
     r"(?: (?:no|nope|don t|do it|do that|cancel|stop|it|that|thanks|thank you|please))*"
@@ -74,19 +73,26 @@ def sends_prompt(cmd, verdict, receiver):
     return cmd.raw == "press return" and not verdict.force and bool(_RETURN_SENDS.fullmatch(verdict.reason))
 
 
-REMOVES_AGAIN = "removes text again after a step that could not be checked"
+def unseen_typing(cmd, verdict):
+    """A question about where a single line of plain text will land."""
+    return (
+        verdict.action == "confirm" and cmd.verb == "type"
+        and verdict.reason.removeprefix("always asks: ") == "the focused element is unknown"
+        and plain_line(cmd.args["text"])
+    )
+
+
 UNSEEN_BOX = "could not see the box that opens"
 
 
-def about_focus(cmd, verdict):
-    """The question is only where the keys land: the focus could not be read, or
-    it is a text field where Return may send. Not credentials or a payment."""
+def ide_box(cmd, verdict, front):
+    """Typing or Return in a code editor's own search, go to line or popup
+    box, which names nothing. It asks, and one spoken yes answers it."""
     reason = verdict.reason.removeprefix("always asks: ")
-    return verdict.action != "deny" and (
-        reason == UNSEEN_BOX
-        or cmd.raw in ("press return", "press shift+return") and reason.startswith("the focused element is ")
-        and (reason.endswith("is unknown") or "where Return may send" in reason)
-        or cmd.verb == "type" and reason == "the focused element is unknown"
+    return verdict.action == "confirm" and is_ide(front) and (
+        cmd.raw == "press return" and (reason in ("the focused element is unknown", UNSEEN_BOX)
+                                       or reason.startswith("the focused element is ") and reason.endswith("where Return may send"))
+        or unseen_typing(cmd, verdict)
     )
 
 
@@ -94,8 +100,6 @@ def voice_allowed(cmd, verdict, app="", receiver=None):
     """`app` is in front. `receiver` is the app keys really go to ("" when
     unknown, as in Background); None: the same as `app`."""
     receiver = app if receiver is None else receiver
-    if verdict.reason == REMOVES_AGAIN:
-        return verdict.action == "confirm" and bool(receiver)
     opened = cmd.quit_app
     context = f"{app} {receiver} {opened} {cmd.raw} {cmd.args.get('element', '')}"
     if verdict.action == "confirm" and verdict.reason == f"{CLOSE_REASON}: cmd+q" and not verdict.force and not verdict.sensitive:
@@ -113,13 +117,8 @@ def voice_allowed(cmd, verdict, app="", receiver=None):
         cmd.verb == "type" and bool(receiver)
         or cmd.verb in {"click", "el_press"} and (receiver or "").casefold() in ASSISTANTS
     )
-    if about_focus(cmd, verdict):
-        # It still asks, and one spoken yes answers it. A click only where a
-        # blind key could pay, delete or run something: a browser that does not
-        # say what has focus, a terminal, or names that sound like it.
-        unknown = "where Return may send" not in verdict.reason
-        return bool(receiver) and not (unknown and is_browser(receiver)) and not risky(f"{context} {verdict.reason}") and not SENSITIVE.search(
-            f"{context} {verdict.reason.replace('where Return may send', '')}")
+    if unseen_typing(cmd, verdict) or ide_box(cmd, verdict, receiver):
+        return bool(receiver) and not risky(context) and not SENSITIVE.search(context)
     if verdict.action != "confirm" or (verdict.sensitive and not typing) or risky(context) or SENSITIVE.search(context):
         return False
     if cmd.verb in {"press", "type"} and not receiver and not opened:
