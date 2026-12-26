@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from freefall.config import Config
+from freefall.providers.base import ProviderError
 from freefall.server import core_run
 from freefall.server.session import Session
 
@@ -139,3 +140,23 @@ def test_who_does_not_get_it(change):
         s.capabilities = set()
     got = core_run.wanted(s, user=change != "not the user", key=None, provider=None, mode=None)
     assert got == (change == "nothing")
+
+
+def test_a_used_up_plan_is_said_in_plain_words(monkeypatch, lock):
+    async def run():
+        s = session(monkeypatch, "", [])
+
+        class Empty:
+            async def stream(self, messages, *, images=(), max_tokens=0):
+                raise ProviderError("Codex error: You've hit your usage limit. Try again at 11:03 PM.")
+                yield
+
+        monkeypatch.setattr(core_run, "get_provider", lambda spec, cfg: Empty())
+        await s.start("close this tab", user=True)
+        await s.job
+        assert not s.ws.lines and not s.turn_busy()
+        task = s.ws.kinds("task.updated")[-1]
+        assert task["state"] == "stopped"
+        assert "11:03 PM" in json.dumps(s.ws.sent[-6:])
+
+    asyncio.run(run())
