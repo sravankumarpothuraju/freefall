@@ -10,6 +10,8 @@ final class CoreStepper {
     private var states: [Seen] = []
     /// The question waiting for an answer, and what it was asked about.
     private var asked: Asked?
+    /// Where the model was told that delete keys act on the text.
+    private var toldText: String?
     private struct Asked: Equatable {
         let what: String, pid: pid_t, window: AXUIElement?, context: String
         static func == (a: Asked, b: Asked) -> Bool {
@@ -736,6 +738,16 @@ final class CoreStepper {
             if ordered == ["cmd", "q"], let bar = root.node(kAXMenuBarAttribute), bar.children.count > 2, menuShortcut(ordered, root, pid) == nil {
                 throw Refused.failed("\(name) has no Quit; close or minimize its windows")
             }
+            // The menu's "Safe Delete" is for a file, but with the cursor in a
+            // text the same keys delete text. Tell the model first; when it
+            // sends them again, the question says what they do.
+            if erases, l.approved == nil, let other = deletesText(ordered, root, pid) {
+                let place = "\(pid) \(root.node(kAXFocusedWindowAttribute)?.title ?? "") \(ordered)"
+                if toldText != place {
+                    toldText = place
+                    throw Refused.failed("the cursor is in a text, so these keys delete text there, not \"\(other)\". For that, select the item first or use the menu. Send it again only if the text is meant")
+                }
+            }
             let what = keyRisk(ordered, root: root, pid: pid, app: name)
             let times = max(1, min(l.times ?? 1, 30))
             try named(what.text + (times > 1 ? ", \(times) times" : ""), risk: what.risk, clear: what.clear)
@@ -920,6 +932,7 @@ final class CoreStepper {
         // Escape is always the way out, never the way on.
         if keys == ["escape"] { return ("Press escape in \(app)", false, true) }
         if keys.count > 1, let item = menuShortcut(keys, root, pid) {
+            if deletesText(keys, root, pid) != nil { return ("Delete text at the cursor (\(keys.joined(separator: "+"))) in \(app)", true, false) }
             let path = item.path.joined(separator: " > ")
             return ("Press \(keys.joined(separator: "+")) (\(path)) in \(app)", StepRisk.inMenu(item.path), StepRisk.harmless(item.path))
         }
@@ -947,6 +960,13 @@ final class CoreStepper {
         let mods = Set(keys.dropLast())
         guard !mods.isDisjoint(with: ["cmd", "control", "option"]), keys.last != "return" || !mods.isDisjoint(with: ["option", "control"]) else { return nil }
         return menuItem(for: keys, root, pid)
+    }
+
+    /// The menu item these delete keys also stand for, while the cursor is in a text.
+    private func deletesText(_ keys: [String], _ root: AXNode, _ pid: pid_t) -> String? {
+        guard ["delete", "forwarddelete"].contains(keys.last ?? ""), let f = root.focused, f.isText,
+              let item = menuShortcut(keys, root, pid), StepRisk.inMenu(item.path) else { return nil }
+        return item.path.last
     }
 
     /// Return in a window whose default button is not the focused one: either may be pressed.
