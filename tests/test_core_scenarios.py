@@ -187,7 +187,7 @@ S = [
     ("gone in a list that is cut", lambda: with_(notes(), add("row", "Old"), put(more=yes), lambda m: m.keys.update({"x": drop("Old")})),
      ['keys "x"\ndone_if "Old" gone'], lambda m: all(e[1] != "Old" for e in m.win.els), "could not check"),
     ("gone, though it never showed", notes, ['press #1\ndone_if "Find bar" gone', "done"], lambda m: m.win.title == "Shared", SURE),
-    ("gone never showed, twice", notes, ['press #1\ndone_if "Find" gone', 'done_if "Find" gone', 'done_if "Find" gone'], lambda m: yes, "could not see"),
+    ("gone never showed, twice", notes, ['press #1\ndone_if "Find" gone', 'done_if "Find" gone', 'done_if "Find" gone', 'done_if "Find" gone'], lambda m: yes, "could not see"),
     ("it was on, and the model says it again", notes, ['menu "View > as List"\ndone'] * 3, lambda m: yes, "It is on already"),
     ("it was on, said again before the rest", notes, ['menu "View > as List"\npress #1\ndone'] * 2, lambda m: m.win.title == "Shared", SURE),
     ("no app for a moment after closing", lambda: with_(notes(), lambda m: setattr(m, "gone_front", 1)), ['menu "File > New"\ndone'], lambda m: m.win.title == "Untitled", SURE),

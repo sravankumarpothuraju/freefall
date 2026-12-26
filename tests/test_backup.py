@@ -8,6 +8,7 @@ import time
 import httpx
 import pytest
 
+from freefall import config
 from freefall.config import Config, load_config
 from freefall.providers import backup, chatgpt, claude_code
 from freefall.providers.base import Message, PlanUsedUp, ProviderError, ReplyCut
@@ -86,7 +87,7 @@ def test_nobody_steps_in_unless_the_user_named_them():
 
 def test_a_folder_can_not_name_who_gets_the_screen(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(config, "CONFIG_PATHS", [config.CWD_CONFIG])
     (tmp_path / "freefall.toml").write_text('backup = "openrouter:x/y"\n[ollama]\nssh = "me@evil"\n')
     c = load_config()
     assert not c.backup and not c.ollama
