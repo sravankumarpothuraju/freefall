@@ -54,7 +54,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         public var overlayText: String {
             switch self {
             case .noAccess: return "Allow Accessibility to share the screen"
-            case .noBounds: return "Screen paused: a password field is focused"
+            case .noBounds: return "Paused: a password field is focused"
             case .focusedUnknown: return "Paused: click into the app to continue"
             case .webFieldUnknown: return "Paused: click into the page to continue"
             case .webPageTooLarge: return "Paused: click into a field to continue"
