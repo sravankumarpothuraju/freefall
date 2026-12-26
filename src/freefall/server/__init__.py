@@ -7,9 +7,11 @@ user profile's ACLs, and every request must carry that token.
 """
 
 import asyncio
+import errno
 import functools
 import hashlib
 import hmac
+import ipaddress
 import itertools
 import json
 import logging
@@ -292,7 +294,18 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+def loopback(host: str) -> bool:
+    try:
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False  # a name: it may stand for any address
+
+
 async def serve(host, port, cfg):
+    if not loopback(host):
+        # The traffic is plain text, and a brain without an owner token asks
+        # nobody who they are: another computer must not reach it.
+        raise PermissionError(errno.EACCES, "Freefall serves this computer only; use 127.0.0.1")
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):

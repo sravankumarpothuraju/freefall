@@ -13,6 +13,7 @@ from ..brain.core import Core, Outcome
 from ..providers import get_provider
 from ..safety.acting import AgentActing, acting
 from ..types import Message
+from ..typed_text import remember as remember_typed
 
 STEP_S = 25.0
 ASK_S = 60
@@ -22,6 +23,16 @@ KEPT = 6  # earlier requests the model is told about
 KEPT_S = 1800.0
 # Money leaves the account: a click, never a voice.
 MONEY = re.compile(r"\b(?:pay|buy|purchase|checkout|transfer|donate|subscribe|place (?:your )?order)\b", re.I)
+
+
+def logged(step: str) -> str:
+    """A step for the run log: the line and what kind of change it made. The
+    words on the screen (messages, codes, values of fields) stay out."""
+    line, arrow, result = step.partition(" -> ")
+    if not arrow:
+        line, arrow, result = "", "", step
+    result = re.sub(r"(\d+ (?:new|gone)): .*", r"\1", result, flags=re.S)
+    return line + arrow + re.sub(r'"[^"]*"?', '"…"', result)
 
 
 def wanted(s, *, user: bool, key, provider, mode) -> bool:
@@ -43,6 +54,7 @@ class CoreRun:
         data = {"query_id": q}
         if line is not None:
             data["line"] = line
+            remember_typed(line.get("text"))  # keeps it out of every log and note
         if state_id is not None:
             data["state"] = state_id
         return await self.s.request(q, "core.step", STEP_S, **data)
@@ -73,7 +85,8 @@ class CoreRun:
         yes = await s.request(key, "confirm.request", ASK_S, confirm_id=key, cmd_id=key, summary=what + "?",
                               countdown_s=ASK_S, **({"voice": voice} if capable else {}))
         await s.label("Working")
-        self.log("core_asked", what=what, yes=yes is True, voice=voice, ms=round((time.perf_counter() - t0) * 1000))
+        # A command in a terminal can hold a password or a key.
+        self.log("core_asked", what=re.sub(r'^Run ".*" in ', 'Run "…" in ', what, flags=re.S), yes=yes is True, voice=voice, ms=round((time.perf_counter() - t0) * 1000))
         return yes is True
 
     async def picture(self):
@@ -85,6 +98,8 @@ class CoreRun:
 
     def log(self, kind, **data):
         if self.s.telemetry:
+            if "steps" in data:
+                data["steps"] = [logged(x) for x in data["steps"]]
             self.s.telemetry.event(kind, task_id=self.t.id, **data)
 
     def history(self) -> list[str]:
