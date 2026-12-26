@@ -179,7 +179,7 @@ S = [
     ("the menu bar item only opens", notes, ['menu "File"\n', 'menu "File > New"\ndone'], lambda m: m.win.title == "Untitled", SURE),
     ("the lines moved meanwhile", lambda: with_(notes(), lambda m: m.soon(1, lambda m: m.win.text.insert(0, "new"))), ['press #4\ntext 1 "tea"\ndone', 'text 2 "tea"\ndone'], lambda m: m.win.text[1] == "tea", SURE),
     ("the dialog closed before the press", notes, ['menu "File > Rename"\n', 'keys "escape"\npress #2\ndone', "done"], lambda m: no, "gone"),
-    ("three plans in a row that fail", notes, ['menu "File > A"\ndone', 'menu "File > B"\ndone', "done"], lambda m: no, "could not finish"),
+    ("three plans in a row that fail", notes, ['menu "File > A"\ndone', 'menu "File > B"\ndone', 'menu "File > C"\ndone', "done"], lambda m: no, "could not finish"),
     # it is done, say so
     ("a list that loads after the step", notes, ["press #2\ndone", "done"], lambda m: any(e[1] == "Loaded" for e in m.win.els), "Done, but"),
     ("the app came to the front late", notes, ['open "Slow"\ndone', "done"], lambda m: m.front == "Slow", "not sure"),
