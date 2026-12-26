@@ -29,6 +29,40 @@ import Testing
         #expect(!StepRisk.isTerminal(app: "Notes", focus: "Body"))
     }
 
+    // Names from the menus, buttons and dialogs of the apps on a Mac.
+    @Test(arguments: ["Quit Safari", "Close Window", "Save and Close", "Save & Quit", "Don’t Save", "Do Not Save", "Discard", "Sign Out of iCloud…", "Commit…",
+                      "Amend Commit and Push…", "Merge", "Replace All", "Replace Existing", "Eject Disk", "Abort Rebase", "Leave Meeting", "End Call for Everyone",
+                      "Disconnect", "Restore Defaults", "Reset to Default", "Roll Back", "Relaunch", "Reboot", "Install and Relaunch", "Stop Sharing", "Stop Server",
+                      "Cancel Order", "Approve", "Decline", "Confirm", "Accept", "Redeem", "Create Pull Request…", "Clear History…", "Clear All", "Forget This Device",
+                      "Unpair", "Empty Trash", "Remove Column", "Remove from “Family”", "Remove List", "Exit Setup", "Invalidate and Exit", "Unlink Account", "Drop Commits",
+                      "Share Location", "Post Message", "Terraform Destroy", "Git: Push", "Move to Recycle Bin", "Start Over"])
+    func realNamesThatAsk(_ name: String) {
+        #expect(StepRisk.word(in: name) != nil)
+        #expect(StepRisk.inMenu(["File", name]))
+        #expect(!StepRisk.harmless(["File", name]))
+    }
+
+    @Test(arguments: ["Undo Delete", "Undo Send", "Show Deleted", "Send to Back", "Send Backward", "Clear Search", "Remove Formatting", "Remove Highlight", "Reset Zoom",
+                      "Reset Column Width", "Sign In", "Disclose", "Stop", "Stop Recording", "Exit Full Screen", "Leave fullscreen mode", "Don’t Delete", "Do Not Delete",
+                      "Don’t Quit", "Open Trash", "Reopen Closed Tab", "Copy Commit Hash", "Edit Commit Message…", "Generate Commit Message", "Push Notifications",
+                      "View Merge Requests", "Go to Parent Commit", "Close Button", "Cancel", "Drop Shadow", "Replace in Files…", "End Time", "Call Hierarchy",
+                      "Order by Date", "Couldn’t send your answer", "New Folder", "Save", "Restore Window", "Accept Suggestion"])
+    func realNamesThatDoNot(_ name: String) {
+        #expect(StepRisk.word(in: name) == nil)
+        #expect(!StepRisk.inMenu(["File", name]))
+    }
+
+    @Test(arguments: ["Undo Delete", "Show Deleted", "Hide Trash", "Undo Close Tab"])
+    func takingBackAndShowingAreHarmless(_ name: String) { #expect(StepRisk.harmless(["Edit", name])) }
+
+    @Test(arguments: ["This item will be deleted. Do you want to continue?", "You can’t undo this action.", "“a.txt” already exists. Continue?", "Data will be lost. Continue?",
+                      "You have unsaved changes. Continue?", "Are you sure you want to quit?", "Leave this artifact?", "Do you trust the authors?"])
+    func dialogTextsThatAsk(_ text: String) { #expect(StepRisk.word(in: text, dialog: true) != nil) }
+
+    @Test(arguments: ["Do you want to save the changes you made? Your changes will be lost if you don’t save them.", "You have unsaved changes. Do you want to save them?",
+                      "Choose a size.", "Where do you want to save the file?"])
+    func dialogTextsThatDoNot(_ text: String) { #expect(StepRisk.word(in: text, dialog: true) == nil) }
+
     @Test func undoIsListedWithoutWhatItUndoes() {
         #expect(StepNames.lasting("Undo Typing") == "Undo")
         #expect(StepNames.lasting("Undock") == "Undock")
