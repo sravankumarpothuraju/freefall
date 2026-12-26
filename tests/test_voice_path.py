@@ -4,6 +4,7 @@ No microphone, model or planner."""
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -397,5 +398,25 @@ def test_each_recording_keeps_its_own_pointer():
         second.set()
         await s.transcription
         assert len(at) == 2 and at[0] != at[1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("said, stops", [
+    ("Hey Freefall, stop.", True), ("Stop!", True), ("Hey Freefall, open Notes", False), ("Hey Freefall", False), ("don't stop now", False),
+])
+def test_only_a_stop_is_taken_while_the_app_waits_and_a_task_runs(said, stops):
+    async def run():
+        s = session()
+        s.capabilities.add("audio.wake")
+        await running(s)
+        s.whose = AsyncMock(return_value="other")  # any voice may stop
+        s.listener = lambda *a, **k: SimpleNamespace(transcribe=AsyncMock(return_value=said))
+        await s.receive(wake_frame(voiced(600)))
+        await s.transcription
+        assert s.job.cancelled() is stops
+        assert sent(s, "audio.wake") == [{"recording": "r"}]  # never opens the microphone or starts anything
+        s.start.assert_not_awaited()
+        await s.stop()
 
     asyncio.run(run())

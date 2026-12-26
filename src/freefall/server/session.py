@@ -969,11 +969,20 @@ class Session:
     def wake_idle(self):
         return self.live is None and not self.turn_busy() and not self.pending and not self.voice_confirm
 
+    def can_stop_waiting(self):
+        return self.live is None and self.turn_busy() and not self.voice_confirm
+
     async def check_wake(self, recording, pcm):
         # Never use early transcription, push-to-talk retries or error reporting here.
         request, whose = None, "me"
         try:
-            if self.supports_wake() and self.wake_idle() and heard_speech(pcm, 24000):
+            if self.supports_wake() and self.can_stop_waiting() and heard_speech(pcm, 24000):
+                # A typed task runs while the app waits for the phrase: only a
+                # stop is taken from what is said, from any voice.
+                text = await self.read(self.listener(self.cfg.stt, wake=True), pcm, WAKE_WAIT_S)
+                if stops_task(text) and self.turn_busy():
+                    await self.stop()
+            elif self.supports_wake() and self.wake_idle() and heard_speech(pcm, 24000):
                 stt = self.listener(self.cfg.stt, wake=True)
                 text = await self.read(stt, pcm, WAKE_WAIT_S)
                 request = wake_request(text)
@@ -1354,7 +1363,7 @@ class Session:
                     if self.live is None:
                         self.drop_audio()
                         self.audio_overflow = False
-                    ready = self.wake_idle() and not transcribing
+                    ready = (self.wake_idle() or self.can_stop_waiting()) and not transcribing
                     if "wake_pcm" in d:
                         recording = d["recording"]
                         now = self.clock.now()

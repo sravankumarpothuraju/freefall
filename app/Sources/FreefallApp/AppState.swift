@@ -1751,8 +1751,9 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        let idle = current == nil
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
-        if waitingForWake && current != nil { dropWake() }
+        if waitingForWake && idle && current != nil { dropWake() }
         if handsFree {
             if current != nil { idleSince = nil }
             else if idleSince == nil { idleSince = audioClock() }
