@@ -574,6 +574,53 @@ def looped(text: str) -> bool:
     return m is not None and any(c.isalpha() for c in m[1]) and 2 * len(m[0]) >= len(text)
 
 
+class Job:
+    """One transcription that can be dropped while it runs. The model does one
+    at a time, so a run nobody needs any more (the speaker went on) would keep
+    the real request waiting behind it."""
+
+    def __init__(self):
+        self.dropped = False
+        self.options = None  # of the model call running now
+
+    def drop(self) -> None:
+        self.dropped = True
+        options = self.options
+        if options is not None:
+            options.terminate = True  # ONNX Runtime stops at its next step
+
+    def call(self, make_options, run):
+        self.options = make_options()
+        try:
+            if self.dropped:  # also when drop() came just before the options were set
+                raise LocalSpeechError("This transcription was dropped.")
+            return run(self.options)
+        finally:
+            self.options = None
+
+
+class Droppable:
+    """An ONNX session whose calls stop when the current job is dropped."""
+
+    def __init__(self, session, make_options, job: Callable[[], Job | None]):
+        self._session, self._make_options, self._job = session, make_options, job
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+    def run(self, names, feed, run_options=None):
+        job = self._job()
+        if job is None or run_options is not None:
+            return self._session.run(names, feed, run_options)
+        return job.call(self._make_options, lambda options: self._session.run(names, feed, options))
+
+    def run_with_iobinding(self, binding, run_options=None):
+        job = self._job()
+        if job is None or run_options is not None:
+            return self._session.run_with_iobinding(binding, run_options)
+        return job.call(self._make_options, lambda options: self._session.run_with_iobinding(binding, options))
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -589,6 +636,11 @@ class Model:
         self.asr = onnx_asr.load_model(
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
+        self.job: Job | None = None  # the transcription running now (_run holds the lock)
+        inner = getattr(self.asr, "asr", self.asr)
+        for name, value in list(getattr(inner, "__dict__", {}).items()):
+            if hasattr(value, "run_with_iobinding"):  # an ONNX session
+                setattr(inner, name, Droppable(value, ort.RunOptions, lambda: self.job))
         self.seconds = 0.0  # length of the recording being transcribed (_run holds the lock)
         self.last: list = []  # what second_look needs of this recording
         if spec.startswith("whisper:"):
@@ -638,7 +690,8 @@ _lock = threading.Lock()  # one load, and one utterance at a time
 
 
 def _run(
-    spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "", hints: Hints | None = None
+    spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "", hints: Hints | None = None,
+    job: Job | None = None,
 ) -> str:
     global _model
     with _lock:
@@ -647,7 +700,13 @@ def _run(
                 raise LocalSpeechError(why)
             _model = None  # free the other one first
             _model = Model(spec)
-        return _model.transcribe(pcm, rate, language_hint, hints) if pcm is not None else ""
+        if pcm is None or (job is not None and job.dropped):  # dropped while it waited for the lock
+            return ""
+        _model.job = job
+        try:
+            return _model.transcribe(pcm, rate, language_hint, hints)
+        finally:
+            _model.job = None
 
 
 def preload(spec: str) -> None:
@@ -669,6 +728,11 @@ class LocalTranscription:
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint, self.hints)
+        job = Job()
+        try:
+            text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint, self.hints, job)
+        except asyncio.CancelledError:
+            job.drop()  # cancelling the await alone leaves the thread working
+            raise
         self.last_ms = (time.perf_counter() - t0) * 1000
         return text
