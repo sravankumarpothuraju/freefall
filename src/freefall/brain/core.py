@@ -279,6 +279,9 @@ class Core:
         self.tried: set[tuple[str, str]] = set()
         self.unchecked = False
         self.frame = None
+        self.idle = False  # the last action did nothing
+        self.problem = ""  # the last action failed
+        self.states: list[dict] = []  # of the app now in front, since the last `open`
 
     def ask_text(self, request: str, state: dict) -> str:
         out = []
@@ -352,6 +355,12 @@ class Core:
                     return Outcome("refused", "Okay, I left it."), state, moved, ""
                 after = got.get("state") or state
                 changed = diff(state, after)
+                if line.verb == "open" or after["app"] != state["app"]:
+                    self.states = []
+                else:
+                    self.states.append(state)
+                if got.get("ok") and (changed or line.verb in ("open", "window")):
+                    self.idle, self.problem = False, ""
                 state = after
                 moved = moved or bool(changed)
                 self.unchecked = bool(got.get("unchecked"))
@@ -360,6 +369,7 @@ class Core:
                     if error == "stopped":
                         return Outcome("refused", "Stopped."), state, moved, ""
                     self.tried.add(key)
+                    self.problem = _plain(error)
                     self.steps.append(f"{line.raw} -> failed: {error}")
                     return None, state, moved, _plain(error)
                 if changed:
@@ -369,6 +379,7 @@ class Core:
                     self.steps.append(f"{line.raw} -> " + ("sent, but the app shows no result" if self.unchecked else "it is so"))
                 else:
                     self.tried.add(key)
+                    self.idle = True
                     self.steps.append(f"{line.raw} -> nothing changed on the screen")
                     return None, state, moved, "Nothing changed on the screen."
         finally:
@@ -400,6 +411,9 @@ class Core:
         if line.verb == "cant":
             return Outcome("cant", line.text or "I can't do that here."), state
         if line.verb == "done_if":
+            # "Gone" only means something if it was there to begin with.
+            if line.gone and not any(has(s, line.text) for s in [*self.states, state]):
+                return None, state
             for _ in range(6):
                 if has(state, line.text) != line.gone:
                     return Outcome("done", "Done."), state
@@ -407,6 +421,10 @@ class Core:
                 got = await self.step(None, None)
                 state = (got or {}).get("state") or state
             return None, state
+        if self.problem:
+            return Outcome("failed", f"I could not do all of it. {self.problem}"[:300]), state
+        if self.idle:
+            return Outcome("done", "I did it, but nothing changed on screen, so I can't confirm it."), state
         if line.text:
             return Outcome("done", line.text), state
         return Outcome("done", "Done, but I could not check it." if self.unchecked else "Done."), state

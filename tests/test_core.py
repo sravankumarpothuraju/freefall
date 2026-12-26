@@ -156,6 +156,30 @@ def test_done_if_waits_for_the_words(monkeypatch):
     assert out.status == "cant"
 
 
+def test_gone_is_no_proof_for_words_that_were_never_there():
+    mac = Mac()
+    c = core(mac, [['done_if "Report.pdf" gone'], ['done_if "Report.pdf" gone']])
+    assert run(c).status == "failed"
+
+
+def test_done_after_a_step_that_changed_nothing_says_so():
+    mac = Mac({})
+    c = core(mac, [['keys "cmd+s"\ndone'], ["done"]])
+    assert "can't confirm" in run(c).text
+
+
+def test_done_after_a_failed_step_is_not_done():
+    mac = Mac({"error": "#7 is not a text box"})
+    c = core(mac, [['type "hi" #7'], ["done"]])
+    assert run(c).status == "failed"
+
+
+def test_another_app_in_front_is_not_proof_something_is_gone():
+    mac = Mac({"app": "Calculator", "window": "Calculator", "elements": [], "text": None})
+    c = core(mac, [['menu "File > New"\ndone_if "Share" gone'], ['done_if "Share" gone'], ['done_if "Share" gone']])
+    assert run(c).status == "failed"
+
+
 def test_a_point_needs_a_look_first():
     mac = Mac({"window": "x"})
 

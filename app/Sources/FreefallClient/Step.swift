@@ -8,6 +8,15 @@ import FreefallCore
 final class CoreStepper {
     private let executor: Executor
     private var states: [Seen] = []
+    /// The question waiting for an answer, and what it was asked about.
+    private var asked: Asked?
+    private struct Asked: Equatable {
+        let what: String, pid: pid_t, window: AXUIElement?, context: String
+        static func == (a: Asked, b: Asked) -> Bool {
+            a.what == b.what && a.pid == b.pid && a.context == b.context
+                && (a.window.flatMap { w in b.window.map { CFEqual(w, $0) } } ?? (a.window == nil && b.window == nil))
+        }
+    }
     private var woken: Set<pid_t> = []
     private var menuCache: [pid_t: (at: Date, items: [MenuItem])] = [:]
     private var count = 0
@@ -446,10 +455,17 @@ final class CoreStepper {
             guard seen == nil || seen!.pid == pid else { throw Refused.failed("another app came to the front") }
             if Self.isVault(app, title: root.node(kAXFocusedWindowAttribute)?.title ?? "") { throw Refused.failed("this app holds passwords; the user must do it") }
         }
-        func gate(_ what: String, risk: Bool) throws {
+        // A yes is good once, for this question on this window and dialog.
+        func ask(_ what: String, risk: Bool, context: String) throws {
             guard risk || l.risky == true else { return }
-            if l.approved != what { throw Refused.ask(what) }
+            let w = root.node(kAXFocusedWindowAttribute)
+            let now = Asked(what: what, pid: pid, window: w?.element,
+                            context: (w?.attr(kAXDocumentAttribute) as? String ?? "") + "\n" + context)
+            let yes = l.approved == what && asked == now
+            asked = yes ? nil : now
+            if !yes { throw Refused.ask(what) }
         }
+        func gate(_ what: String, risk: Bool) throws { try ask(what, risk: risk, context: "") }
         func go() throws { if !alive() { throw Refused.failed("stopped") } }
 
         switch l.verb {
@@ -464,7 +480,7 @@ final class CoreStepper {
             let risk = !content && (StepRisk.word(in: own, dialog: inDialog) != nil
                 || (inDialog && !Self.isWayOut(own) && StepRisk.word(in: around, dialog: true) != nil)
                 || (inDialog && own.isEmpty && AXNode.pressRoles.contains(role)))
-            try gate("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk)
+            try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around)
             try go()
             if r.role.isEmpty == false, AXNode.textRoles.contains(r.role) {
                 if !node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
@@ -480,9 +496,16 @@ final class CoreStepper {
             return try menu(path, root: root, app: name, gate: gate, go: go)
 
         case "keys":
-            let keys = (l.keys ?? []).map { Keys.normalize($0) ?? $0 }
+            let keys = (l.keys ?? []).map { k -> String in
+                let n = Keys.normalize(k) ?? k
+                return Keys.isModifier(n) && n.hasPrefix("right") ? String(n.dropFirst(5)) : n
+            }
             guard !keys.isEmpty, keys.allSatisfy({ Keys.codes[$0] != nil }) else { throw Refused.failed("unknown key in \(l.keys ?? [])") }
             let ordered = keys.filter { Keys.isModifier($0) } + keys.filter { !Keys.isModifier($0) }
+            // One key at a time: the risk check reads one.
+            guard let main = ordered.last, keys.filter({ !Keys.isModifier($0) }).count == 1 else { throw Refused.failed("one key per line, with its modifiers") }
+            if Set(ordered).isDisjoint(with: ["cmd", "control"]), main.count == 1 || ["space", "delete", "forwarddelete"].contains(main),
+               let f = root.focused, f.isSecure { throw Refused.failed("a password field has focus; the user must type it") }
             let what = keyRisk(ordered, root: root, pid: pid, app: name)
             try gate(what.text, risk: what.risk)
             for _ in 0..<max(1, min(l.times ?? 1, 30)) {
@@ -499,6 +522,8 @@ final class CoreStepper {
             if let n = l.n {
                 let (node, _, _, _) = try element(n, seen)
                 guard !node.isSecure else { throw Refused.failed("that is a password field; the user must type it") }
+                // Clicking anything else would press it.
+                guard node.isText else { throw Refused.failed("#\(n) is not a text box; press it first if that is meant") }
                 try go()
                 node.set(kAXFocusedAttribute, kCFBooleanTrue)
                 Thread.sleep(forTimeInterval: 0.05)
@@ -611,6 +636,14 @@ final class CoreStepper {
         let mods = Set(keys.dropLast())
         let f = root.focused, r = f.flatMap(Read.init)
         let isText = r.map { AXNode.textRoles.contains($0.role) } ?? false
+        // Deleting selected lines is deleting, not typing, with or without modifiers.
+        if key == "delete" || key == "forwarddelete", isText, let field = f.map({ Executor.AXTextField($0) }),
+           let v = field.readValue(), let range = field.readRange(), NSMaxRange(range) <= (v as NSString).length {
+            let sel = (v as NSString).substring(with: range)
+            if sel.contains("\n"), !sel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return ("Press \(shown) in \(app) (deletes the selected lines)", true)
+            }
+        }
         if !mods.isDisjoint(with: ["cmd", "control", "option"]), key != "return" || !mods.isDisjoint(with: ["option", "control"]) {
             if let item = menuItem(for: keys, root, pid) {
                 let path = item.path.joined(separator: " > ")
@@ -704,7 +737,8 @@ final class CoreStepper {
             var items = parent.children.first?.children ?? []
             var titles = items.map(\.title)
             var hit = StepNames.find(part, in: titles)
-            if hit == .none || (wanted.count > 1 && items.isEmpty) {
+            // Pressing an item with no submenu would do what it says.
+            if full.count == 1 || !parent.children.isEmpty, hit == .none || (wanted.count > 1 && items.isEmpty) {
                 // Some menus are filled only when they open.
                 try go()
                 if full.count == 1 || opened != nil { parent.perform(kAXPressAction) } else { tops.first { $0.title == full[0] }?.perform(kAXPressAction); parent.perform(kAXPressAction) }
@@ -829,7 +863,9 @@ final class CoreStepper {
         // The lines it was written for must still be there.
         let check = to >= from ? from...to : max(1, from - 1)...max(1, from - 1)
         for n in check where old.count < n || now.count < n || old.line(n) != now.line(n) { throw Refused.failed("line \(n) changed meanwhile") }
-        try gate("Change lines \(from) to \(to)", false)
+        let deletes = l.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+            && to >= from && (from...to).contains { !now.line($0).trimmingCharacters(in: .whitespaces).isEmpty }
+        try gate(deletes && from == to ? "Delete line \(from)" : "\(deletes ? "Delete" : "Change") lines \(from) to \(to)", deletes)
         try go()
         guard l.text != nil else {
             let all = NSRange(location: now.starts[from - 1], length: now.range(to).upperBound - now.starts[from - 1])
@@ -957,20 +993,28 @@ final class CoreStepper {
         // Only a window on another desktop needs more than that.
         for _ in 0..<8 where !screenWindows().contains(where: { $0.pid == pid }) { Thread.sleep(forTimeInterval: 0.05) }
         if !screenWindows().contains(where: { $0.pid == pid }) { front(pid) }
+        let start = w.frame
         for _ in 0..<3 {
+            try go()
             w.move(want.origin)
+            try go()
             w.resize(want.size)
+            try go()
             w.move(want.origin)
             Thread.sleep(forTimeInterval: 0.08)
             if let f = w.frame, Self.near(f, want) { return true }
         }
         guard var f = w.frame else { return false }
         // An app may have a larger smallest size: keep it on the screen.
+        try go()
         if f.maxX > a.maxX + 2 || f.maxY > a.maxY + 2 {
             w.move(CGPoint(x: max(a.minX, min(f.minX, a.maxX - f.width)), y: max(a.minY, min(f.minY, a.maxY - f.height))))
             f = w.frame ?? f
         }
-        if f.width >= want.width - 25, f.height >= want.height - 25, a.insetBy(dx: -10, dy: -10).contains(f) { return true }
+        let at = CGPoint(x: max(a.minX, min(want.minX, a.maxX - f.width)), y: max(a.minY, min(want.minY, a.maxY - f.height)))
+        // Untouched is not placed; a changed window may keep a larger smallest size.
+        if f != start, f.width >= want.width - 25, f.height >= want.height - 25, abs(f.minX - at.x) <= 25, abs(f.minY - at.y) <= 25,
+           a.insetBy(dx: -10, dy: -10).contains(f) { return true }
         throw Refused.failed("the window stayed at \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))")
     }
 
