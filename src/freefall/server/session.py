@@ -491,7 +491,8 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.core_history = []  # (time, line) of earlier core requests
-        self.core_names = ""  # on the screen after the last request; in memory only
+        self.core_names = ""  # on the screen at the last look; in memory only
+        self.ahead = ("", -math.inf)  # a look for those names: its id, and when it was asked for
         self.also_heard = {}  # request -> the same sound read with those names in mind
         self.core_asked = None  # when the core's last request ended on a question
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
@@ -697,6 +698,19 @@ class Session:
                 asyncio.get_running_loop()
                 self.readying = asyncio.create_task(core_run.get_ready(self))
 
+    def look_ahead(self):
+        """The user starts to talk: the names on the screen now help the speech
+        model on this computer. Those of the last request can be of another page.
+        Nobody waits for the answer, and it is no part of a task."""
+        now = self.clock.now()
+        if (now - self.ahead[1] < 2 or self.turn_busy() or not local_speech.is_local(self.cfg.stt)
+                or not core_run.wanted(self, user=True, provider=None, mode=None)):
+            return
+        with suppress(RuntimeError):  # no event loop (unit tests)
+            loop = asyncio.get_running_loop()
+            self.ahead = ("ahead_" + uuid.uuid4().hex, now)
+            self.looking_ahead = loop.create_task(self.emit("core.step", query_id=self.ahead[0]))
+
     def media(self, msg):
         kind, ts, seq = HEADER.unpack_from(msg)
         if not math.isfinite(ts) or ts < 0:
@@ -726,6 +740,8 @@ class Session:
                 self.ready_core()
                 self.audio_busy = self.turn_busy()
                 self.audio_confirm = self.voice_confirm
+                if not self.audio_confirm:
+                    self.look_ahead()
             self.audio.extend(payload)
             return None if self.audio_confirm else self.feed_early(payload, seq)
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
@@ -868,7 +884,7 @@ class Session:
                 near=near,
                 request=part,
                 wake=WAKE_WRITTEN if wake else (),
-                names=self.core_names if core else "",
+                names=(lambda: self.core_names) if core else "",  # a look may still be under way
                 also=lambda text, found: self.hear_also(part(text), part(found)),
             )
         return stt
@@ -1574,6 +1590,9 @@ class Session:
                     await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
+            case "core.result" if str(d["query_id"]).startswith("ahead_"):
+                if d["query_id"] == self.ahead[0] and d.get("state"):
+                    self.core_names = core_run.names_on(d["state"])
             case "core.result":
                 self.resolve(d["query_id"], d)
             case "ax.result":

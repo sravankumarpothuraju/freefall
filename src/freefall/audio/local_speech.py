@@ -430,7 +430,7 @@ class Hints:
     wake: tuple[str, ...] = ()
     # Names on the screen, and who is told how the same sound reads with them in
     # mind: "Stop practice one." is "StockPracticeOne." beside such a class.
-    names: str = ""
+    names: str | Callable[[], str] = ""
     also: Callable[[str, str], None] | None = None
 
 
@@ -545,6 +545,25 @@ def names_like(text: str, names: str) -> list[str]:
     return [name for _, name in sorted(found, key=lambda x: -x[0])[:8]]
 
 
+def in_place(text: str, name: str) -> str:
+    """`text` with the name in the place of the words most like it. A name
+    much longer or shorter than those was not said: `text` stays."""
+    whole, words = "".join(re.findall(r"[a-z0-9]+", _said(name).lower())), text.split()
+    n, best, at = len(_said(name).split()), 0.0, (0, 0)
+    for size in range(max(1, n - 1), n + 2):
+        for i in range(len(words) - size + 1):
+            there = "".join(re.findall(r"[a-z0-9]+", "".join(words[i : i + size]).lower()))
+            if abs(len(there) - len(whole)) > 0.3 * len(whole):
+                continue
+            like = SequenceMatcher(None, whole, there, autojunk=False).ratio()
+            if like > best:
+                best, at = like, (i, i + size)
+    if best < NAME_LIKE:
+        return text
+    end = re.search(r"[.,?!]*$", words[at[1] - 1])[0]
+    return " ".join([*words[: at[0]], name + end, *words[at[1] :]])
+
+
 def _said(text: str) -> str:
     """A name in code as it is spoken: "StockPracticeOne" is "Stock practice one"."""
     return re.sub(r"(?<=[a-z0-9])[A-Z]", lambda m: " " + m[0].lower(), text)
@@ -558,25 +577,33 @@ def read_with_names(np, inner, last, text: str, hints: Hints, limit: int) -> Non
     """Never changes `text`: the reader of both, who sees the screen, judges."""
     if not text or not last or hints.also is None or not hints.names or len(text.split()) > NAME_WORDS:
         return
-    like = names_like(text, hints.names)
+    on_screen = hints.names() if callable(hints.names) else hints.names
+    like = names_like(text, on_screen)
     if not like:
         return
     decode, features, tokens, out = last
     start = [int(t) for t in tokens[0]]
     # The others show it what kind of words these are; the last ones count most.
-    rest = [n for n in (n.strip() for n in hints.names.split(",")) if n and n not in like]
+    rest = [n for n in (n.strip() for n in on_screen.split(",")) if n and n not in like]
     names = _whisper_ids(inner, " " + ", ".join([*rest, *reversed(like)]) + ".")[-NAME_TOKENS:]
     ids = [inner._tokens["<|startofprev|>"], *names, *start]
     again = decode(features, np.array([ids], dtype=np.int64), min(448, len(ids) + limit))[0][len(ids) :]
     found = clean_transcript(inner._decode_tokens(again).text)
-    if not found or looped(found) or found == text or bool(_NOT.search(found)) != bool(_NOT.search(text)):
-        return
-    if not (_word_set(found) - _word_set(text)) & _word_set(hints.names):
-        return  # no name of the screen in it that was not heard already
     fits = lambda ids: _likelihood(np, inner, features, start, ids)
-    spoken = [*_whisper_ids(inner, " " + _said(found)), inner._eos_token_id]
-    if fits(out[0][len(start) :]) - max(fits(again), fits(spoken)) <= NAME_GAP + len(_said(found).split()):
-        hints.also(text, found)
+    spoken = lambda t: fits([*_whisper_ids(inner, " " + _said(t)), inner._eos_token_id])
+    new = lambda t: t and t != text and bool(_NOT.search(t)) == bool(_NOT.search(text)) and (_word_set(t) - _word_set(text)) & _word_set(on_screen)
+    first = fits(out[0][len(start) :])
+    if new(found) and not looped(found):
+        if first - max(fits(again), spoken(found)) <= NAME_GAP + len(_said(found).split()):
+            hints.also(text, found)
+        return
+    if _word_set(found) != _word_set(text):
+        return
+    # It read the same again, as "open to some" sounds like "open two sum":
+    # then the names are weighed where they may have been said.
+    tried = [(spoken(t), t) for t in (in_place(text, name) for name in like[:3]) if new(t)]
+    if tried and first - max(tried)[0] <= NAME_GAP + len(text.split()):
+        hints.also(text, max(tried)[1])
 
 
 def by_sound(np, inner, last, text: str, hints: Hints) -> str:

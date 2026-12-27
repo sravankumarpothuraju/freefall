@@ -531,3 +531,31 @@ def test_the_second_reading_with_names_never_replaces_the_first(monkeypatch):
         written["named"] = other
         read()
     assert len(told) == 1
+
+
+@pytest.mark.parametrize(
+    "text, name, there",
+    [
+        ("Open to some.", "TwoSum", "Open TwoSum."), ("Click on Core Schedule, please.", "CourseSchedule", "Click on CourseSchedule, please."),
+        ("What is the total price?", "finalTotal", None), ("Stop the music.", "TwoSum", None), ("", "TwoSum", None),
+    ],
+)
+def test_a_name_stands_where_it_was_misheard(text, name, there):
+    assert local_speech.in_place(text, name) == (there or text)
+
+
+def test_the_same_sound_read_twice_is_weighed_with_the_name(monkeypatch):
+    """Dec 27: "open two sum" stayed "Open to some." with the names in mind too."""
+    np, told = pytest.importorskip("numpy"), []
+
+    class Inner:
+        _tokens, _eos_token_id = {"<|startofprev|>": 9}, 0
+        _decode_tokens = staticmethod(lambda ids: type("T", (), {"text": "Open to some."})())
+
+    monkeypatch.setattr(local_speech, "_whisper_ids", lambda inner, text: [5] * 40 if "," in text else [5] * 5)
+    decode = lambda features, ids, most: np.concatenate([ids, np.array([[1, 2, 3]])], axis=1)
+    hints = local_speech.Hints("x", settled=lambda t: True, command=lambda t: False, names=lambda: "TwoSum, Cart", also=lambda a, b: told.append((a, b)))
+    for score in (-10.0, -40.0):  # it sounds the same; nobody said it
+        monkeypatch.setattr(local_speech, "_likelihood", lambda np, inner, f, start, ids: score if len(ids) == 6 else -1.6)
+        local_speech.read_with_names(np, Inner(), [decode, None, np.array([[7, 8]]), np.array([[7, 8, 4, 4]])], "Open to some.", hints, 40)
+    assert told == [("Open to some.", "Open TwoSum.")]

@@ -434,3 +434,41 @@ def test_only_a_stop_is_taken_while_the_app_waits_and_a_task_runs(said, stops):
         await s.stop()
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------- names on the screen
+
+
+@pytest.mark.parametrize("case", ["request", "a task runs", "an answer", "cloud speech", "just looked"])
+def test_the_screen_is_looked_at_when_a_request_begins(case):
+    """The names for the speech model were those of the last request's screen."""
+
+    async def run():
+        s = session()
+        s.capabilities.add("core")
+        s.mode, s.local, s.core_names = "drive", False, "OldPage"
+        s.cfg.stt = "openai:x" if case == "cloud speech" else "whisper:small"
+        if case == "a task runs":
+            await running(s)
+        if case == "an answer":
+            s.voice_confirm = "pill"
+        if case == "just looked":
+            s.ahead = ("ahead_x", s.clock.now() - 1)
+        await s.receive(HEADER.pack(2, 0, 1) + voiced(100))
+        await s.receive(HEADER.pack(2, 0, 2) + voiced(100))
+        await asyncio.sleep(0)
+        looks = sent(s, "core.step")
+        assert len(looks) == (case == "request")
+        assert not s.pending  # nobody waits for it, so "Hey Freefall" and answers go on
+        if looks:
+            assert set(looks[0]) == {"query_id"}  # a look, never a step
+            state = {"window": "", "text": {"lines": ["class StockPracticeOne {"]}, "elements": []}
+            await s.receive(json.dumps({"type": "core.result", "data": {"query_id": "ahead_of_another_time", "ok": True, "state": state}}))
+            assert s.core_names == "OldPage"
+            hints = s.listener("whisper:small").hints
+            await s.receive(json.dumps({"type": "core.result", "data": {**looks[0], "ok": True, "state": state}}))
+            assert hints.names() == "StockPracticeOne"  # also for a reading that began before
+        if s.job:
+            s.job.cancel()
+
+    asyncio.run(run())
