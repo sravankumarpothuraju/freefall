@@ -184,6 +184,9 @@ public struct EchoWatch {
     private var silent: Set<UInt32> = []
     /// Open before anyone listened, or for long: the room tells what they are.
     private var unknown: Set<UInt32>?
+    /// Since when each app has the speakers open. A song may begin quietly.
+    private var since: [UInt32: TimeInterval] = [:]
+    static let quietStart: TimeInterval = 10
     private var cause: Set<UInt32> = []
     /// How loud the room is by itself, once it was heard without music.
     private var room = 0.0
@@ -193,7 +196,7 @@ public struct EchoWatch {
     static let steady = 0.06  // 3 dB
     static let loudestRoom = 0.35
     /// Somebody who talks pauses for a tenth of the time; a song does not.
-    static let longerThanTalk: TimeInterval = 30
+    static let longerThanTalk: TimeInterval = 15
 
     public init() {}
 
@@ -201,7 +204,9 @@ public struct EchoWatch {
     /// speaking. `playing`: the other apps that have the speakers open.
     /// `hears`: the sound is not taken out while on, so the room still tells
     /// whether the music can be heard, and nothing has to be looked at again.
-    public mutating func change(level: Double, now: TimeInterval, on: Bool, idle: Bool, hears: Bool = false,
+    /// `deafens`: nothing is listened to while on. Then an app that opens the
+    /// speakers is not enough: its sound has to be heard in the room.
+    public mutating func change(level: Double, now: TimeInterval, on: Bool, idle: Bool, hears: Bool = false, deafens: Bool = false,
                                 playing: () -> Set<UInt32>) -> Bool? {
         if !on || hears {
             recent.append((now, level))
@@ -212,13 +217,15 @@ public struct EchoWatch {
         let apps = playing()
         defer { last = apps }
         silent.formIntersection(apps)  // one that opens again may play now
+        since = Dictionary(uniqueKeysWithValues: apps.map { ($0, since[$0] ?? now) })
         guard !on else {
             let since = onSince ?? now
             if onSince == nil { (onSince, played, recent) = (now, now, []) }
             // The next app may take over before the first one stops.
             cause.formUnion(apps.subtracting(last).subtracting(silent))
             if !apps.isDisjoint(with: cause) { played = now }
-            if hears, learnRoom() || (low(3, share: 0.5) ?? 1) < quietHere {
+            // Between two words the room is heard, between two notes it is not.
+            if hears, learnRoom() || (low(3, share: 0.5) ?? 1) < quietHere || deafens && (low(5, share: 0.2) ?? 1) < quietHere {
                 silent.formUnion(apps)
                 unknown = []
                 return false
@@ -239,17 +246,19 @@ public struct EchoWatch {
         onSince = nil
         var open = unknown ?? apps
         open.formIntersection(apps)
+        if deafens { open.formUnion(apps.subtracting(silent)) }
         let still = learnRoom()
         // Between words the room is heard. Slowly up, so music does not become the room.
         if !still, let l = low(8, share: 0.1) { room = room == 0 ? min(l, 0.15) : min(l, room + 0.002) }
         if still || (low(2, share: 0.5) ?? 1) < quietHere {
-            silent.formUnion(open)
-            open = []
+            let judged = deafens ? open.filter { now - (since[$0] ?? now) >= Self.quietStart } : open
+            silent.formUnion(judged)
+            open.subtract(judged)
         }
         unknown = open
         // Twice in a row, so a short sound of an app does not count.
         cause = apps.intersection(last).subtracting(silent).subtracting(open)
-        if cause.isEmpty, !apps.isEmpty, (low(4, share: 0.1) ?? 0) >= loudHere, !open.isEmpty { cause = open }
+        if cause.isEmpty, !apps.isEmpty, (low(deafens ? 6 : 4, share: 0.1) ?? 0) >= loudHere, !open.isEmpty { cause = open }
         // Loud without a pause: a silent app is not silent any more.
         if cause.isEmpty, !apps.isEmpty, (low(Self.longerThanTalk, share: 0.1) ?? 0) >= loudHere { cause = apps }
         guard !cause.isEmpty else { return nil }

@@ -341,7 +341,7 @@ extension AppState {
         let byItself = (waitingForWake || handsFree) && answerID == nil && !micByHand
         if !playbackMuted(for: 0.5), let on = echoWatch.change(level: level, now: time, on: musicPlays,
                                                                idle: byItself || !utterance.pause.speechStarted,
-                                                               hears: !mic.removesEcho, playing: otherPlayers) {
+                                                               hears: !mic.removesEcho, deafens: byItself, playing: otherPlayers) {
             musicPlays = on
             // Only the loudness, never what was heard.
             Self.micLog.notice("music \(on ? "plays" : "stopped", privacy: .public), level \(level, format: .fixed(precision: 2), privacy: .public)")

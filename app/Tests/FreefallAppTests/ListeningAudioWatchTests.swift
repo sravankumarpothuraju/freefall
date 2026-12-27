@@ -1408,7 +1408,7 @@ private let quietPCM = Data(count: 1920)
     hear(quiet, 4)
     #expect(!s.musicPlays, "an app that is open without a sound")
     s.otherPlayers = { [5, 7] }
-    hear(loud, 4)
+    hear(loud, 8)  // it has to be heard for longer than a word
     #expect(s.musicPlays && !mic.removesEcho)
     s.dropWake()
     hear(loud, 400)

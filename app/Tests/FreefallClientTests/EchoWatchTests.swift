@@ -20,7 +20,7 @@ private func hear(_ w: inout EchoWatch, from: Double, seconds: Double, level: Do
     for i in 0..<Int(seconds * 25) {
         let now = from + Double(i) * 0.04
         let l = level + moves * sin(now * 5) + 0.01 * sin(now * 41)
-        if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, playing: { playing }) { on = next }
+        if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, deafens: true, playing: { playing }) { on = next }
     }
 }
 
@@ -37,7 +37,7 @@ private func hear(_ w: inout EchoWatch, from: Double, seconds: Double, level: Do
             hear(&w, from: 32 + Double(i), seconds: 1, level: 0.09, on: &on, playing: [7])
             #expect(!on)
         }
-        hear(&w, from: 92, seconds: 4, level: 0.45, moves: 0.15, on: &on, playing: [7, 1])
+        hear(&w, from: 92, seconds: 8, level: 0.45, moves: 0.15, on: &on, playing: [7, 1])
         #expect(on)
     }
 
@@ -51,7 +51,7 @@ private func hear(_ w: inout EchoWatch, from: Double, seconds: Double, level: Do
                 // Words of 0.8 s with 0.2 s between them, in a room that is not quiet.
                 let word = now.truncatingRemainder(dividingBy: 1) < 0.8
                 let l = (word ? 0.55 : 0.07) + 0.02 * sin(now * 41)
-                if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, playing: { [7] }) { on = next }
+                if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, deafens: true, playing: { [7] }) { on = next }
                 #expect(!on)
             }
         }
@@ -70,6 +70,42 @@ private func hear(_ w: inout EchoWatch, from: Double, seconds: Double, level: Do
         #expect(on)
     }
 
+    /// Dec 27: Chrome opened the speakers without a sound while the user said
+    /// "stop mic" again and again. It was not heard for 15 seconds.
+    @Test func anAppThatOpensWithoutASoundIsNotMusic() {
+        var w = EchoWatch(), on = false
+        hear(&w, from: 0, seconds: 10, level: 0.05, moves: 0.02, on: &on, playing: [7])
+        for i in 0..<Int(20 * 25) {
+            let now = 10 + Double(i) * 0.04
+            let word = now.truncatingRemainder(dividingBy: 2) < 0.9
+            let l = (word ? 0.5 : 0.05) + 0.02 * sin(now * 41)
+            if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, deafens: true, playing: { [7, 9] }) { on = next }
+            #expect(!on)
+        }
+    }
+
+    @Test func aSongThatBeginsQuietlyIsMusicOnceItIsHeard() {
+        var w = EchoWatch(), on = false
+        hear(&w, from: 0, seconds: 20, level: 0.05, moves: 0.02, on: &on, playing: [7])
+        hear(&w, from: 20, seconds: 5, level: 0.06, moves: 0.02, on: &on, playing: [7, 1])
+        hear(&w, from: 25, seconds: 8, level: 0.45, moves: 0.15, on: &on, playing: [7, 1])
+        #expect(on)
+    }
+
+    /// Should it be wrong all the same, the room between the words ends it.
+    @Test func wordsEndAWrongGuess() {
+        var w = EchoWatch(), on = false
+        hear(&w, from: 0, seconds: 10, level: 0.05, moves: 0.02, on: &on, playing: [7])
+        hear(&w, from: 10, seconds: 8, level: 0.5, moves: 0.1, on: &on, playing: [7, 9])
+        #expect(on)
+        for i in 0..<Int(7 * 25) {
+            let now = 18 + Double(i) * 0.04
+            let l = now.truncatingRemainder(dividingBy: 2) < 1.2 ? 0.5 : 0.05
+            if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, deafens: true, playing: { [7, 9] }) { on = next }
+        }
+        #expect(!on)
+    }
+
     @Test func aFanIsNotMusic() {
         var w = EchoWatch(), on = false
         hear(&w, from: 0, seconds: 8, level: 0.12, on: &on, playing: [7])
@@ -82,7 +118,7 @@ private func hear(_ w: inout EchoWatch, from: Double, seconds: Double, level: Do
         var w = EchoWatch(), on = false
         hear(&w, from: 0, seconds: 20, level: 0.45, moves: 0.15, on: &on, playing: [1])
         hear(&w, from: 20, seconds: 5, level: 0.45, moves: 0.15, on: &on, playing: [1, 2])
-        hear(&w, from: 25, seconds: 5, level: 0.45, moves: 0.15, on: &on, playing: [2])
+        hear(&w, from: 25, seconds: 9, level: 0.45, moves: 0.15, on: &on, playing: [2])
         #expect(on)
     }
 
