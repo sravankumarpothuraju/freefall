@@ -2068,7 +2068,7 @@ final class CoreStepper {
         guard let f = root.focused else { throw Refused.failed("nothing has focus") }
         guard !was.isSecure, !f.isSecure else { throw Refused.failed("that is a password field") }
         if !CFEqual(f.element, was.element) {
-            guard f.isText, f.role == was.role, f.label == was.label, f.title == was.title else { throw Refused.failed("the focus moved to something else") }
+            guard f.isText, f.role == was.role, f.isPage(with: was) || f.label == was.label, f.title == was.title else { throw Refused.failed("the focus moved to something else") }
         }
         let (field, skewed) = Executor.AXTextField.ofPage(f)
         guard let value = field.readValue() else { throw Refused.failed("the text can not be read") }
@@ -2160,7 +2160,7 @@ final class CoreStepper {
         func now() -> NSRange? { field.readRange() }
         if now() == want { return true }
         if field.setRange(want) {
-            for _ in 0..<6 {
+            for _ in 0..<10 {
                 guard alive() else { return false }
                 if now() == want { return true }
                 Thread.sleep(forTimeInterval: 0.03)

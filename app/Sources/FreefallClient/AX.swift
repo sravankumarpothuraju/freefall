@@ -30,7 +30,28 @@ public struct AXNode: CustomStringConvertible {
     public var title: String { string(kAXTitleAttribute) ?? "" }
     public var identifier: String { string(kAXIdentifierAttribute) ?? "" }
     public var label: String { string(kAXDescriptionAttribute) ?? "" }
-    public var value: String? { string(kAXValueAttribute) }
+    public var value: String? {
+        let own = string(kAXValueAttribute)
+        guard let own, role == "AXTextArea", let all = pages(own), !all.isEmpty else { return own }
+        return all.map { $0.string(kAXValueAttribute) ?? "" }.joined()
+    }
+
+    /// A document that shows each page as a text of its own is one text: the
+    /// places in it count from its beginning, not from that of the page.
+    /// Nil where each part tells of the whole text already.
+    func pages(_ own: String) -> [AXNode]? {
+        guard let raw = attr("AXSharedCharacterRange"), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var r = CFRange()
+        guard AXValueGetValue(raw as! AXValue, .cfRange, &r), r.length == own.utf16.count else { return nil }
+        guard let all = attr("AXSharedTextUIElements") as? [AXUIElement], (2...500).contains(all.count) else { return nil }
+        return all.map(AXNode.init)
+    }
+
+    /// Two pages of one document.
+    func isPage(with other: AXNode) -> Bool {
+        guard role == "AXTextArea", let all = attr("AXSharedTextUIElements") as? [AXUIElement], all.count > 1 else { return false }
+        return all.contains { CFEqual($0, other.element) }
+    }
     public var enabled: Bool { (attr(kAXEnabledAttribute) as? Bool) ?? true }
     public var pid: pid_t {
         var p: pid_t = 0

@@ -711,10 +711,19 @@ public final class Executor {
             isSettable = { node.isSettable($0) }
             set = { node.set($0, $1 as CFString) }
             summary = { node.summary }
-            readRange = {
+            func selected(_ node: AXNode) -> CFRange? {
                 guard let raw = node.attr(kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
                 var r = CFRange()
-                guard AXValueGetValue(raw as! AXValue, .cfRange, &r) else { return nil }
+                return AXValueGetValue(raw as! AXValue, .cfRange, &r) ? r : nil
+            }
+            readRange = {
+                guard var r = selected(node) else { return nil }
+                if r.location >= NSNotFound {
+                    // The selection is on another page of the same document.
+                    guard let all = node.string(kAXValueAttribute).flatMap(node.pages),
+                          let on = all.lazy.compactMap(selected).first(where: { $0.location < NSNotFound }) else { return nil }
+                    r = on
+                }
                 return NSRange(location: r.location, length: r.length)
             }
             setRange = { range in
