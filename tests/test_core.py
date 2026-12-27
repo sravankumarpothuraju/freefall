@@ -1407,3 +1407,23 @@ def test_the_real_reason_is_told_when_the_same_step_is_tried_again():
     c = core(mac, [['press #1 "Share"\n']] * 6)
     out = run(c)
     assert out.status == "failed" and "only the user can answer" in out.text
+
+
+def test_an_answer_can_begin_with_a_title_in_quotes():
+    line = parse('done "Kafka for Beginners" by Nana has the most views, at 1.2M.')
+    assert line.ends and line.text == '"Kafka for Beginners" by Nana has the most views, at 1.2M.'
+    assert parse('done "All set."').text == "All set."
+    with pytest.raises(BadLine):
+        parse('done "x" y')
+
+
+def test_a_dialog_that_closes_nothing_off_says_so():
+    state = {"id": "s1", "app": "Browser", "layer": "dialog", "layer_text": "New message", "elements": [{"n": 1, "role": "button", "name": "Send"}, {"n": 2, "role": "link", "name": "Rent"}]}
+    assert "beside" not in show(state)
+    assert "(the page beside it, from #2 on, can be used too)" in show({**state, "beside": 2})
+
+
+@pytest.mark.parametrize("words, gone", [("", False), (" appears", False), (" is on", False), (" is shown.", False), (" gone", True), (" disappears", True), (" is closed", True), (" is not shown", True)])
+def test_done_if_in_other_words(words, gone):
+    line = parse('done_if "Show pictures"' + words)
+    assert (line.verb, line.text, line.gone) == ("done_if", "Show pictures", gone)

@@ -1325,6 +1325,11 @@ public final class Executor {
         if inside(AXNode.anywhere(at: p)) { return true }
         guard let hit = app.element(at: p) else { return false }
         if inside(hit) { return true }
+        // The link of a card lies over its title: who presses the title means the link.
+        if node.isInPage, let link = hit.role == "AXLink" ? hit : hit.parent.flatMap({ $0.role == "AXLink" ? $0 : nil }) {
+            let words = node.words
+            if words.count > 3, link.words.contains(words) { return true }
+        }
         // A date field answers for its day, month and year. A click in a field
         // only puts the caret there.
         if hit.role.hasSuffix("Field"), hit.holds(node), inside(hit.smallest(at: p)) { return true }

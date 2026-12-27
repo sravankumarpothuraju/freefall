@@ -197,10 +197,13 @@ def parse(raw: str) -> Line:
         return Line(raw.strip(), "note", text=_unquote(m[1]))
     if s in ("look", "read"):
         return line(s)
-    if m := re.fullmatch(rf"done_if {_STR}(?:\s+(appears|gone))?", s):
-        return Line(raw.strip(), "done_if", text=_unquote(m[1]), gone=m[2] == "gone")
+    if m := re.fullmatch(rf"done_if {_STR}(?:\s+([\w ]{{1,40}}))?\.?", s):  # "is on", "is shown": looked at like any done
+        return Line(raw.strip(), "done_if", text=_unquote(m[1]), gone=bool(re.search(r"\b(?:gone|disappears?|closes|closed|not)\b", m[2] or "")))
     if m := re.fullmatch(rf"(done|ask|cant)(?:\s+{_STR}(?:\s+\([^()]*\))?)?", s, re.S):
         return Line(raw.strip(), m[1], text=_unquote(m[2] or ""))
+    # An answer that begins with a title in quotes: `done "Kafka in Minutes" by Nana is the longest`.
+    if (m := re.fullmatch(rf"(done|ask|cant)\s+({_STR}\s+\w[^|]*)", s, re.S)) and len(m[2].split()) > 3:
+        return Line(raw.strip(), m[1], text=_unquote(m[2]))
     raise BadLine("not one of the tools, or written differently")
 
 
@@ -320,7 +323,8 @@ def show(state: dict) -> str:
             # After the last line break. To delete "the last line" there did nothing (Dec 27).
             out[-1] = f"{last}| (the end of the text; its last line is {last - 1})"
     if state.get("layer"):
-        out.append(f"OPEN ON TOP: a {_flat(state['layer'])}" + (f" saying {_q(state['layer_text'])}" if state.get("layer_text") else ""))
+        out.append(f"OPEN ON TOP: a {_flat(state['layer'])}" + (f" saying {_q(state['layer_text'])}" if state.get("layer_text") else "")
+                   + (f"\n(the page beside it, from #{state['beside']} on, can be used too)" if state.get("beside") else ""))
     if els := state.get("elements"):
         out.append("ELEMENTS:")
         out += [_element(e) for e in els]
@@ -1126,8 +1130,8 @@ class Core:
         told = self.blind and not proof and self.said(state, self.request)
         # Several lines, and the screen is as it was before them: a search that found nothing, for one.
         back = self.blind and line.verb == "done" and len(self.did) > 2 and not diff(batch, state)
-        # A window that waits for a choice is not the end, unless opening it was all.
-        waits = state.get("layer") in ("sheet", "dialog") and line.verb == "done" and not line.text and state["layer"]
+        # A window that waits for a choice is not the end, unless opening it was all. One that closes nothing off does not wait.
+        waits = state.get("layer") in ("sheet", "dialog") and line.verb == "done" and not line.text and not state.get("beside") and state["layer"]
         if self.blind and (menu or told or back or waits or self.winding >= WINDING or self.stumbled and not proof) and not (self.left or self.problem):
             self.left = True
             self.unseen = (f"the page says now: {_q(told[:200])}. " if told else "") + ("the screen is just as it was before your lines. " if back else "") + (f"the {waits} is still open and waits. " if waits else "") + "you wrote done before you saw this STATE. Compare it with the request: done only if the request itself is done, not a step on the way; otherwise go on, or say cant with what is missing", "I could not see that it is done."

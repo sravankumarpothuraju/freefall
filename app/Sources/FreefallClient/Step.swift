@@ -288,7 +288,7 @@ final class CoreStepper {
         wake(root, pid)
         if let window { rouse(window, root) }
 
-        let focus = root.focused
+        let focus = root.typing
         var lines: StepLines?
         if let focus, let r = Read(focus) {
             let secure = focus.isSecure
@@ -318,6 +318,15 @@ final class CoreStepper {
                 state.layer_text = text.isEmpty ? nil : text
             }
             walk(top.node, bounds: nil, dialog: top.layer != "menu", focus: focus, into: &state, nodes: &nodes)
+            // A draft or a list of offers in a page calls itself a dialog and closes nothing off.
+            if top.layer == "dialog", let window, let page = Self.page(beside: top.node, window, root) {
+                let first = state.elements.count + 1, ends = (state.above, state.below, state.left, state.right)
+                walk(page, bounds: window.frame, dialog: false, focus: focus, without: top.node, into: &state, nodes: &nodes)
+                let both = { (a: [Int]?, b: [Int]?) in a == nil ? b : Set((a ?? []) + (b ?? [])).sorted() }
+                state.above = both(ends.0, state.above); state.below = both(ends.1, state.below)
+                state.left = both(ends.2, state.left); state.right = both(ends.3, state.right)
+                if state.elements.count >= first { state.beside = first }
+            }
         } else if let window {
             walk(window, bounds: window.frame, dialog: false, focus: focus, into: &state, nodes: &nodes)
             // The sheet in use can hang from its cell before the window tells of it.
@@ -504,7 +513,32 @@ final class CoreStepper {
         state.right = right.isEmpty ? nil : right
     }
 
-    private func walk(_ start: AXNode, bounds: CGRect?, dialog: Bool, focus: AXNode?, into state: inout CoreState,
+    /// The page around a dialog, when the links and buttons beside the dialog
+    /// can be clicked. Under a cover they can not.
+    private static func page(beside dialog: AXNode, _ window: AXNode, _ root: AXNode) -> AXNode? {
+        var at = dialog.parent, page: AXNode?
+        for _ in 0..<60 {
+            guard let n = at else { break }
+            if n.role == "AXWebArea" { page = n }
+            at = n.parent
+        }
+        guard let page, let own = dialog.frame, let sight = window.frame.flatMap({ w in page.frame.map { $0.intersection(w) } }), !sight.isNull else { return nil }
+        let ask: [String: Any] = ["AXSearchKey": ["AXLinkSearchKey", "AXButtonSearchKey", "AXTextFieldSearchKey", "AXCheckBoxSearchKey"],
+                                  "AXResultsLimit": 60, "AXDirection": "AXDirectionNext", "AXVisibleOnly": true, "AXImmediateDescendantsOnly": false]
+        var out: AnyObject?
+        guard AXUIElementCopyParameterizedAttributeValue(page.element, "AXUIElementsForSearchPredicate" as CFString, ask as CFDictionary, &out) == .success,
+              let all = out as? [AXUIElement] else { return nil }
+        var free = 0, tried = 0
+        for n in all.map(AXNode.init) where tried < 7 {
+            guard let f = n.frame, f.width > 3, f.height > 3, case let p = CGPoint(x: f.midX, y: f.midY),
+                  sight.contains(p), !own.contains(p), !dialog.holds(n) else { continue }
+            tried += 1
+            if let hit = root.element(at: p), hit.isRelated(to: n) { free += 1 }
+        }
+        return free * 2 > tried ? page : nil
+    }
+
+    private func walk(_ start: AXNode, bounds: CGRect?, dialog: Bool, focus: AXNode?, without: AXNode? = nil, into state: inout CoreState,
                       nodes: inout [Int: (node: AXNode, role: String, name: String, inDialog: Bool)]) {
         var stack: [(AXNode, String, Bool)] = [(start, "", dialog)]
         var seen = 0
@@ -533,6 +567,7 @@ final class CoreStepper {
             // A list of countries is longer than a screen, and every choice counts.
             if seen >= 3000 || state.elements.count >= (state.layer == "menu" ? 400 : 170) || Date() > deadline { state.more = true; break }
             seen += 1
+            if let without, CFEqual(n.element, without.element) { continue }
             guard let r = Read(n), !r.role.isEmpty else { continue }
             if let f = r.frame, let b = bounds, f.width > 0, f.height > 0, !f.intersects(b) {
                 if f.height > 4, f.width > 4, f.minX < b.maxX, f.maxX > b.minX {
@@ -1298,7 +1333,7 @@ final class CoreStepper {
             // One key at a time: the risk check reads one.
             guard let main = ordered.last, keys.filter({ !Keys.isModifier($0) }).count == 1 else { throw Refused.failed("one key per line, with its modifiers") }
             if Set(ordered).isDisjoint(with: ["cmd", "control"]), main.count == 1 || ["space", "delete", "forwarddelete"].contains(main),
-               let f = root.focused, f.isSecure { throw Refused.failed("a password field has focus; the user must type it") }
+               let f = root.typing, f.isSecure { throw Refused.failed("a password field has focus; the user must type it") }
             // Finder: it always runs. Asking the user for a quit that can not be is worse than saying so.
             if ordered == ["cmd", "q"], let bar = root.node(kAXMenuBarAttribute), bar.children.count > 2, menuShortcut(ordered, root, pid) == nil {
                 throw Refused.failed("\(name) has no Quit; close or minimize its windows")
@@ -1343,17 +1378,17 @@ final class CoreStepper {
                 let was = root.focused
                 if was?.isRelated(to: node) != true { node.set(kAXFocusedAttribute, kCFBooleanTrue) }
                 try pause(0.05)
-                if root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
+                if root.typing.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
                 // The click may open another box (a search field); the box from before is the wrong one.
                 func arrived() -> Bool {
-                    guard let f = root.focused else { return false }
+                    guard let f = root.typing else { return false }
                     return f.isRelated(to: node) || was.map { !CFEqual($0.element, f.element) } ?? true
                 }
                 for _ in 0..<12 where !arrived() { try pause(0.05) }
                 guard arrived() else { throw Refused.failed("#\(n) did not take the focus, so nothing was typed") }
                 // One line is filled in anew. The caret of a click stands somewhere in the
                 // old words, and an address became two.
-                if !number, let f = root.focused, f.role != "AXTextArea", !f.isSecure, let old = f.value, !old.isEmpty {
+                if !number, let f = root.typing, f.role != "AXTextArea", !f.isSecure, let old = f.value, !old.isEmpty {
                     let field = Executor.AXTextField(f), all = NSRange(location: 0, length: old.utf16.count)
                     if !field.setRange(all) || { Thread.sleep(forTimeInterval: 0.03); return field.readRange() != all }() {
                         try go()
@@ -1760,7 +1795,7 @@ final class CoreStepper {
     private func plainKeyRisk(_ keys: [String], root: AXNode, pid: pid_t, app: String) -> (text: String, risk: Bool) {
         let shown = keys.joined(separator: "+"), key = keys.last ?? ""
         let mods = Set(keys.dropLast())
-        let f = root.focused, r = f.flatMap(Read.init)
+        let f = root.typing, r = f.flatMap(Read.init)
         let isText = r.map { AXNode.textRoles.contains($0.role) } ?? false
         // Deleting selected lines is deleting, not typing, with or without modifiers.
         if key == "delete" || key == "forwarddelete", isText, let field = f.map({ Executor.AXTextField.ofPage($0).field }),
@@ -1965,7 +2000,7 @@ final class CoreStepper {
     }
 
     private func type(_ text: String, root: AXNode, pid: pid_t, risky: CoreLine, app: String, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
-        guard let f = root.focused, let r = Read(f) else {
+        guard let f = root.typing, let r = Read(f) else {
             throw Refused.failed("nothing has focus, so nothing was typed")
         }
         let isText = AXNode.textRoles.contains(r.role)
@@ -1986,7 +2021,7 @@ final class CoreStepper {
         try go()
         if many || text.utf16.count > 120 {
             try paste(text, go: go, most: before?.isEmpty == false ? 1.5 : 0.7) {
-                let at = root.focused ?? f
+                let at = root.typing ?? f
                 return at.value != before && Self.holds(at, text)
             }
         } else {
@@ -1996,7 +2031,7 @@ final class CoreStepper {
         guard let before else { return !isText }
         for i in 0...20 {
             if i > 0 { try pause(0.04) }
-            let at = root.focused ?? f
+            let at = root.typing ?? f
             // Written over the same words: nothing to see, and right.
             if at.value != before || StepNames.plain(before) == StepNames.plain(text), Self.holds(at, text) { return true }
         }

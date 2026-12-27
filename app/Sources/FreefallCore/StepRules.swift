@@ -126,6 +126,8 @@ public struct CoreState: Codable, Equatable, Sendable {
     /// menu, sheet, dialog, popover: only its elements are listed then.
     public var layer: String?
     public var layer_text: String?
+    /// The first element of the page that lies free beside the dialog.
+    public var beside: Int?
     public var elements: [CoreElement]
     public var more: Bool?
     /// A list goes on out of sight after (before) these elements; 0 is the page itself.

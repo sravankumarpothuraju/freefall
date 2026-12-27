@@ -74,6 +74,31 @@ public struct AXNode: CustomStringConvertible {
         return AXNode(v as! AXUIElement)
     }
 
+    /// What the keys go to. In a page, a box with a list of offers leaves the
+    /// focus to the line that is lit in the list, and says which list is its own.
+    var typing: AXNode? {
+        guard let f = focused else { return nil }
+        guard !f.isText, f.isInPage else { return f }
+        var near = [f], at = f.parent, page: AXNode?
+        for _ in 0..<60 {
+            guard let n = at else { break }
+            if near.count < 9 { near.append(n) }
+            if n.role == "AXWebArea" { page = n }
+            at = n.parent
+        }
+        guard let page, near.contains(where: { ["AXList", "AXTable", "AXOutline", "AXMenu"].contains($0.role) }) else { return f }
+        let ask: [String: Any] = ["AXSearchKey": "AXTextFieldSearchKey", "AXResultsLimit": 40, "AXDirection": "AXDirectionNext",
+                                  "AXVisibleOnly": false, "AXImmediateDescendantsOnly": false]
+        var out: AnyObject?
+        guard AXUIElementCopyParameterizedAttributeValue(page.element, "AXUIElementsForSearchPredicate" as CFString, ask as CFDictionary, &out) == .success,
+              let boxes = out as? [AXUIElement] else { return f }
+        return boxes.map(AXNode.init).first { box in
+            guard box.isText, (box.attr(kAXExpandedAttribute) as? NSNumber)?.boolValue == true,
+                  let own = box.attr(kAXLinkedUIElementsAttribute) as? [AXUIElement] else { return false }
+            return own.contains { list in near.contains { CFEqual($0.element, list) } }
+        } ?? f
+    }
+
     public var windows: [AXNode] {
         guard let arr = attr(kAXWindowsAttribute) as? [AXUIElement] else { return [] }
         return arr.map(AXNode.init)
@@ -332,6 +357,11 @@ public struct AXNode: CustomStringConvertible {
         func words(_ n: AXNode) -> String { n.title.isEmpty ? n.attr(kAXDescriptionAttribute) as? String ?? "" : n.title }
         let mine = words(self)
         return !mine.isEmpty && mine == words(other)
+    }
+
+    /// Its name, else its text, for comparing.
+    var words: String {
+        [title, label, value ?? ""].first { !$0.isEmpty }.map { $0.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") } ?? ""
     }
 
     /// Whether something inside it that can be pressed by itself is at `p`.
