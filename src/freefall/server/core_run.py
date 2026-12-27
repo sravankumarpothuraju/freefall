@@ -13,7 +13,7 @@ from .. import apps
 from ..audio.stt import voice_stays_local
 from ..brain.core import SYSTEM, Core, Outcome
 from ..providers import chatgpt, get_provider
-from ..providers.backup import BackupProvider
+from ..providers.backup import BackupProvider, next_up
 from ..providers.base import ReplyCut
 from ..safety.acting import AgentActing, acting
 from ..types import Message
@@ -220,6 +220,7 @@ class CoreRun:
         core = Core(self.step, self.think, self.approve, self.picture, self.log, self.history(), notes)
         core.also = self.s.also_heard.pop(normalized(self.t.title), "")
         core.apps = apps.meant(self.t.title)
+        core.easily_led = lambda: next_up(self.s.cfg).startswith("ollama:")
         t0 = time.perf_counter()
         out = Outcome("stopped")
         try:
