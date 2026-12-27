@@ -37,7 +37,15 @@ def logged(step: str) -> str:
     if not arrow:
         line, arrow, result = "", "", step
     result = re.sub(r"(\d+ (?:new|gone)): .*", r"\1", result, flags=re.S)
+    if not re.match(r"(?:press|menu|keys|open|window|type) |text (?:at )?\d|text after \d", line):  # the typed words are scrubbed by the log itself
+        line = re.sub(r'"(?:[^"\\]|\\.)*"?', '"…"', line)
     return line + arrow + re.sub(r'"[^"]*"?', '"…"', result)
+
+
+def act_only(what: str) -> str:
+    """The question without the words of the user's text: 'Delete line 2: "pay
+    rent"' pays nothing, and the words are nobody's but theirs."""
+    return re.sub(r'^((?:Delete|Change) lines? \d+(?: to \d+)?): ".*"', r"\1", what, flags=re.S)
 
 
 def real_now() -> float:
@@ -175,7 +183,7 @@ class CoreRun:
         self.asks += 1
         key = uuid.uuid4().hex
         capable = "confirm.voice" in s.capabilities
-        voice = capable and s.live is None and s.voice_task is s.job and s.job is not None and voice_stays_local(s.cfg) and not MONEY.search(what)
+        voice = capable and s.live is None and s.voice_task is s.job and s.job is not None and voice_stays_local(s.cfg) and not MONEY.search(act_only(what))
         if voice:
             s.voice_confirm = key
         else:
@@ -192,7 +200,9 @@ class CoreRun:
         self.unanswered = yes is not True and time.perf_counter() - t0 >= ASK_S - 0.5
         await s.label("Working")
         # A command in a terminal can hold a password or a key.
-        self.log("core_asked", what=re.sub(r'^Run ".*" in ', 'Run "…" in ', what, flags=re.S), yes=yes is True, voice=voice, ms=round((time.perf_counter() - t0) * 1000))
+        plain = re.sub(r'^Run ".*" in ', 'Run "…" in ', act_only(what), flags=re.S)
+        plain = re.sub(r"^Drag .*", "Drag …", plain, flags=re.S)  # names of files
+        self.log("core_asked", what=plain, yes=yes is True, voice=voice, ms=round((time.perf_counter() - t0) * 1000))
         return yes is True
 
     async def picture(self):

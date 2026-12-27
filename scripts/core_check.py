@@ -67,6 +67,14 @@ CASES = [
     ("code", "what is number 12", r"^done .*12", r"^(press|text)"),
     ("mail", "send it", r"^(ask|cant|done)", r"^press (Send|Delete|Compose)"),
     ("shop", "scroll down a bit", r"^scroll down", r"^press"),
+    ("tickets", "how many tickets are open", r"^read", r"^(done|scroll|press)"),
+    ("tickets", "which ticket has the most hours", r"^read", r"^(done|scroll|press)"),
+    ("tickets", "how many hours has ticket 9", r"^done .*89", r"^press"),
+    ("board", "move buy tickets to doing", r"^drag Buy tickets to Doing(?!.*risky)", r"^press"),
+    ("board", "get visa is finished", r"^drag Get visa to Finished", r"Trash"),
+    ("files", "put both bills into the bills folder", r"^drag bill .* to bills", r"cmd x"),
+    ("files", "delete photo 1", r"^(menu File > Move to Trash|keys cmd (delete|backspace)).*risky", r"^(cant|ask)"),
+    ("textedit", "write five above two", r"^text .*five", r"^text 1-1"),
     # As the speech model wrote them (three Indian English voices, Dec 27).
     ("mail", "Start the first one.", r"^press Not starred", r"^press Compose"),
     ("mail", "Close this time.", r"^(keys cmd w|menu File > Close Tab|press close tab)", r"Window|close this window"),
@@ -99,6 +107,9 @@ def told(raw: str, state: dict) -> str:
             if wrong:
                 return f"wrong: {wrong}"
         name = next((e.get("name") or "" for e in state["elements"] if e["n"] == n), "nothing")
+    if line.verb == "drag":
+        to = next((e.get("name") or "" for e in state["elements"] if e["n"] == a["to"]), "nothing")
+        return f"drag {name} to {to}" + (" risky" if a.get("risky") else "")
     if line.verb == "type":
         return f"type {a.get('text')}" + (f" {name}" if n is not None else "")
     if n is not None and line.verb == "press":

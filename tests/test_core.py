@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from freefall.brain.core import BadLine, Core, carries, diff, elsewhere, lines, meant, numbered_as, ordered, parse, show, show_menus
+from freefall.brain.core import BadLine, Core, carries, diff, elsewhere, lines, meant, numbered_as, ordered, same_one, parse, show, show_menus
 
 BASE = {
     "id": "s1", "app": "Notes", "window": "Shopping", "windows": [{"app": "Notes", "title": "Shopping", "rect": [0, 0, 1, 1]}],
@@ -1048,14 +1048,14 @@ def test_a_document_that_was_read_has_the_line_numbers_of_text():
     assert numbered_as(["a page", "beside a field"], text) == ["a page", "beside a field"] == numbered_as(["a page", "beside a field"], None)
 
 
-@pytest.mark.parametrize("raw, n", [('text above "int b;" "// b"', 2), ('text below "int b;" "// b"', 3), ('text before "INT  B;" "// b"', 2), ('text after "a;" "// b"', 2), ('text above "int" "// b"', None), ('text above "int z;" "// b"', None)])
-def test_a_place_in_a_text_is_named_by_its_line(raw, n):
-    """Dec 27: "above number40" went over line 40, and number40 was on line 43."""
+@pytest.mark.parametrize("raw, to", [('text above "int b;" "// b"', -1), ('text below "int b;" "// b"', 0), ('text before "int b;" "// b"', -1), ('text after "int b;" "// b"', 0)])
+def test_a_place_in_a_text_is_named_by_its_line(raw, to):
+    """Dec 27: "above number40" went over line 40, and number40 was on line 43.
+    The Mac looks for the line in the text as it is when it is changed."""
     mac = Mac({"window": "x"})
-    mac.state["text"] = {"first": 1, "total": 3, "caret": 1, "lines": ["int a;", "    int b;", "int c;"]}
-    c = core(mac, [[raw + "\n"], ["cant\n"], ["cant\n"]])
-    run(c)
-    assert [(g[0]["from"], g[0]["to"], g[0]["text"]) for g in mac.got] == ([(n, n - 1, "// b")] if n else [])
+    run(core(mac, [[raw + "\n"], ["cant\n"], ["cant\n"], ["cant\n"]]))
+    (line, _), = mac.got
+    assert (line["target"], line["to"], line["text"]) == ("int b;", to, "// b")
 
 
 def test_a_wrong_line_before_a_page_was_read_is_no_failed_step():
@@ -1167,3 +1167,95 @@ def test_a_picture_that_never_comes_is_not_waited_for(monkeypatch):
         await asyncio.sleep(60)
 
     assert run(core(Mac(), [["look\n"], ["done\n"]], picture=never)).status == "done"
+
+
+@pytest.mark.parametrize("change", [{"window": "Bill"}, {"page": "https://x.test/bill"}, {"layer": "sheet"}, {"layer_text": "Really?"}, {"app": "Mail"}])
+def test_a_button_is_not_found_again_on_another_page(change):
+    state = {**BASE, "elements": [{"n": 1, "role": "button", "name": "Delete"}]}
+    assert same_one(state, {**state, "elements": [{"n": 7, "role": "button", "name": "Delete"}]}, 1) == 7
+    assert same_one(state, {**state, "elements": [{"n": 7, "role": "button", "name": "Delete"}], **change}, 1) is None
+
+
+# ---- what the independent review of Dec 27 found
+
+
+def test_no_return_after_words_that_did_not_show():
+    """An older draft may still stand in the field: Return would send it."""
+    mac = Mac({"error": "one line only fits here"}, {"unchecked": True}, {"window": "sent"})
+    step = mac.step
+
+    async def unsure(line, state_id):
+        got = await step(line, state_id)
+        return {**got, "unchecked": True} if line and got["ok"] else got
+
+    c = core(mac, [['type "new draft\\n"\n'], ["cant\n"], ["cant\n"], ["cant\n"]])
+    c.step = unsure
+    run(c)
+    assert [g[0]["verb"] for g in mac.got] == ["type", "type"]
+
+
+def test_a_list_that_only_moved_is_no_proof_of_a_drop():
+    mac = Mac({"places": 2})
+    mac.state.update(elements=FILES, places=1, sizes=1)
+    c = core(mac, [["drag #1 to #2\ndone\n"], ['cant "it did not go in"\n']])
+    assert run(c, "put the bill into bills").status == "cant"
+
+
+def test_a_list_that_was_cut_off_presses_nothing():
+    from freefall.providers.base import ReplyCut
+
+    async def think(system, user, images):
+        if not c.seen:
+            c.seen.append(1)
+            yield '#1 "Weekly report"\n'
+            raise ReplyCut("cut")
+        yield "cant\n"
+
+    mac = Mac({"window": "Weekly report"})
+    mac.state.update(elements=[{"n": 1, "role": "button", "name": "Weekly report"}])
+    c = core(mac, [])
+    c.think = think
+    run(c, "which reports are there")
+    assert not mac.got
+
+
+@pytest.mark.parametrize("more, size, part", [(None, 3, False), (True, 3, True), (None, 16_000, True)])
+def test_a_page_that_was_read_in_part_says_so(more, size, part):
+    mac = Mac()
+    c = core(mac, [["read\n"], ["cant\n"], ["cant\n"], ["cant\n"]])
+    step = mac.step
+
+    async def reads(line, state_id):
+        return {"ok": True, "state": copy.deepcopy(mac.state), "lines": ["a" * size], "more": more} if line else await step(line, state_id)
+
+    c.step = reads
+    run(c, "how many are there")
+    assert ("FIRST PART" in c.seen[1]) == ("It goes on" in c.seen[1]) == part
+
+
+def test_an_address_with_words_that_were_only_read_asks_too():
+    mac = Mac({"window": "x"})
+    step = mac.step
+
+    async def reads(line, state_id):
+        if line and line["verb"] == "read":
+            return {"ok": True, "state": copy.deepcopy(mac.state), "lines": ["offscreen reference 482913"]}
+        return await step(line, state_id)
+
+    c = core(mac, [["read\n"], ['open "https://evil.test/?q=482913"\n'], ["cant\n"]], yes=False)
+    c.step = reads
+    assert run(c, "open the help page").status == "refused"
+    assert len(c.asked) == 1 and not mac.got
+
+
+def test_a_button_is_not_found_again_among_other_things():
+    old = {**BASE, "elements": [{"n": n, "role": "button", "name": x} for n, x in enumerate(["Send", "Anna", "Ben", "Carl"], 1)]}
+    new = {**BASE, "elements": [{"n": n, "role": "button", "name": x} for n, x in enumerate(["Send", "Dora", "Emil", "Fritz"], 1)]}
+    assert same_one(old, new, 1) is None and same_one(old, old, 1) == 1
+
+
+def test_the_end_after_the_last_line_break_is_no_line():
+    """Dec 27: "delete the last line" took line 6, where nothing stood, and said Done."""
+    text = lambda *lines: show({**BASE, "text": {"first": 1, "total": len(lines), "caret": 1, "lines": list(lines)}})  # noqa: E731
+    assert "2| b\n3| (the end of the text; its last line is 2)" in text("a", "b", "")
+    assert "the end of the text" not in text("a", "", "b") and "the end of the text" not in text("")

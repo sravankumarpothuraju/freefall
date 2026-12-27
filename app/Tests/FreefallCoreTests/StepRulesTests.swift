@@ -223,7 +223,7 @@ import Testing
 }
 
 @Test func aDropAsksWhereItThrowsAwayOrSends() {
-    for x in ["Trash", "Move to Bin", "Delete", "Send"] { #expect(StepRisk.onto(x), "\(x)") }
+    for x in ["Trash", "Move to Bin", "Delete", "Send", "Upload files", "AirDrop"] { #expect(StepRisk.onto(x), "\(x)") }
     for x in ["bills", "old · Today at 6:07 AM · -- · Folder", "Done", "Documents", "In progress"] { #expect(!StepRisk.onto(x), "\(x)") }
 }
 
@@ -232,4 +232,16 @@ import Testing
     #expect(hypot(w[0].x - a.x, w[0].y - a.y) < 5 && abs(w.last!.x - b.x) < 0.01 && abs(w.last!.y - b.y) < 0.01)
     #expect(zip(w, w.dropFirst()).allSatisfy { $0.x <= $1.x && $0.y <= $1.y })
     #expect(StepNames.way(from: a, to: a).allSatisfy { $0 == a })
+}
+
+@Test func aQuestionAboutLinesHasTheirFirstWords() {
+    #expect(StepNames.quote(["  Thank you."]) == ": \"Thank you.\"")
+    #expect(StepNames.quote(["", "one", "two"]) == ": \"one…\"")
+    #expect(StepNames.quote(["", " "]) == "" && StepNames.quote([String(repeating: "a", count: 80)]).count == 65)
+}
+
+@Test func aLineIsFoundByItsWordsInTheTextAsItIsNow() {
+    let t = StepLines("int a;\n    int b;\nint c;\nint bb = 2;")
+    #expect(t.find("INT  b;") == [2] && t.find("int bb") == [4] && t.find("int a; // first") == [1])
+    #expect(t.find("int") == [1, 2, 3, 4] && t.find("int z;") == [] && t.find("  ") == [])
 }

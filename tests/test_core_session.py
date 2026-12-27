@@ -292,3 +292,18 @@ def test_requests_from_before_the_mac_slept_are_old(monkeypatch, lock):
         assert core_run.CoreRun(s, SimpleNamespace(id=1)).history() == []
 
     asyncio.run(run())
+
+
+def test_a_question_about_lines_keeps_the_words_of_the_text_out():
+    assert core_run.act_only('Delete line 2: "pay rent"') == "Delete line 2"
+    assert core_run.act_only('Change lines 2 to 4: "pay "rent" now…" in Notes') == "Change lines 2 to 4 in Notes"
+    assert core_run.act_only('Press "Pay now" in Google Chrome') == 'Press "Pay now" in Google Chrome'
+
+
+def test_the_log_has_no_names_or_words_of_new_tools():
+    from freefall.typed_text import scrub
+
+    for step in ('drag #1 "salary.pdf" to #2 "secret" -> 2 gone: x', 'text above "secret" "salary" -> text changed', 'scroll down to "secret" -> ok',
+                 'done "the secret is 4" -> not yet', 'text below "secret" "salary\\"secret" -> ok', 'type "secret" #4 -> ok', 'text 4 "secret" -> ok'):
+        assert "secret" not in scrub(core_run.logged(step)) and "salary" not in scrub(core_run.logged(step)), step
+    assert core_run.logged('press #3 "Save" -> ok') == 'press #3 "Save" -> ok'

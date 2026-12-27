@@ -493,6 +493,7 @@
         "query_id": {"type": "string"}, "ok": {"type": "boolean"}, "error": {"type": ["string", "null"]}, "ask": {"type": ["string", "null"]},
         "unchecked": {"type": ["boolean", "null"]}, "already": {"type": ["boolean", "null"]}, "state": {"$ref": "#/$defs/CoreState"}, "ms": {"type": ["integer", "null"]},
         "lines": {"type": ["array", "null"], "items": {"type": "string"}, "description": "read: the text of the page, document or list in front, also what is out of sight"},
+        "more": {"type": ["boolean", "null"], "description": "read: it goes on after these lines"},
         "phases_ms": {"type": ["object", "null"], "additionalProperties": {"type": "integer"}}
       },
       "examples": [{"query_id": "core_2", "ok": false, "ask": "Menu File > Close in Notes"}]

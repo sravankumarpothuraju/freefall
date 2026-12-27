@@ -182,11 +182,14 @@ final class CoreStepper {
 
     /// The page, the document or the longest list in front, from its beginning
     /// to its end, also what is out of sight.
-    private func wholeText(_ root: AXNode) -> [String] {
-        guard let window = root.node(kAXFocusedWindowAttribute) ?? root.windows.first else { return [] }
+    private func wholeText(_ app: NSRunningApplication) throws -> (lines: [String], more: Bool) {
+        let root = AXNode.application(pid: app.processIdentifier)
+        guard let window = root.node(kAXFocusedWindowAttribute) ?? root.windows.first else { return ([], false) }
+        // Asked again for this very window: another one may have come in front since the look.
+        guard !Self.isVault(app, title: window.title ?? "") else { throw Refused.failed("this app holds passwords; it is not read") }
         let end = Date().addingTimeInterval(4), most = 15_000
         if let f = root.focused, f.role == "AXTextArea", !f.isInPage, !Executor.mayBeSecure(f), let v = f.value, !v.isEmpty {
-            return String(v.prefix(most)).components(separatedBy: "\n")
+            return (String(v.prefix(most)).components(separatedBy: "\n"), v.utf16.count > most && v.count > most)
         }
         // The largest page, else the largest panel that scrolls.
         var pages: [(AXNode, CGFloat)] = [], panels = pages, search = [window], seen = 0
@@ -198,7 +201,7 @@ final class CoreStepper {
             if r.role == "AXScrollArea" { panels.append((n, size)) }
             if r.role != "AXRow" { search.append(contentsOf: r.children.prefix(80).reversed()) }
         }
-        guard let from = pages.max(by: { $0.1 < $1.1 })?.0 ?? panels.max(by: { $0.1 < $1.1 })?.0 else { return [] }
+        guard let from = pages.max(by: { $0.1 < $1.1 })?.0 ?? panels.max(by: { $0.1 < $1.1 })?.0 else { return ([], false) }
         var out: [String] = [], count = 0, last = -1, stack = [(from, 0)], groups = 0
         func add(_ s: String, _ group: Int) {
             let t = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -227,8 +230,7 @@ final class CoreStepper {
                 stack.append(contentsOf: r.children.reversed().map { ($0, own) })
             }
         }
-        if !stack.isEmpty { out.append("(it goes on)") }
-        return out
+        return (out, !stack.isEmpty)
     }
 
     static func notInDock(_ w: AXNode) -> Bool { w.attr(kAXMinimizedAttribute) as? Bool != true }
@@ -919,10 +921,15 @@ final class CoreStepper {
         r.state = s
         if s == nil { r.ok = false; r.error = r.error ?? why }
         // After the look: it says no to password managers and to a locked screen.
-        if s != nil, q.line?.verb == "read", let app = frontApp() {
-            r.lines = wholeText(AXNode.application(pid: app.processIdentifier))
+        if s != nil, q.line?.verb == "read" {
+            do {
+                guard let app = frontApp(), app.processIdentifier == states.last?.pid else { throw Refused.failed("another app came to the front") }
+                let all = try wholeText(app)
+                guard !all.lines.isEmpty else { throw Refused.failed("there is no text to read here") }
+                r.lines = all.lines
+                r.more = all.more ? true : nil
+            } catch Refused.failed(let why) { r.ok = false; r.error = why } catch { r.ok = false; r.error = "\(error)" }
             r.phases_ms?["read"] = phase()
-            if r.lines?.isEmpty != false { r.ok = false; r.error = "there is no text to read here" }
         }
         r.ms = Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
         return r
@@ -1118,8 +1125,13 @@ final class CoreStepper {
             // An empty part of a row is the list itself, for the hand and for what is dropped: its name or icon counts.
             // Looked for before the question: nobody says yes to what can not be reached.
             let from = try free(a.handle ?? a, root, pid), to = try free(b.handle ?? b, root, pid)
-            try ask("Drag \"\(what.isEmpty ? "something without a name" : what)\" to \"\(place.isEmpty ? "a place without a name" : place)\" in \(name)",
-                    risk: StepRisk.onto(place) || inDialog && place.isEmpty, context: what + "\n" + place)
+            let all = taken(a)  // with a selected row go all the others that are selected
+            // The question says a row's name, not its date and size as well.
+            let short = { (name: String) in name.components(separatedBy: " · ")[0] }
+            let load = all.count > 1 ? "\(all.count) things (\(all.prefix(5).map { "\"\($0.prefix(40))\"" }.joined(separator: ", "))\(all.count > 5 ? " …" : ""))"
+                : "\"\(what.isEmpty ? "something without a name" : short(what))\""
+            try ask("Drag \(load) to \"\(place.isEmpty ? "a place without a name" : short(place))\" in \(name)",
+                    risk: StepRisk.onto(place) || inDialog && place.isEmpty, context: (all.isEmpty ? [what] : all).joined(separator: "\n") + "\n" + place)
             try go()
             try drag(from, to)
             return true
@@ -1386,6 +1398,21 @@ final class CoreStepper {
         return wait(2.0)
     }
 
+    /// The names of all that is selected, when `node` is one of them.
+    private func taken(_ node: AXNode) -> [String] {
+        var at: AXNode? = node
+        for _ in 0..<8 {
+            guard let n = at else { return [] }
+            for key in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] {
+                guard let on = (n.attr(key) as? [AXUIElement])?.map(AXNode.init), !on.isEmpty else { continue }
+                guard on.contains(where: { CFEqual($0.element, node.element) || $0.isRelated(to: node) }) else { return [] }
+                return on.map { words(in: $0).components(separatedBy: " · ")[0] }
+            }
+            at = n.parent
+        }
+        return []
+    }
+
     /// The element of that state, if it still is what it was then.
     private func same(_ n: Int?, _ seen: Seen?) throws -> (AXNode, String, String, Bool, Read) {
         let (node, role, own, inDialog) = try element(n, seen)
@@ -1441,16 +1468,24 @@ final class CoreStepper {
     }
 
     /// As a hand does it: apps begin a drag after some movement, and a target
-    /// has to see the pointer over it before the button is let go.
+    /// has to see the pointer over it before the button is let go. A stop in
+    /// the middle lets go where it began: nothing is dropped.
     private func drag(_ a: CGPoint, _ b: CGPoint) throws {
-        var evs = [OSEvent(.mouseMove, x: a.x, y: a.y), OSEvent(.mouseDown, x: a.x, y: a.y, clickState: 1), OSEvent(.sleep, ms: 200)]
-        for p in StepNames.way(from: a, to: b) { evs += [OSEvent(.mouseDrag, x: p.x, y: p.y), OSEvent(.sleep, ms: 30)] }
-        evs += [OSEvent(.sleep, ms: 500), OSEvent(.mouseDrag, x: b.x, y: b.y), OSEvent(.sleep, ms: 50)]
-        let up = OSEvent(.mouseUp, x: b.x, y: b.y, clickState: 1)
-        do { try executor.postAll(evs + [up], to: .system) } catch {
-            try? executor.postAll([up], to: .system)
-            throw Refused.failed("the drag did not go out")
+        func out(_ e: OSEvent, then ms: Int) throws {
+            do { try executor.postAll([e], to: .system) } catch { throw Refused.failed("the drag did not go out") }
+            for _ in 0..<max(1, ms / 25) {
+                if !alive() {
+                    executor.releaseAll()
+                    throw Refused.failed("stopped")
+                }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
         }
+        try out(OSEvent(.mouseMove, x: a.x, y: a.y), then: 25)
+        try out(OSEvent(.mouseDown, x: a.x, y: a.y, clickState: 1), then: 200)
+        for p in StepNames.way(from: a, to: b) { try out(OSEvent(.mouseDrag, x: p.x, y: p.y), then: 25) }
+        try out(OSEvent(.mouseDrag, x: b.x, y: b.y), then: 500)
+        try out(OSEvent(.mouseUp, x: b.x, y: b.y, clickState: 1), then: 0)
     }
 
     private func send(_ p: CGPoint, times: Int, held: [String]) throws {
@@ -1856,7 +1891,7 @@ final class CoreStepper {
     }
 
     private func editText(_ l: CoreLine, seen: Seen?, root: AXNode, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
-        guard let from = l.from, let to = l.to else { throw Refused.failed("text needs line numbers") }
+        guard var from = l.from, var to = l.to else { throw Refused.failed("text needs line numbers") }
         guard let seen, let old = seen.lines, let was = seen.focus else { throw Refused.failed("no text had focus in that state") }
         guard let f = root.focused else { throw Refused.failed("nothing has focus") }
         guard !was.isSecure, !f.isSecure else { throw Refused.failed("that is a password field") }
@@ -1866,15 +1901,26 @@ final class CoreStepper {
         let field = Executor.AXTextField(f)
         guard let value = field.readValue() else { throw Refused.failed("the text can not be read") }
         let now = StepLines(value)
+        if let words = l.target {
+            let hits = now.find(words)
+            guard hits.count < 2 else {
+                throw Refused.failed("\(hits.count) lines read \"\(words)\": \(hits.prefix(12).map(String.init).joined(separator: ", ")); use text after with the number of the right one")
+            }
+            guard let at = hits.first else { throw Refused.failed("no line reads \"\(words)\"; copy the words of the line from the text") }
+            from = to < 0 ? at : at + 1
+            to = from - 1
+        }
         guard let edit = now.edit(from: from, to: to, new: l.text ?? "x") else { throw Refused.failed("there are only \(now.count) lines") }
         // The lines it was written for must still be there.
         let caret = l.text == nil && to < from
         guard !caret || from <= now.count else { throw Refused.failed("there are only \(now.count) lines") }
         let check = to >= from ? from...to : caret ? from...from : max(1, from - 1)...max(1, from - 1)
-        for n in check where old.count < n || now.count < n || old.line(n) != now.line(n) { throw Refused.failed("line \(n) changed meanwhile") }
+        for n in check where l.target == nil && (old.count < n || now.count < n || old.line(n) != now.line(n)) { throw Refused.failed("line \(n) changed meanwhile") }
         let deletes = l.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
             && to >= from && (from...to).contains { !now.line($0).trimmingCharacters(in: .whitespaces).isEmpty }
-        try gate(deletes && from == to ? "Delete line \(from)" : "\(deletes ? "Delete" : "Change") lines \(from) to \(to)", deletes)
+        // Who speaks does not see line numbers: the words say what goes.
+        let words = to >= from ? StepNames.quote((from...to).map { now.line($0) }) : ""
+        try gate(to < from ? "Put in \(l.text == nil ? "the caret" : "new lines") at line \(from)" : (deletes && from == to ? "Delete line \(from)" : "\(deletes ? "Delete" : "Change") lines \(from) to \(to)") + words, deletes)
         if let new = l.text, !new.isEmpty, to >= from, let n = old.cut(from...to, caret: seen.caret, selected: seen.selected) {
             throw Refused.failed(old.line(n).count > 3000 ? "line \(n) is too long to write anew; select the words in it and type"
                 : "line \(n) is longer than shown here; \"text \(from)-\(to)\" selects and shows all of it, then write it")

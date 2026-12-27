@@ -15,7 +15,7 @@ public struct CoreStep: Codable, Equatable, Sendable {
 public struct CoreLine: Codable, Equatable, Sendable {
     public var verb: String  // press drag menu type keys text window open scroll read
     public var n: Int?
-    /// menu path, or the app, file or address to open, or the window's app.
+    /// menu path, or the app, file or address to open, or the window's app. text: the words of the line beside which new lines go; `to` -1 is above it, 0 below.
     public var target: String?
     /// type: what to type. text: the new lines; nil only selects.
     public var text: String?
@@ -50,6 +50,8 @@ public struct CoreResult: Codable, Equatable, Sendable {
     public var state: CoreState?
     /// read: the text of all that is in front, from its beginning to its end.
     public var lines: [String]?
+    /// read: it goes on after these lines.
+    public var more: Bool?
     public var ms: Int?
     public var phases_ms: [String: Int]?
     public init(_ id: String, ok: Bool, error: String? = nil, ask: String? = nil, state: CoreState? = nil) {
@@ -257,7 +259,7 @@ public enum StepRisk {
     /// The word that makes `text` risky, nil when none does.
     /// Something dropped on this is thrown away, sent or the like.
     public static func onto(_ place: String) -> Bool {
-        !Set(words(in: place)).isDisjoint(with: ["trash", "bin"]) || word(in: place) != nil
+        !Set(words(in: place)).isDisjoint(with: ["trash", "bin", "upload", "uploads", "attach", "share", "airdrop"]) || word(in: place) != nil
     }
 
     public static func word(in text: String, dialog: Bool = false) -> String? {
@@ -418,6 +420,13 @@ public enum StepNames {
         return title
     }
 
+    /// The first words of some lines, for a question: `: "Thank you."`
+    public static func quote(_ lines: [String]) -> String {
+        let all = lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let first = all.first else { return "" }
+        return ": \"\(first.prefix(60))\(first.count > 60 || all.count > 1 ? "…" : "")\""
+    }
+
     /// The points a drag goes through: small steps at first, so that the app sees it begin.
     public static func way(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
         let dx: CGFloat = b.x - a.x, dy: CGFloat = b.y - a.y, long: CGFloat = hypot(dx, dy)
@@ -500,6 +509,20 @@ public struct StepLines: Equatable, Sendable {
             if starts[mid] <= offset { lo = mid } else { hi = mid - 1 }
         }
         return lo + 1
+    }
+
+    /// The line that reads `words`: all of it, else a part of it, else one that
+    /// was written out longer. Found in the text as it is now; a number can be old.
+    public func find(_ words: String) -> [Int] {
+        func plain(_ s: String) -> String { s.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let want = plain(words)
+        guard !want.isEmpty else { return [] }
+        let all = text.components(separatedBy: "\n").map(plain)
+        for same in [{ $0 == want }, { $0.contains(want) }, { $0.count > 5 && want.contains($0) }] as [(String) -> Bool] {
+            let hits = all.indices.filter { same(all[$0]) }.map { $0 + 1 }
+            if !hits.isEmpty { return hits }
+        }
+        return []
     }
 
     public struct Edit: Equatable, Sendable {

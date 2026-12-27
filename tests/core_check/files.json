@@ -1,0 +1,251 @@
+{
+ "below": [
+  13
+ ],
+ "elements": [
+  {
+   "name": "bill april.txt · Today at 6:07 AM · 15 bytes · Plain Text",
+   "n": 14,
+   "role": "row"
+  },
+  {
+   "name": "bill march.txt · Today at 6:07 AM · 15 bytes · Plain Text",
+   "n": 15,
+   "role": "row"
+  },
+  {
+   "name": "bills · Today at 6:25 AM · -- · Folder",
+   "n": 16,
+   "role": "row"
+  },
+  {
+   "name": "old · Today at 6:07 AM · -- · Folder",
+   "n": 17,
+   "role": "row"
+  },
+  {
+   "selected": true,
+   "n": 18,
+   "name": "photo 1.txt · Today at 6:07 AM · 12 bytes · Plain Text",
+   "role": "row"
+  },
+  {
+   "name": "tasks.txt · Today at 6:07 AM · 9 bytes · Plain Text",
+   "n": 19,
+   "role": "row"
+  },
+  {
+   "name": "Name",
+   "n": 20,
+   "role": "button"
+  },
+  {
+   "name": "Search",
+   "n": 31,
+   "role": "button"
+  },
+  {
+   "name": "more toolbar items",
+   "n": 32,
+   "role": "popup"
+  },
+  {
+   "name": "close this window",
+   "n": 33,
+   "role": "button"
+  },
+  {
+   "name": "zoom this window",
+   "n": 34,
+   "role": "button"
+  },
+  {
+   "name": "minimize this window",
+   "n": 35,
+   "role": "button"
+  }
+ ],
+ "menus": [
+  {
+   "title": "Finder",
+   "items": [
+    "About Finder",
+    "Settings…",
+    "Empty Trash…",
+    "Empty Trash",
+    "Services ▸",
+    "Hide Finder",
+    "Hide Others",
+    "Show All"
+   ]
+  },
+  {
+   "title": "File",
+   "items": [
+    "New Finder Window",
+    "New Folder",
+    "New Folder with “photo 1.txt”",
+    "New Smart Folder",
+    "New Tab",
+    "Open",
+    "Open in New Tab",
+    "Open and Close Window",
+    "Open With ▸",
+    "Always Open With ▸",
+    "Close Window",
+    "Close All",
+    "Get Info",
+    "Show Inspector",
+    "Get Summary Info",
+    "Rename",
+    "Compress",
+    "Compress “photo 1.txt”",
+    "Duplicate",
+    "Duplicate Exactly",
+    "Make Alias",
+    "Quick Look",
+    "Slideshow “photo 1.txt”",
+    "Share…",
+    "Manage Shared File…",
+    "Show Original",
+    "Add to Sidebar",
+    "Add to Dock",
+    "Move to Trash",
+    "Delete Immediately…",
+    "Eject",
+    "Eject",
+    "Eject",
+    "Print"
+   ]
+  },
+  {
+   "title": "Edit",
+   "items": [
+    "Undo",
+    "Redo",
+    "Cut",
+    "Copy “photo 1.txt”",
+    "Copy “photo 1.txt” as Pathname",
+    "Copy as Link",
+    "Paste 2 Items",
+    "Move Item Here",
+    "Paste 2 Items Exactly",
+    "Select All",
+    "Deselect All",
+    "Show Clipboard",
+    "Search",
+    "Search by Name…",
+    "Writing Tools ▸",
+    "AutoFill ▸",
+    "Start Dictation…",
+    "Emoji & Symbols"
+   ]
+  },
+  {
+   "title": "View",
+   "items": [
+    "as Icons",
+    "as List",
+    "as Columns",
+    "as Gallery",
+    "Use Groups",
+    "Sort By ▸",
+    "Clean Up",
+    "Clean Up Selection",
+    "Clean Up By ▸",
+    "Show Tab Bar",
+    "Show All Tabs",
+    "Hide Sidebar",
+    "Show Preview",
+    "Hide Toolbar",
+    "Hide Path Bar",
+    "Show Status Bar",
+    "Customize Toolbar…",
+    "Show View Options",
+    "Show Preview Options",
+    "Enter Full Screen"
+   ]
+  },
+  {
+   "title": "Go",
+   "items": [
+    "Back",
+    "Forward",
+    "Enclosing Folder",
+    "Enclosing Folder",
+    "Enclosing Folder in New Window",
+    "Select Startup Disk",
+    "Recents",
+    "Documents",
+    "Desktop",
+    "Downloads",
+    "Home",
+    "Library",
+    "Computer",
+    "AirDrop",
+    "Network",
+    "iCloud Drive",
+    "Shared",
+    "Applications",
+    "Utilities",
+    "Recent Folders ▸",
+    "Go to Folder…",
+    "Connect to Server…"
+   ]
+  },
+  {
+   "title": "Window",
+   "items": [
+    "Minimize",
+    "Minimize All",
+    "Zoom",
+    "Zoom All",
+    "Fill",
+    "Center",
+    "Move & Resize ▸",
+    "Full Screen Tile ▸",
+    "Bring All to Front",
+    "Arrange in Front",
+    "Cycle Through Windows",
+    "Remove Window from Set",
+    "Show Previous Tab",
+    "Show Next Tab",
+    "Move Tab to New Window",
+    "Merge All Windows",
+    "Show Progress Window",
+    "desk"
+   ]
+  },
+  {
+   "title": "Help",
+   "items": [
+    "Mac User Guide",
+    "Tips for Your Mac"
+   ]
+  }
+ ],
+ "copies": 0,
+ "window": "desk",
+ "sizes": 7930841328130708,
+ "focus": {
+  "name": "list view",
+  "n": 0,
+  "role": "outline"
+ },
+ "windows": [
+  {
+   "rect": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "app": "Finder",
+   "title": "desk"
+  }
+ ],
+ "id": "s37",
+ "app": "Finder",
+ "places": 8722722266798050,
+ "saved": 0
+}

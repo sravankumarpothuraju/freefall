@@ -1,0 +1,407 @@
+{
+ "below": [
+  0
+ ],
+ "elements": [
+  {
+   "n": 1,
+   "name": "Back",
+   "role": "button",
+   "disabled": true
+  },
+  {
+   "n": 2,
+   "name": "Forward",
+   "role": "button",
+   "disabled": true
+  },
+  {
+   "name": "Reload",
+   "n": 3,
+   "role": "button"
+  },
+  {
+   "n": 4,
+   "name": "File",
+   "role": "popup",
+   "value": ""
+  },
+  {
+   "n": 5,
+   "name": "Address and search bar",
+   "role": "text field",
+   "value": "file:///tickets.html"
+  },
+  {
+   "name": "Bookmark this tab",
+   "n": 6,
+   "role": "button"
+  },
+  {
+   "name": "You",
+   "n": 7,
+   "role": "button"
+  },
+  {
+   "n": 8,
+   "name": "Chrome",
+   "role": "popup",
+   "value": ""
+  },
+  {
+   "n": 9,
+   "name": "Tickets",
+   "role": "heading",
+   "value": "1"
+  },
+  {
+   "name": "No · Who · State · Hours",
+   "n": 10,
+   "role": "row"
+  },
+  {
+   "name": "1 · Omar · closed · 57",
+   "n": 11,
+   "role": "row"
+  },
+  {
+   "name": "2 · Sara · closed · 84",
+   "n": 12,
+   "role": "row"
+  },
+  {
+   "name": "3 · Ravi · open · 15",
+   "n": 13,
+   "role": "row"
+  },
+  {
+   "name": "4 · Sara · waiting · 153",
+   "n": 14,
+   "role": "row"
+  },
+  {
+   "name": "5 · Asha · open · 271",
+   "n": 15,
+   "role": "row"
+  },
+  {
+   "name": "6 · Tom · closed · 93",
+   "n": 16,
+   "role": "row"
+  },
+  {
+   "name": "7 · Ravi · closed · 114",
+   "n": 17,
+   "role": "row"
+  },
+  {
+   "name": "8 · Asha · waiting · 138",
+   "n": 18,
+   "role": "row"
+  },
+  {
+   "name": "9 · Lena · open · 89",
+   "n": 19,
+   "role": "row"
+  },
+  {
+   "name": "10 · Lena · closed · 326",
+   "n": 20,
+   "role": "row"
+  },
+  {
+   "name": "11 · Tom · open · 315",
+   "n": 21,
+   "role": "row"
+  },
+  {
+   "name": "12 · Tom · waiting · 203",
+   "n": 22,
+   "role": "row"
+  },
+  {
+   "name": "13 · Omar · open · 131",
+   "n": 23,
+   "role": "row"
+  },
+  {
+   "name": "14 · Ken · closed · 50",
+   "n": 24,
+   "role": "row"
+  },
+  {
+   "name": "15 · Lena · open · 154",
+   "n": 25,
+   "role": "row"
+  },
+  {
+   "name": "16 · Lena · waiting · 104",
+   "n": 26,
+   "role": "row"
+  },
+  {
+   "name": "17 · Sara · closed · 311",
+   "n": 27,
+   "role": "row"
+  },
+  {
+   "name": "18 · Lena · closed · 236",
+   "n": 28,
+   "role": "row"
+  },
+  {
+   "name": "19 · Mia · open · 161",
+   "n": 29,
+   "role": "row"
+  },
+  {
+   "n": 30,
+   "name": "Tab search",
+   "role": "popup",
+   "value": ""
+  }
+ ],
+ "menus": [
+  {
+   "title": "Chrome",
+   "items": [
+    "About Google Chrome",
+    "Settings…",
+    "Delete Browsing Data…",
+    "Import Bookmarks and Settings…",
+    "Services ▸",
+    "Hide Google Chrome",
+    "Hide Others",
+    "Show All",
+    "Warn Before Quitting (⌘Q)",
+    "Quit Google Chrome"
+   ]
+  },
+  {
+   "title": "File",
+   "items": [
+    "New Tab",
+    "New Window",
+    "New Incognito Window",
+    "Reopen Closed Tab",
+    "Open File…",
+    "Open Location…",
+    "Close Window",
+    "Close All",
+    "Close Tab",
+    "Save Page As…",
+    "Share ▸",
+    "Print…",
+    "Print Using System Dialog…"
+   ]
+  },
+  {
+   "title": "Edit",
+   "items": [
+    "Undo",
+    "Redo",
+    "Cut",
+    "Copy",
+    "Paste",
+    "Paste and Match Style",
+    "Paste and Match Style",
+    "Delete",
+    "Select All",
+    "Find ▸",
+    "Writing Tools ▸",
+    "Spelling and Grammar ▸",
+    "Substitutions ▸",
+    "Transformations ▸",
+    "Speech ▸",
+    "AutoFill ▸",
+    "Start Dictation…",
+    "Emoji & Symbols"
+   ]
+  },
+  {
+   "title": "View",
+   "items": [
+    "Always Show Bookmarks Bar",
+    "Always Show Toolbar in Full Screen",
+    "Always Show Full URLs",
+    "Always Show Google Lens Shortcut",
+    "Always Show AI Mode",
+    "Show Search Shortcuts",
+    "Show Tabs Vertically",
+    "Stop",
+    "Reload This Page",
+    "Force Reload This Page",
+    "Enter Full Screen",
+    "Enter Full Screen",
+    "Actual Size",
+    "Zoom In",
+    "Zoom Out",
+    "Cast…",
+    "Developer ▸"
+   ]
+  },
+  {
+   "title": "History",
+   "items": [
+    "Home",
+    "Back",
+    "Forward",
+    "Recently Closed",
+    "Corner Shop",
+    "5 Tabs ▸",
+    "Best action films since 2015",
+    "Recently Visited",
+    "Tickets",
+    "Corner Shop",
+    "Long Story",
+    "Practice mail",
+    "Charminar - Wikipedia",
+    "Hyderabad - Wikipedia",
+    "Board",
+    "December costs",
+    "Set up",
+    "Options",
+    "GitHub - spring-projects/spring…bsolute minimum fuss. · GitHub",
+    "How do I compare strings in Java? - Stack Overflow",
+    "Just a moment...",
+    "Valid Parentheses - LeetCode",
+    "Visakhapatnam - Wikipedia",
+    "Show Full History"
+   ]
+  },
+  {
+   "title": "Bookmarks",
+   "items": [
+    "Open Bookmarks Manager",
+    "Bookmark This Tab…",
+    "Bookmark All Tabs…"
+   ]
+  },
+  {
+   "title": "Profiles",
+   "items": [
+    "Your Chrome",
+    "Edit…",
+    "Add Profile…"
+   ]
+  },
+  {
+   "title": "Tab",
+   "items": [
+    "New Tab to the Right",
+    "Select Next Tab",
+    "Select Previous Tab",
+    "Duplicate Tab",
+    "Duplicate Selected Tab",
+    "Mute Site",
+    "Mute Selected Site",
+    "Pin Tab",
+    "Pin Selected Tab",
+    "Group Tab",
+    "Group Selected Tab",
+    "Close Other Tabs",
+    "Close Tabs to the Right",
+    "Move Tab to New Window",
+    "Add Tab to New Split View",
+    "Search Tabs…",
+    "Paint Room",
+    "Google Chrome Help",
+    "Corner Shop",
+    "Long Story",
+    "Week 20",
+    "Long Story",
+    "Wide Plan",
+    "Wide Plan",
+    "Wide Plan",
+    "Wide Plan",
+    "Mail Room",
+    "Mail Room",
+    "Wide Plan",
+    "Mail Room",
+    "Corner Shop",
+    "Long Story",
+    "Corner Shop",
+    "Mail Room",
+    "Paint Room",
+    "Long Story",
+    "Folder 4",
+    "Wide Plan",
+    "Mail Room",
+    "Mail Room",
+    "Tirupati - Wikipedia",
+    "Corner Shop",
+    "Tirupati - Wikipedia",
+    "Forum post",
+    "Reddit - Prove your humanity",
+    "Hacker News",
+    "Nested map binding reserves spa… · spring-projects/spring-boot",
+    "Hacker News",
+    "Visakhapatnam - Wikipedia",
+    "Options",
+    "Tirupati - Wikipedia",
+    "Sent - Practice mail",
+    "New message",
+    "Practice mail",
+    "Hyderabad - Wikipedia",
+    "Long Story",
+    "Tirupati - Wikipedia",
+    "Hyderabad - Wikipedia",
+    "List of cities in India by population - Wikipedia",
+    "Hacker News"
+   ]
+  },
+  {
+   "title": "Window",
+   "items": [
+    "Minimize",
+    "Minimize All",
+    "Zoom",
+    "Zoom All",
+    "Fill",
+    "Center",
+    "Move & Resize ▸",
+    "Full Screen Tile ▸",
+    "Show As Tab",
+    "Name Window…",
+    "Downloads",
+    "Extensions",
+    "Task Manager",
+    "Bring All to Front",
+    "Arrange in Front",
+    "Remove Window from Set",
+    "Tickets"
+   ]
+  },
+  {
+   "title": "Help",
+   "items": [
+    "Report an Issue…",
+    "Google Chrome Help"
+   ]
+  }
+ ],
+ "copies": 0,
+ "window": "Tickets - Google Chrome",
+ "saved": 0,
+ "focus": {
+  "name": "Tickets",
+  "n": 0,
+  "role": "webarea"
+ },
+ "windows": [
+  {
+   "rect": [
+    0,
+    0,
+    0.5,
+    1
+   ],
+   "app": "Google Chrome",
+   "title": "Tickets"
+  }
+ ],
+ "sizes": 7714188998372397,
+ "id": "s35",
+ "app": "Google Chrome",
+ "places": 5093509204311620
+}

@@ -39,6 +39,7 @@ PAGES = 40  # scroll to "words": then it says how far it got
 WINDING = 5  # rounds plus failed steps: from here on an unseen "done" gets a second look
 REST = "; any lines after it were not run"
 NOTHING = "I did it, but nothing changed on screen, so I can't confirm it."
+MOVED = "the same things are larger or smaller now", "the same things are at another place on the screen now"
 IN_SIGHT = "It is on the screen: "
 UNCHECKED = "Done, but I could not check it."
 
@@ -202,9 +203,10 @@ def parse(raw: str) -> Line:
     raise BadLine("not one of the tools, or written differently")
 
 
-async def _alone(reply: AsyncIterator[str]) -> AsyncIterator[str]:
+async def _alone(reply: AsyncIterator[str], cut: list[bool] = ()) -> AsyncIterator[str]:
     """A reply of one line that only names an element means: press it. In a
-    longer one it can be part of a list, and nothing is pressed."""
+    longer one, or one that was cut off, it can be part of a list, and nothing
+    is pressed."""
     first = None
     async with aclosing(reply):
         async for raw in reply:
@@ -216,16 +218,17 @@ async def _alone(reply: AsyncIterator[str]) -> AsyncIterator[str]:
             first = ""
             yield raw
     if first:
-        yield "press " + first.strip()
+        yield first if cut else "press " + first.strip()
 
 
 def _open_quote(s: str) -> bool:
     return len(re.findall(r'(?<!\\)(?:\\\\)*"', s)) % 2 == 1
 
 
-async def lines(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+async def lines(stream: AsyncIterator[str], cut: list[bool] | None = None) -> AsyncIterator[str]:
     """Whole lines out of the text as it is written. A line break inside
-    quotes belongs to the text."""
+    quotes belongs to the text. `cut` gets an entry when the end never came."""
+    cut = [] if cut is None else cut
     from ..providers.base import ReplyCut
     from .stream_guard import StreamGuard
 
@@ -235,6 +238,7 @@ async def lines(stream: AsyncIterator[str]) -> AsyncIterator[str]:
         async for delta in stream:
             buf += guard.feed(delta)
             if guard.diverged is not None:
+                cut.append(True)
                 return  # half of two plans: look again
             while "\n" in buf:
                 at = -1
@@ -248,8 +252,10 @@ async def lines(stream: AsyncIterator[str]) -> AsyncIterator[str]:
                 if one.strip() and not one.strip().startswith("```"):
                     yield one.replace("\n", "\\n")
         if guard.missing:
+            cut.append(True)
             return  # a part never came
     except ReplyCut:
+        cut.append(True)
         return  # what is left is half a line: look again
     finally:
         # Now, not when the garbage collector gets to it: this stops the model.
@@ -309,6 +315,9 @@ def show(state: dict) -> str:
             head += f", in sight {t['seen'][0]}-{t['seen'][1]}"
         out.append(head + ":")
         out += [f"{t['first'] + i}| {_flat(line)}" for i, line in enumerate(t["lines"])]
+        if last == t["total"] > 1 and t["lines"] and not t["lines"][-1]:
+            # After the last line break. To delete "the last line" there did nothing (Dec 27).
+            out[-1] = f"{last}| (the end of the text; its last line is {last - 1})"
     if state.get("layer"):
         out.append(f"OPEN ON TOP: a {_flat(state['layer'])}" + (f" saying {_q(state['layer_text'])}" if state.get("layer_text") else ""))
     if els := state.get("elements"):
@@ -444,9 +453,9 @@ def diff(a: dict, b: dict, under: dict | None = None) -> list[str]:
             out.append("the same elements are in another order" + (": " + ", ".join(now[:5]) if now else ""))
     if not out:  # the same words: a page can have moved, or show them larger
         if None not in (a.get("sizes"), b.get("sizes")) and a["sizes"] != b["sizes"]:
-            out.append("the same things are larger or smaller now")
+            out.append(MOVED[0])
         elif None not in (a.get("places"), b.get("places")) and a["places"] != b["places"]:
-            out.append("the same things are at another place on the screen now")
+            out.append(MOVED[1])
     return out
 
 
@@ -555,6 +564,7 @@ class Core:
         self.apps: list[str] = []  # on this Mac, with a name like a word of the request
         self.told = [notes]  # all the model was shown for this request
         self.whole: set[tuple] = set()  # the places that were read from beginning to end
+        self.part: set[tuple] = set()  # of these, the ones too long for it
         self.read: dict[tuple, list[str]] = {}  # what stood on the screens that were left or scrolled on
         self.under: dict | None = None  # the screen before the menu or dialog that is open
         self.states: list[dict] = []  # of the app now in front, since the last `open`
@@ -586,6 +596,7 @@ class Core:
             out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps[-STEPS_SHOWN:])))
         if before := self.read_before(state):
             out.append(before)
+            self.told.append(before)
         shown = show(state)
         self.told += [x for x in (menus, " ".join(self.apps), shown) if x]
         out.append("STATE NOW:\n" + shown)
@@ -664,8 +675,10 @@ class Core:
         for (app, name), kept in self.read.items():
             same = (app, name) == self.place(state)
             if (app, name) in self.whole:
-                all_ = "\n".join(map(_flat, kept))[:WHOLE_SIGNS]
-                out.append(f"- the whole text of {'this page' if same else _flat(app) + ' ' + _q(name[-80:])}, as it was when you read it:\n{all_}")
+                all_ = "\n".join(map(_flat, kept))
+                part = (app, name) in self.part or len(all_) > WHOLE_SIGNS
+                out.append(f"- the {'FIRST PART of the' if part else 'whole'} text of {'this page' if same else _flat(app) + ' ' + _q(name[-80:])}, as it was when you read it:\n{all_[:WHOLE_SIGNS]}"
+                           + ("\n(It goes on, and is too long to read at once. A count, a sum or the most of this part is not the answer for all of it: search or scroll for the rest, or say that you saw only a part)" if part else ""))
                 continue
             gone = [x for x in kept if x not in now]
             # Mostly the same words: this screen under another title, and what is not there was changed.
@@ -714,7 +727,8 @@ class Core:
         batch = state  # #N and line numbers mean this state
         opened: dict | None = None  # the app that the last `open` brought, as it is now
         moved, why, ran, talk = False, "", 0, ""
-        reply = _alone(lines(self.think(SYSTEM, self.ask_text(request, state), images)))
+        cut: list[bool] = []
+        reply = _alone(lines(self.think(SYSTEM, self.ask_text(request, state), images), cut), cut)
         try:
             async for raw in reply:
                 try:
@@ -777,15 +791,20 @@ class Core:
                 after = got.get("state") or state
                 if line.verb == "read" and got.get("ok") and got.get("lines"):
                     at, all_ = self.place(after), numbered_as(got["lines"], after.get("text"))
+                    if len(all_) > 1 and not got["lines"][-1]:
+                        all_ = all_[:-1]  # after the last line break
                     again = at in self.whole and self.read.get(at) == all_
                     self.read.pop(at, None)
                     self.read[at] = all_
                     self.whole.add(at)
+                    (self.part.add if got.get("more") else self.part.discard)(at)
                     if not self.failed:  # only a line written wrongly
                         self.problem, self.maybe = "", False
-                    self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"all of it is under READ BEFORE, {len(got['lines'])} lines"))
+                    self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"{'its first part' if got.get('more') else 'all of it'} is under READ BEFORE, {len(got['lines'])} lines"))
                     return None, after, moved or not again, "I read it and did not get to an answer."
                 changed = self.changes(got.get("before") or state, after)
+                if line.verb == "drag" and changed and all(x in MOVED for x in changed):
+                    self.stumbled = True  # a list that only moved under the pointer is no proof of a drop
                 if line.verb == "open":
                     opened = after if got.get("ok") else None
                 elif opened and after["app"] == opened["app"]:
@@ -864,28 +883,6 @@ class Core:
                 await reply.aclose()
         return None, state, moved, why
 
-    def standing(self, state: dict, words: str) -> tuple[int, str]:
-        """The number of the one line with these words, or why it is not clear."""
-
-        def plain(s: str) -> str:
-            return " ".join(s.casefold().split())
-
-        text, want = state.get("text") or {}, plain(words)
-        here = {text["first"] + i: x for i, x in enumerate(text["lines"])} if text else {}
-        # A document that was read is known also where the state does not list it, if it is still so long.
-        kept = self.read.get(self.place(state), []) if self.place(state) in self.whole else []
-        if len(kept) == text.get("total") and all(re.match(r"\d+\| ", x) for x in kept):
-            here = {i: x.split("| ", 1)[1] for i, x in enumerate(kept, 1)} | here
-        if not here or not want:
-            return 0, "no text has the focus" if not here else "write the words of the line"
-        for same in (lambda x: x == want, lambda x: want in x, lambda x: len(x) > 5 and x in want):
-            hits = [n for n, x in here.items() if same(plain(x))]
-            if len(hits) == 1:
-                return hits[0], ""
-            if hits:
-                return 0, f"{len(hits)} lines read {_q(words)}: {', '.join(map(str, sorted(hits)[:12]))}; use text after with the number of the right one"
-        return 0, f"no listed line reads {_q(words)}; copy the words of the line from TEXT" + ("" if len(here) == text.get("total") else ", or read first")
-
     async def do(self, line: Line, batch: dict) -> dict | None:
         args = dict(line.args)
         if line.verb in ("press", "drag"):
@@ -894,15 +891,11 @@ class Core:
                     args[key], wrong = meant(batch, args[key], name)
                     if wrong:
                         return {"ok": False, "error": wrong, "state": None}
-        if line.verb == "text" and line.named:
-            at, wrong = self.standing(batch, line.named)
-            if wrong:
-                return {"ok": False, "error": wrong, "state": None}
-            first = at if args["to"] < 0 else at + 1
-            args |= {"from": first, "to": first - 1}
+        if line.verb == "text" and line.named:  # looked for in the text as it is when it is changed
+            args["target"] = line.named
         if line.verb == "text" and (new := args.get("text")) and new.endswith("\n") and (args["to"] < args["from"] or new.strip()):
             args["text"] = new[:-1]  # lines are put in as lines: this is only the end of the last one
-        if line.verb == "text":
+        if line.verb == "text" and not line.named:
             total = (batch.get("text") or {}).get("total", 0)
             box = next((e for e in batch.get("elements") or [] if e["n"] == args.get("from") and e["role"].startswith(("text", "search"))), None)
             if args.get("from", 0) > total + 1 or not total:
@@ -953,7 +946,8 @@ class Core:
         if line.verb == "type" and got and not got.get("ok") and ONE_LINE.search(got.get("error") or "") and typed.rstrip("\n") and typed.find("\n") == len(typed) - 1:
             # It takes one line, and the end of it means Return: as a step of its own.
             got = await self.send(line, {k: v for k, v in args.items() if k != "risky"} | {"text": typed[:-1]}, batch)
-            if got and got.get("ok") and got.get("state"):
+            # Not when the app does not show that the words arrived: Return would send what stood there.
+            if got and got.get("ok") and got.get("state") and not got.get("unchecked"):
                 return await self.do(Line(f"{line.raw} (its Return)", "keys", {"verb": "keys", "keys": ["return"]}), got["state"])
         if line.verb == "scroll" and args.get("times"):
             last = got
@@ -1182,8 +1176,11 @@ def same_one(old: dict, new: dict, n: int) -> int | None:
         return e["role"], e.get("name"), e.get("value"), row.get("role"), row.get("name")
 
     was, now = ({e["n"]: e for e in s.get("elements") or []} for s in (old, new))
-    if n not in was or old["app"] != new["app"] or old.get("layer") != new.get("layer"):
-        return None
+    if n not in was or any(old.get(k) != new.get(k) for k in ("app", "window", "page", "layer", "layer_text")):
+        return None  # another page: its "Delete" is for something else
+    names, still = ({e.get("name") for e in all_.values() if e.get("name")} for all_ in (was, now))
+    if len(names & still) * 2 < len(names):
+        return None  # the same title, and other things in it
     want = sign(was[n], was)
     before = [k for k, e in was.items() if sign(e, was) == want]
     hits = [k for k, e in now.items() if sign(e, now) == want]
