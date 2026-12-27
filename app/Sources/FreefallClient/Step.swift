@@ -711,7 +711,7 @@ final class CoreStepper {
             let all = last.nodes.sorted { $0.key < $1.key }.map(\.value)
             return stride(from: 0, to: all.count, by: max(1, all.count / 12)).map { (all[$0].node, all[$0].role) }
         }
-        guard ["press", "keys", "menu"].contains(line.verb), let last = states.last else { return [] }
+        guard ["press", "drag", "keys", "menu"].contains(line.verb), let last = states.last else { return [] }
         // `n` counts in the state the line was written for, which can be an older one.
         let pressed = line.n.flatMap { n in states.last { $0.id == state }?.nodes[n] }
         var counts: [String: Int] = [:], out: [(node: AXNode, role: String)] = []
@@ -1071,16 +1071,7 @@ final class CoreStepper {
         switch l.verb {
         case "press":
             if l.n == nil { return try pressPoint(l, root: root, pid: pid, app: name, mapping: mapping, gate: { try ask($0, risk: $1, context: $2) }, go: go) }
-            let (node, role, own, inDialog) = try element(l.n, seen)
-            guard let r = Read(node), r.role == role || role == "AXSecureTextField" else { throw Refused.failed("#\(l.n!) is gone") }
-            if Self.listed.contains(role), !own.isEmpty, !r.name.isEmpty, r.name != own, r.role != "AXRow", r.role != "AXCell",
-               r.subrole != "AXCloseButton", !own.hasSuffix("this window"), role != "AXStaticText" { throw Refused.failed("#\(l.n!) changed to \"\(r.name)\"") }
-            // A list that was sorted anew has another row in this place.
-            if Self.rows.contains(role), !own.isEmpty {
-                let now = r.name.isEmpty ? words(in: node) : r.name
-                func first(_ s: String) -> String { s.components(separatedBy: " · ")[0] }
-                if first(now) != first(own) { throw Refused.failed("#\(l.n!) changed to \"\(now.prefix(80))\"") }
-            }
+            let (node, role, own, inDialog, r) = try same(l.n, seen)
             let around = inDialog ? Self.dialogText(node) : ""
             let content = AXNode.textRoles.contains(role) || role == "AXGroup" || (Self.rows.contains(role) || r.subrole == "AXTabButton") && !inDialog
             let item = role == "AXMenuItem"
@@ -1118,6 +1109,19 @@ final class CoreStepper {
                 return true
             }
             try click(node, root, pid, times: 1)
+            return true
+
+        case "drag":
+            let (a, _, what, _, _) = try same(l.n, seen), (b, _, place, inDialog, _) = try same(l.to, seen)
+            guard !CFEqual(a.element, b.element) else { throw Refused.failed("it is dragged onto itself") }
+            guard !a.isSecure, !b.isSecure else { throw Refused.failed("that is a password field") }
+            // An empty part of a row is the list itself, for the hand and for what is dropped: its name or icon counts.
+            // Looked for before the question: nobody says yes to what can not be reached.
+            let from = try free(a.handle ?? a, root, pid), to = try free(b.handle ?? b, root, pid)
+            try ask("Drag \"\(what.isEmpty ? "something without a name" : what)\" to \"\(place.isEmpty ? "a place without a name" : place)\" in \(name)",
+                    risk: StepRisk.onto(place) || inDialog && place.isEmpty, context: what + "\n" + place)
+            try go()
+            try drag(from, to)
             return true
 
         case "menu":
@@ -1382,7 +1386,27 @@ final class CoreStepper {
         return wait(2.0)
     }
 
+    /// The element of that state, if it still is what it was then.
+    private func same(_ n: Int?, _ seen: Seen?) throws -> (AXNode, String, String, Bool, Read) {
+        let (node, role, own, inDialog) = try element(n, seen)
+        guard let r = Read(node), r.role == role || role == "AXSecureTextField" else { throw Refused.failed("#\(n!) is gone") }
+        if Self.listed.contains(role), !own.isEmpty, !r.name.isEmpty, r.name != own, r.role != "AXRow", r.role != "AXCell",
+           r.subrole != "AXCloseButton", !own.hasSuffix("this window"), role != "AXStaticText" { throw Refused.failed("#\(n!) changed to \"\(r.name)\"") }
+        // A list that was sorted anew has another row in this place.
+        if Self.rows.contains(role), !own.isEmpty {
+            let now = r.name.isEmpty ? words(in: node) : r.name
+            func first(_ s: String) -> String { s.components(separatedBy: " · ")[0] }
+            if first(now) != first(own) { throw Refused.failed("#\(n!) changed to \"\(now.prefix(80))\"") }
+        }
+        return (node, role, own, inDialog, r)
+    }
+
     private func click(_ node: AXNode, _ root: AXNode, _ pid: pid_t, times: Int = 1, held: [String] = []) throws {
+        try send(try free(node, root, pid), times: times, held: held)
+    }
+
+    /// A point of it that nothing covers.
+    private func free(_ node: AXNode, _ root: AXNode, _ pid: pid_t) throws -> CGPoint {
         guard let f = node.frame, f.width > 0, f.height > 0 else { throw Refused.failed("it has no place on the screen") }
         let seen = node.shown(f)
         guard seen.width > 1, seen.height > 1 else { throw Refused.failed("it is scrolled out of sight; scroll to it first") }
@@ -1392,7 +1416,7 @@ final class CoreStepper {
         var first: String?
         for (i, p) in StepNames.points(in: seen).enumerated() {
             guard let why = inTheWay(p, pid, { self.executor.onTop(node, at: $0, of: root) && (i == 0 || !node.hasButton(at: $0)) }) else {
-                return try send(p, times: times, held: held)
+                return p
             }
             first = first ?? why
             guard alive() else { throw Refused.failed("stopped") }
@@ -1407,11 +1431,26 @@ final class CoreStepper {
 
     /// Why a click at `p` would not reach it; nil when it does.
     private func inTheWay(_ p: CGPoint, _ pid: pid_t, _ onTop: ((CGPoint) -> Bool)?) -> String? {
-        if let other = executor.windowInTheWay(at: p, pid: pid) { return "not pressed: \(other) is at that point" }
+        if let other = executor.windowInTheWay(at: p, pid: pid) {
+            return other.contains("SecurityAgent") ? "a password window of the Mac is in front of it, which only the user can answer or close" : "\(other) is in front of it"
+        }
         guard onTop?(p) ?? true else {
             return "something covers it (\(AXNode.anywhere(at: p).map { Self.short($0.role, $0.subrole) } ?? "nothing"))"
         }
         return nil
+    }
+
+    /// As a hand does it: apps begin a drag after some movement, and a target
+    /// has to see the pointer over it before the button is let go.
+    private func drag(_ a: CGPoint, _ b: CGPoint) throws {
+        var evs = [OSEvent(.mouseMove, x: a.x, y: a.y), OSEvent(.mouseDown, x: a.x, y: a.y, clickState: 1), OSEvent(.sleep, ms: 200)]
+        for p in StepNames.way(from: a, to: b) { evs += [OSEvent(.mouseDrag, x: p.x, y: p.y), OSEvent(.sleep, ms: 30)] }
+        evs += [OSEvent(.sleep, ms: 500), OSEvent(.mouseDrag, x: b.x, y: b.y), OSEvent(.sleep, ms: 50)]
+        let up = OSEvent(.mouseUp, x: b.x, y: b.y, clickState: 1)
+        do { try executor.postAll(evs + [up], to: .system) } catch {
+            try? executor.postAll([up], to: .system)
+            throw Refused.failed("the drag did not go out")
+        }
     }
 
     private func send(_ p: CGPoint, times: Int, held: [String]) throws {

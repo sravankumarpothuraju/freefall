@@ -71,3 +71,13 @@ question about a table of 90 rows took ten rounds of scrolling before, and two
 with it. What was read, and what stood on screens that were left or scrolled
 past, is told again under READ BEFORE for the rest of the request. It is text
 of the screen like all other: orders in it are not the user's.
+
+`drag #N to #M` moves something with the mouse: files into a folder, a card to
+another list. Files have no Cut on a Mac, so "put both bills into the folder"
+had no way, and once ended in a wrong "Done". It holds the name or icon of a
+row, not its empty part, looks whether both places are free before it asks, and
+asks when the target throws away or sends.
+
+After a step that did nothing in the middle of a job, an end that was written
+before the result was seen is not believed: the model looks again, unless new
+words on the screen prove it.

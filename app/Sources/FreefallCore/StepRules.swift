@@ -13,13 +13,13 @@ public struct CoreStep: Codable, Equatable, Sendable {
 }
 
 public struct CoreLine: Codable, Equatable, Sendable {
-    public var verb: String  // press menu type keys text window open scroll read
+    public var verb: String  // press drag menu type keys text window open scroll read
     public var n: Int?
     /// menu path, or the app, file or address to open, or the window's app.
     public var target: String?
     /// type: what to type. text: the new lines; nil only selects.
     public var text: String?
-    /// text: first and last line, 1-based. `to == from - 1` inserts before `from`.
+    /// drag: n is dropped on the element `to`. text: first and last line, 1-based. `to == from - 1` inserts before `from`.
     public var from: Int?
     public var to: Int?
     public var keys: [String]?
@@ -255,6 +255,11 @@ public enum StepRisk {
     }
 
     /// The word that makes `text` risky, nil when none does.
+    /// Something dropped on this is thrown away, sent or the like.
+    public static func onto(_ place: String) -> Bool {
+        !Set(words(in: place)).isDisjoint(with: ["trash", "bin"]) || word(in: place) != nil
+    }
+
     public static func word(in text: String, dialog: Bool = false) -> String? {
         if dialog, isSentence(text) { return inSentences(text) }
         return command(text, dialog: dialog, menu: false)
@@ -411,6 +416,15 @@ public enum StepNames {
     public static func lasting(_ title: String) -> String {
         for word in ["Undo", "Redo"] where title.hasPrefix(word + " ") { return word }
         return title
+    }
+
+    /// The points a drag goes through: small steps at first, so that the app sees it begin.
+    public static func way(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
+        let dx: CGFloat = b.x - a.x, dy: CGFloat = b.y - a.y, long: CGFloat = hypot(dx, dy)
+        let begin: CGFloat = long > 0 ? min(0.4, 6 / long) : 0
+        var parts: [CGFloat] = [begin / 2, begin]
+        for i in 1...12 { parts.append(begin + (1 - begin) * CGFloat(i) / 12) }
+        return parts.map { t in CGPoint(x: a.x + dx * t, y: a.y + dy * t) }
     }
 
     public static func plain(_ s: String) -> String { StepRisk.words(in: s).joined(separator: " ") }

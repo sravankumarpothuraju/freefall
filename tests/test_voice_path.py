@@ -446,7 +446,7 @@ def test_the_screen_is_looked_at_when_a_request_begins(case):
     async def run():
         s = session()
         s.capabilities.add("core")
-        s.mode, s.local, s.core_names = "drive", False, "OldPage"
+        s.mode, s.local, s.core_names, s.platform = "drive", False, "OldPage", "macos"  # the hints are for the Mac
         s.cfg.stt = "openai:x" if case == "cloud speech" else "whisper:small"
         if case == "a task runs":
             await running(s)

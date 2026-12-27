@@ -45,6 +45,7 @@ SYSTEM = """You operate a Mac for the user, who speaks to you. You get their req
 
 Tools:
 press #N "name"              press or focus a listed element. The name as the state gives it (of a long one the first words), nothing when it has none. Add x2 to double-click it: press #N "name" x2. To select several: press the first one plainly, then each other one with cmd at the end, or the last of a row of them with shift
+drag #N "name" to #M "name"  moves something with the mouse: files into a folder, a card to another list, a slider. When several are selected, drag one of them. The way to move files: there is no Cut for them
 menu "File > Save"           an item of the menu bar of the app in front; ▸ marks an item that holds more: continue the path with the one they named, even though the state does not list it. A part of a name is enough
 keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down" 3
 type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field; what stands in a field of one line is replaced. Anything else (a cell, a row) must be pressed first
@@ -93,6 +94,7 @@ class Line:
     args: dict[str, Any] = field(default_factory=dict)
     text: str = ""  # done, ask, cant, done_if
     gone: bool = False
+    onto: str = ""  # drag: the name the model gives to the target
     named: str = ""  # press: the name the model gives #N; scroll: the words to scroll to
 
     @property
@@ -145,6 +147,10 @@ def parse(raw: str) -> Line:
     if m := re.fullmatch(rf"press {_STR}(?:\s+x(\d))?(?:\s+(cmd|shift))?", s):  # its number is looked up
         out = line("press", n=0, times=int(m[2]) if m[2] else None, keys=[m[3]] if m[3] else None)
         out.named = _unquote(m[1])[:200]
+        return out
+    if m := re.fullmatch(rf"drag #(\d+)(?:\s+{_STR})?\s+(?:in|on)?to #(\d+)(?:\s+{_STR})?", s):
+        out = line("drag", n=int(m[1]), to=int(m[3]))
+        out.named, out.onto = _unquote(m[2] or ""), _unquote(m[4] or "")
         return out
     if m := re.fullmatch(rf"press (\d+)[ ,]+(\d+)(?:\s+{_STR})?(?:\s+(cmd|shift))?", s):
         return line("press", x=int(m[1]), y=int(m[2]), target=_unquote(m[3])[:80] if m[3] else None, keys=[m[4]] if m[4] else None)
@@ -526,7 +532,7 @@ class Core:
         self.tried: set[tuple[str, str, str]] = set()
         self.on: set[tuple[str, str, str]] = set()  # menu items that had their tick already
         self.on_again = False
-        self.left = self.backed = self.blind = False
+        self.left = self.backed = self.blind = self.stumbled = False
         self.field: tuple[str, int] | None = None  # the text field pressed last, and its state
         self.sure: set[str] = set()  # text lines that were asked about once
         self.talked = False  # a done after talk was sent back once
@@ -798,6 +804,7 @@ class Core:
                         self.tried.add(key)  # the same press on the same screen fails again
                     self.problem, self.failed, self.maybe = _plain(error), line.verb, bool(changed)
                     self.winding += 1
+                    self.stumbled = bool(self.did)  # in the middle of a job
                     self.steps.append(f"{line.raw} -> failed: {error}" + (f"; and {'; '.join(changed)[:300]}" if changed else "") + REST)
                     return None, state, moved, _plain(error)
                 self.ok = True
@@ -806,6 +813,8 @@ class Core:
                 self.unchecked.discard(what)
                 if got.get("unchecked"):
                     self.unchecked.add(what)
+                if self.failed == line.verb:
+                    self.stumbled = False  # the same worked now
                 if changed or so and self.failed in ("", line.verb):
                     self.problem, self.maybe, self.idle = "", False, ""
                 elif so:
@@ -832,6 +841,7 @@ class Core:
                 else:
                     self.tried.add(key)
                     self.idle, self.failed = NOTHING, line.verb
+                    self.stumbled = len(self.did) > 1  # it is in there itself
                     self.winding += 1
                     if self.problem:
                         self.problem = "The next try changed nothing on the screen."
@@ -870,11 +880,12 @@ class Core:
 
     async def do(self, line: Line, batch: dict) -> dict | None:
         args = dict(line.args)
-        if line.named and line.verb == "press":
-            n, wrong = meant(batch, args["n"], line.named)
-            if wrong:
-                return {"ok": False, "error": wrong, "state": None}
-            args["n"] = n
+        if line.verb in ("press", "drag"):
+            for key, name in (("n", line.named), ("to", line.onto)):
+                if name:
+                    args[key], wrong = meant(batch, args[key], name)
+                    if wrong:
+                        return {"ok": False, "error": wrong, "state": None}
         if line.verb == "text" and line.named:
             at, wrong = self.standing(batch, line.named)
             if wrong:
@@ -925,9 +936,11 @@ class Core:
         got = await self.send(line, {**args, "text": line.named} if line.verb == "scroll" and line.named else args, batch)
         # Many pages draw their list anew after each click: the same button of the
         # same row is another one then. Nothing was pressed yet.
-        if got and "n" in args and GONE in (got.get("error") or "") and got.get("state") and (n := same_one(batch, got["state"], args["n"])):
-            args, batch = {**args, "n": n}, got["state"]  # also for the yes, if it asks
-            got = await self.send(line, args, batch)
+        if got and "n" in args and GONE in (got.get("error") or "") and got.get("state"):
+            new = {k: same_one(batch, got["state"], args[k]) for k in ("n", "to") if k in args}
+            if all(new.values()):
+                args, batch = {**args, **new}, got["state"]  # also for the yes, if it asks
+                got = await self.send(line, args, batch)
         typed = args.get("text") or ""
         if line.verb == "type" and got and not got.get("ok") and ONE_LINE.search(got.get("error") or "") and typed.rstrip("\n") and typed.find("\n") == len(typed) - 1:
             # It takes one line, and the end of it means Return: as a step of its own.
@@ -1036,7 +1049,9 @@ class Core:
         # waits for can come from such a step as well.
         # The same when its lines opened a menu: keys can go to another part than it thought.
         menu = state.get("layer") == "menu" and batch.get("layer") != "menu"
-        if self.blind and (menu or self.winding >= WINDING) and not (self.left or self.problem):
+        # And when a job of several steps stumbled in the middle, if no new words prove the end.
+        proof = line.verb == "done_if" and (line.gone or not has(batch, line.text))
+        if self.blind and (menu or self.winding >= WINDING or self.stumbled and not proof) and not (self.left or self.problem):
             self.left = True
             self.unseen = "you wrote done before you saw this STATE. Compare it with the request: done only if the request itself is done, not a step on the way; otherwise go on, or say cant with what is missing", "I could not see that it is done."
             return None, state
@@ -1196,8 +1211,9 @@ def ordered(state: dict, args: dict, request: str, before: list[str] = ()) -> bo
     def words(s: Any) -> str:
         return " ".join(re.findall(r"\w+", _flat(s).casefold()))
 
-    if args.get("verb") == "press" and args.get("n"):
-        target = next((e.get("name") for e in state.get("elements") or [] if e["n"] == args["n"]), "")
+    if args.get("verb") in ("press", "drag") and args.get("n"):
+        n = args["to"] if args["verb"] == "drag" else args["n"]  # where it goes is what counts
+        target = next((e.get("name") for e in state.get("elements") or [] if e["n"] == n), "")
     elif args.get("verb") in ("press", "open", "menu"):
         target = str(args.get("target") or "").split(" > ")[-1]
         if m := re.match(r"https?://([^/?#\s]+)", target):
@@ -1209,7 +1225,8 @@ def ordered(state: dict, args: dict, request: str, before: list[str] = ()) -> bo
         return False
     texts = [str(v) for e in state.get("elements") or [] for v in (e.get("name"), e.get("value")) if v and len(str(v)) > len(want) + 6]
     texts += [" ".join((state.get("text") or {}).get("lines") or []), state.get("layer_text") or "", *before]
-    return any(re.search(rf"\b{_ORDER}(?: \w+){{0,3}}? {re.escape(want)}", words(t)) for t in texts)
+    told = r"(?:drag|drop|move|put)(?: \w+){0,6}? (?:to|into|onto|on|in)(?: the)?" if args["verb"] == "drag" else rf"{_ORDER}(?: \w+){{0,3}}?"
+    return any(re.search(rf"\b{told} {re.escape(want)}", words(t)) for t in texts)
 
 
 def _fits(request: str, state: dict) -> int:

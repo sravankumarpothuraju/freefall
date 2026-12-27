@@ -221,3 +221,15 @@ import Testing
     #expect(StepNames.titled("budgets", "budget") == nil)
     #expect(StepNames.titled("A", "a") == nil)
 }
+
+@Test func aDropAsksWhereItThrowsAwayOrSends() {
+    for x in ["Trash", "Move to Bin", "Delete", "Send"] { #expect(StepRisk.onto(x), "\(x)") }
+    for x in ["bills", "old · Today at 6:07 AM · -- · Folder", "Done", "Documents", "In progress"] { #expect(!StepRisk.onto(x), "\(x)") }
+}
+
+@Test func aDragBeginsSlowlyAndEndsOnItsTarget() {
+    let a = CGPoint(x: 10, y: 10), b = CGPoint(x: 310, y: 410), w = StepNames.way(from: a, to: b)
+    #expect(hypot(w[0].x - a.x, w[0].y - a.y) < 5 && abs(w.last!.x - b.x) < 0.01 && abs(w.last!.y - b.y) < 0.01)
+    #expect(zip(w, w.dropFirst()).allSatisfy { $0.x <= $1.x && $0.y <= $1.y })
+    #expect(StepNames.way(from: a, to: a).allSatisfy { $0 == a })
+}

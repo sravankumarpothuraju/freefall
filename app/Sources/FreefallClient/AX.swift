@@ -120,6 +120,17 @@ public struct AXNode: CustomStringConvertible {
         return all.element(at: p)
     }
 
+    /// What a hand would take of a row: its icon or name, the first thing in it.
+    var handle: AXNode? {
+        guard ["AXRow", "AXCell", "AXOutlineRow"].contains(role) else { return nil }
+        var level = children
+        for _ in 0..<4 {
+            if let n = level.first(where: { ["AXImage", "AXStaticText", "AXTextField"].contains($0.role) && ($0.frame?.width ?? 0) > 1 }) { return n }
+            level = level.prefix(12).flatMap { $0.children }
+        }
+        return nil
+    }
+
     /// The list row this is, or is in.
     var row: AXNode? {
         var at: AXNode? = self

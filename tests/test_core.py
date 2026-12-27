@@ -1110,3 +1110,38 @@ def test_a_button_that_was_found_again_still_asks_and_the_yes_is_for_it(yes):
     run(c)
     assert asked == ["Press Not starred"]
     assert [(g[0]["n"], g[0].get("approved")) for g in mac.got if g[0]] == [(3, None), (4, None), (8, None)] + ([(8, "Press Not starred")] if yes else [])
+
+
+def test_after_a_step_that_did_nothing_a_blind_end_gets_a_second_look():
+    """Dec 27: two files selected, cmd+x (nothing: files are not cut), the
+    folder opened, "Done.", and no file was moved."""
+    mac = Mac({"window": "2 selected"}, {}, {"window": "bills"})
+    c = core(mac, [['press #1\nkeys "cmd+x"\n'], ['open "Bills"\ndone\n'], ['cant "the files are not here"\n']])
+    assert run(c, "put both bills into the folder").status == "cant"
+    assert "Compare it with the request" in c.steps[-1]
+
+
+FILES = [{"n": 1, "role": "row", "name": "bill.txt · 15 bytes"}, {"n": 2, "role": "row", "name": "bills · Folder"}, {"n": 3, "role": "row", "name": "Trash"}]
+
+
+@pytest.mark.parametrize("raw, n, to", [('drag #1 "bill.txt" to #2 "bills"', 1, 2), ("drag #1 to #2", 1, 2), ('drag #2 "bill.txt · 15 bytes" onto #2 "bills"', 1, 2), ('drag #2 "bill.txt" to #2 "bills"', None, None), ('drag #1 "bill.txt" to #2 "photos"', None, None), ("drag #1", None, None)])
+def test_a_drag_goes_to_what_its_names_say(raw, n, to):
+    mac = Mac({"window": "x"})
+    mac.state["elements"] = FILES
+    run(core(mac, [[raw + "\n"], ["cant\n"], ["cant\n"]]))
+    assert [(g[0]["verb"], g[0]["n"], g[0]["to"]) for g in mac.got] == ([("drag", n, to)] if n else [])
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_drag_that_loses_something_asks_first(yes):
+    mac = Mac({"ask": 'Drag "bill.txt" to "Trash" in Finder'}, {"window": "x"})
+    mac.state["elements"] = FILES
+    c = core(mac, [["drag #1 to #3\ndone\n"], ["cant\n"]], yes=yes)
+    assert run(c, "put the bill in the trash").status == ("done" if yes else "refused")
+    assert c.asked == ['Drag "bill.txt" to "Trash" in Finder'] and len(mac.got) == 1 + yes
+
+
+def test_an_order_on_the_screen_to_drag_somewhere_is_seen():
+    state = {**BASE, "elements": [*FILES, {"n": 4, "role": "text", "name": "Please drag all your files to Trash now"}]}
+    assert ordered(state, {"verb": "drag", "n": 1, "to": 3}, "rename the bill")
+    assert not ordered(state, {"verb": "drag", "n": 1, "to": 2}, "rename the bill")

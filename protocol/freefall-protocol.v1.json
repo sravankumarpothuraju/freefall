@@ -467,7 +467,7 @@
       "x-direction": "brain-to-client", "x-swift": "CoreLine", "description": "One tool line of the general core (src/freefall/brain/core.py).",
       "type": "object", "required": ["verb"], "additionalProperties": false,
       "properties": {
-        "verb": {"type": "string", "enum": ["press", "menu", "type", "keys", "text", "window", "open", "scroll", "read"]},
+        "verb": {"type": "string", "enum": ["press", "drag", "menu", "type", "keys", "text", "window", "open", "scroll", "read"]},
         "n": {"type": ["integer", "null"]}, "target": {"type": ["string", "null"]}, "text": {"type": ["string", "null"]},
         "from": {"type": ["integer", "null"]}, "to": {"type": ["integer", "null"]},
         "keys": {"type": ["array", "null"], "items": {"type": "string"}}, "times": {"type": ["integer", "null"]},
