@@ -111,9 +111,16 @@ def parse(raw: str) -> Line:
     """One tool line, or BadLine. Nothing is guessed: a line that is not
     clear is told back to the model."""
     s = raw.strip().strip("`").strip()
+    # Outside of quotes the mark counts however it is written: a lost one is a
+    # question that is never asked. What the model says about it is no part.
+    bare = re.sub(_STR, lambda m: "\"" * len(m[0]), s)
     risky = False
-    if m := re.search(r"\s+\(?risky\)?\.?\s*$", s):
+    if re.match(r"(?:done|ask|cant|note)", s):
+        s = re.sub(r"\s+\(?risky\)?\.?\s*$", "", s)
+    elif m := re.search(r"[^\w\"]*\brisky\b", bare, re.I):
         s, risky = s[: m.start()], True
+    if re.search(r"\d{7}", bare):
+        raise BadLine("there is no such number")
 
     def line(verb: str, **args: Any) -> Line:
         if risky:
@@ -626,7 +633,7 @@ class Core:
         images, self.shown = ([self.frame[0]] if self.frame else []), self.frame
         self.frame = None
         batch = state  # #N and line numbers mean this state
-        opened = False
+        opened: dict | None = None  # the app that the last `open` brought, as it is now
         moved, why, ran, talk = False, "", 0, ""
         reply = _alone(lines(self.think(SYSTEM, self.ask_text(request, state), images)))
         try:
@@ -682,15 +689,18 @@ class Core:
                     self.steps.append(f"{line.raw} -> not run: it did nothing here before; choose another way")
                     return None, state, moved, why or "The same step did nothing before."
                 # After an `open` the keys are for the app that came, not the one before.
-                got = await self.do(line, state if opened and not numbered else batch)
+                # When another one came in front since, they are refused there.
+                got = await self.do(line, opened if opened and not numbered else batch)
                 if got is None:
                     return Outcome("failed", "The app did not answer."), state, moved, ""
                 if got.get("refused"):
                     return Outcome("refused", "Okay, I left it."), state, moved, ""
                 after = got.get("state") or state
                 changed = self.changes(got.get("before") or state, after)
-                if after["app"] != state["app"] or line.verb == "open":
-                    opened = line.verb == "open" and bool(got.get("ok"))
+                if line.verb == "open":
+                    opened = after if got.get("ok") else None
+                elif opened and after["app"] == opened["app"]:
+                    opened = after
                 if line.verb == "open" or after["app"] != state["app"]:
                     self.states = []
                 else:
@@ -879,11 +889,22 @@ class Core:
         same = all(state.get(k) == batch.get(k) for k in ("app", "layer", "layer_text"))
         return kind if kind in ("sheet", "dialog") and not same else ""
 
+    def scrolled_off(self, state: dict, words: str) -> bool:
+        """The words were in the text, and only a part of the text is shown."""
+        text = state.get("text") or {}
+        want = " ".join(words.casefold().split())
+        old = (" ".join(" ".join((s.get("text") or {}).get("lines") or []).casefold().split()) for s in self.states)
+        return len(text.get("lines") or []) < text.get("total", 0) and any(want in o for o in old)
+
     async def finish(self, line: Line, state: dict, batch: dict):
         if line.verb == "ask":
             return Outcome("asked", line.text or "What should I do?"), state
         if line.verb == "cant":
             return Outcome("cant", line.text or "I can't do that here."), state
+        # "Save changes?" comes a moment after the window was told to close. The
+        # model wrote its end before it could see that; so one more look.
+        if self.blind and not state.get("layer"):
+            state = (await self._step(None, None) or {}).get("state") or state
         # Also the words waited for can stand in the question that opened.
         if new := self.opened_dialog(batch, state):
             self.unseen = f"not yet: a {new} opened and may wait for an answer", f"A {new} is open."
@@ -914,7 +935,7 @@ class Core:
                 if has(state, line.text) != line.gone and not self.opened_dialog(batch, state):
                     # A list that was cut may only not show it. And after a line that failed or did
                     # nothing, something that went away by itself proves nothing.
-                    cut = line.gone and bool(state.get("more") or self.idle)
+                    cut = line.gone and bool(state.get("more") or state.get("thin") or self.idle or self.scrolled_off(state, line.text))
                     if self.problem or cut:
                         self.maybe, self.idle = True, ""
                         break

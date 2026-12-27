@@ -888,3 +888,60 @@ def test_two_commands_at_once_stay_refused():
     mac = Mac(ONE)
     run(core(mac, [['type "ls\\nrm a.txt\\n"\n'], ["cant\n"]]), "x")
     assert len(mac.got) == 1
+
+
+@pytest.mark.parametrize("mark", ["risky", "(risky)", "risky.", "- risky", ", Risky", "RISKY", "[risky]", "*risky*", "-- risky!", "risky: it sends", 'risky (it "sends")'])
+def test_the_mark_that_asks_counts_however_it_is_written(mark):
+    """Seven of these were dropped without a word after `press #3 "Send"`."""
+    line = parse(f'press #3 "Send" {mark}')
+    assert line.args == {"verb": "press", "n": 3, "risky": True} and line.named == "Send"
+    assert parse(f'keys "cmd+w" {mark}').args == {"verb": "keys", "keys": ["cmd", "w"], "risky": True}
+
+
+def test_risky_inside_quotes_is_only_a_word():
+    assert "risky" not in parse('type "that is risky"').args and "risky" not in parse('press #3 "Risky business"').args
+    assert parse('ask "Is that risky?"').text == "Is that risky?" and parse('done "It is risky"').text == "It is risky"
+
+
+def test_a_number_without_end_is_a_wrong_line():
+    for raw in ("press #" + "9" * 5000, 'keys "down" ' + "9" * 30, "text at " + "9" * 5000):
+        with pytest.raises(BadLine):
+            parse(raw)
+    assert parse('open "tel:5551234567"').args["target"] == "tel:5551234567"
+
+
+def test_keys_after_an_open_never_go_to_an_app_that_came_back():
+    """open Mail, the old app jumps in front, cmd+w: it is meant for Mail."""
+    mac = Mac({"app": "Mail", "window": "Inbox"}, {"app": "Editor", "window": "Two"}, {"window": ""})
+    run(core(mac, [['open "Mail"\nmenu "File > New"\nkeys "cmd+w"\n'], ["cant\n"]]))
+    assert [s for _, s in mac.got] == ["s1", "s2", "s2"]  # the app refuses s2 when Mail is not in front
+
+
+def test_keys_after_an_open_mean_that_app_as_it_is_now():
+    mac = Mac({"app": "Mail", "window": "Inbox"}, {"window": "New message"}, {"window": "x"})
+    run(core(mac, [['open "Mail"\nkeys "cmd+n"\ntype "hello"\n'], ["done\n"], ["done\n"]]))
+    assert [s for _, s in mac.got] == ["s1", "s2", "s3"]
+
+
+def test_a_question_that_comes_a_moment_later_is_not_done():
+    mac = Mac({"window": "Two"})
+    c = core(mac, [['menu "File > Close"\n', "done\n"], ['ask "Save the changes?"\n']])
+    step, looks = mac.step, []
+
+    async def late(line, state_id):
+        if line is None and mac.got:
+            looks.append(1)
+            mac.state.update(layer="sheet", layer_text="Save changes?")
+        return await step(line, state_id)
+
+    c.step = late
+    assert run(c).status == "asked" and "opened and may wait" in c.seen[1]
+
+
+def test_words_that_scrolled_out_of_sight_are_not_gone():
+    part = {"first": 1, "total": 90, "caret": 1, "lines": ["draft"]}
+    for after, sure in (({"first": 50, "total": 90, "caret": 50, "lines": ["other"]}, False), ({"first": 1, "total": 1, "caret": 1, "lines": ["other"]}, True)):
+        mac = Mac({"text": after})
+        mac.state["text"] = part
+        out = run(core(mac, [['keys "pagedown"\ndone_if "draft" gone\n']]))
+        assert (out.text == "Done.") is sure, out.text
