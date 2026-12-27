@@ -170,6 +170,11 @@ public struct EchoWatch {
     static let quiet = 0.03
     /// With it on nobody can hear if that app is silent: look again.
     static let again: TimeInterval = 300
+    /// macOS lowers the music while it is on, so each look makes the music
+    /// louder for a few seconds. Music that was heard is left alone for longer.
+    static let heardAgain: TimeInterval = 3600
+    /// The apps that had the speakers open when the room was loud with them.
+    private var heard: Set<UInt32> = []
     private var recent: [(at: TimeInterval, level: Double)] = []
     private var asked = -Double.infinity
     private var onSince: TimeInterval?
@@ -200,7 +205,9 @@ public struct EchoWatch {
             // The next app may take over before the first one stops.
             cause.formUnion(apps.subtracting(last).subtracting(silent))
             if !apps.isDisjoint(with: cause) { played = now }
-            guard idle, now - played >= 5 || now - since >= Self.again else { return nil }
+            // One of them stopped: the others may be silent, so look soon.
+            let known = !heard.isEmpty && heard.isSubset(of: apps)
+            guard idle, now - played >= 5 || now - since >= (known ? Self.heardAgain : Self.again) else { return nil }
             unknown = apps
             return false
         }
@@ -217,7 +224,9 @@ public struct EchoWatch {
         if cause.isEmpty, !apps.isEmpty, (low(2, share: 0.5) ?? 0) >= Self.loud, !open.isEmpty { cause = open }
         // Louder for longer than people talk: a silent app is not silent any more.
         if cause.isEmpty, !apps.isEmpty, (low(8, share: 0.25) ?? 0) >= Self.loud { cause = apps }
-        return cause.isEmpty ? nil : true
+        guard !cause.isEmpty else { return nil }
+        heard = (low(1, share: 0.25) ?? 0) >= Self.loud ? apps : []
+        return true
     }
 
     /// The level that `share` of the last `seconds` stays under; nil before that much was heard.

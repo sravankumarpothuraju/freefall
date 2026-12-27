@@ -39,4 +39,20 @@ private func run(_ w: inout EchoWatch, from: Double, seconds: Double, level: Dou
         #expect(run(&w, from: 0, seconds: 60, level: 0.01, on: &on, playing: [7]) == [])
         #expect(run(&w, from: 60, seconds: 5, level: 0.2, on: &on, playing: [7, 1]) == [true])
     }
+
+    /// Dec 27: each look made the music louder for seconds, every five minutes.
+    @Test func musicThatWasHeardIsNotCheckedEveryFiveMinutes() {
+        var w = EchoWatch(), on = false
+        _ = run(&w, from: 0, seconds: 5, level: 0.01, on: &on, playing: [7])
+        #expect(run(&w, from: 5, seconds: 5, level: 0.2, on: &on, playing: [7, 1]) == [true])
+        #expect(run(&w, from: 10, seconds: 3000, level: 0.01, on: &on, playing: [7, 1]) == [])
+        #expect(run(&w, from: 3010, seconds: 10, level: 0.01, on: &on, playing: [7]) == [false])
+    }
+
+    @Test func anAppThatOpenedInAQuietRoomIsCheckedAgain() {
+        var w = EchoWatch(), on = false
+        _ = run(&w, from: 0, seconds: 5, level: 0.01, on: &on, playing: [])
+        #expect(run(&w, from: 5, seconds: 1.5, level: 0.04, on: &on, playing: [1]) == [true])
+        #expect(run(&w, from: 6.5, seconds: 310, level: 0.01, on: &on, playing: [1]) == [false])
+    }
 }
