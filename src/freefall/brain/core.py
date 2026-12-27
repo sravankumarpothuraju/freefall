@@ -1126,9 +1126,11 @@ class Core:
         told = self.blind and not proof and self.said(state, self.request)
         # Several lines, and the screen is as it was before them: a search that found nothing, for one.
         back = self.blind and line.verb == "done" and len(self.did) > 2 and not diff(batch, state)
-        if self.blind and (menu or told or back or self.winding >= WINDING or self.stumbled and not proof) and not (self.left or self.problem):
+        # A window that waits for a choice is not the end, unless opening it was all.
+        waits = state.get("layer") in ("sheet", "dialog") and line.verb == "done" and not line.text and state["layer"]
+        if self.blind and (menu or told or back or waits or self.winding >= WINDING or self.stumbled and not proof) and not (self.left or self.problem):
             self.left = True
-            self.unseen = (f"the page says now: {_q(told[:200])}. " if told else "") + ("the screen is just as it was before your lines. " if back else "") + "you wrote done before you saw this STATE. Compare it with the request: done only if the request itself is done, not a step on the way; otherwise go on, or say cant with what is missing", "I could not see that it is done."
+            self.unseen = (f"the page says now: {_q(told[:200])}. " if told else "") + ("the screen is just as it was before your lines. " if back else "") + (f"the {waits} is still open and waits. " if waits else "") + "you wrote done before you saw this STATE. Compare it with the request: done only if the request itself is done, not a step on the way; otherwise go on, or say cant with what is missing", "I could not see that it is done."
             return None, state
         cut = False
         # Words that were there before the lines ran prove nothing.
@@ -1208,7 +1210,9 @@ def meant(state: dict, n: int, name: str) -> tuple[int, str]:
     if own["role"] in ("row", "cell") and any(f" {want} " in f" {w} " for w in has_):
         return n, ""
     part = any(min(len(w), len(want)) > 2 and (w in want or want in w) for w in has_)
-    if part and not same:
+    # Words beside a button can be named as its beginning: "Resume" next to "Resume: No file chosen".
+    label = own["role"] not in ("text", "heading") and all(e["role"] in ("text", "heading") for e in all_ if e["n"] in same)
+    if part and (not same or label):
         return n, ""
     if len(same) == 1 and not part:  # "Save" for "Save as" with a "Save" beside it stays unclear
         return same[0], ""

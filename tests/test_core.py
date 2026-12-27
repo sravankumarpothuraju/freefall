@@ -1379,3 +1379,23 @@ def test_a_scrolled_list_is_not_told_twice():
     c = core(mac, [["scroll down\n"], ["cant\n"], ["cant\n"]])
     run(c)
     assert c.seen[1].split("READ BEFORE")[1].split("STATE NOW")[0].count("a0 · on") == 1
+
+
+def test_done_while_a_window_still_waits_is_looked_at_again():
+    """Only the search was typed in the Open window; nothing was opened yet."""
+    sheet = {"layer": "sheet", "layer_text": "Open", "elements": els(("search field", "Search"), ("button", "Open"))}
+    mac = Mac({"focus": {"role": "search field", "name": "Search"}})
+    mac.state.update(sheet)
+    c = core(mac, [['type "guide" #1\ndone\n'], ["cant\n"]])
+    assert run(c, "attach the guide").status == "cant"
+    assert "the sheet is still open and waits" in c.seen[1]
+    # Said on the screen itself, it counts.
+    mac = Mac()
+    mac.state.update(sheet)
+    assert run(core(mac, [["done\n"]]), "open the window").status == "done"
+
+
+def test_a_label_beside_a_button_is_not_what_is_pressed():
+    state = {"elements": els(("text", "Resume (PDF)"), ("button", "Resume (PDF): No file chosen"), ("button", "Save"), ("button", "Save as"))}
+    assert meant(state, 2, "Resume (PDF)") == (2, "")
+    assert meant(state, 4, "Save")[1]  # two buttons: unclear

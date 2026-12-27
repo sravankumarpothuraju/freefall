@@ -245,6 +245,8 @@ public struct AXNode: CustomStringConvertible {
         for _ in 0..<40 {
             guard let n = at else { break }
             if ["AXScrollArea", "AXWindow", "AXSheet"].contains(n.role), let f = n.frame, f.width > 0, f.height > 0 { out = out.intersection(f) }
+            // An Open window hangs from the window of a page and can stand out over its edges.
+            if n.role == "AXSheet" || n.role == "AXWindow" { break }
             at = n.parent
         }
         return out.isNull ? .zero : out
