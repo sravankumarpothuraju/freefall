@@ -14,7 +14,49 @@ private func run(_ w: inout EchoWatch, from: Double, seconds: Double, level: Dou
     return out
 }
 
+/// As `run`, with the microphone hearing everything. Music moves; a room does not.
+private func hear(_ w: inout EchoWatch, from: Double, seconds: Double, level: Double, moves: Double = 0,
+                  on: inout Bool, playing: Set<UInt32>) {
+    for i in 0..<Int(seconds * 25) {
+        let now = from + Double(i) * 0.04
+        let l = level + moves * sin(now * 5) + 0.01 * sin(now * 41)
+        if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, playing: { playing }) { on = next }
+    }
+}
+
 @Suite struct EchoWatchTests {
+    /// Dec 27: the amplifier went off and the music stopped. A remote desktop
+    /// kept the speakers open without a sound, and a fan was running.
+    @Test func aSilentAppAfterTheMusicDoesNotKeepItDeaf() {
+        var w = EchoWatch(), on = false
+        hear(&w, from: 0, seconds: 30, level: 0.45, moves: 0.15, on: &on, playing: [7, 1])
+        #expect(on)
+        hear(&w, from: 30, seconds: 2, level: 0.09, on: &on, playing: [7])
+        #expect(!on)
+        for i in 0..<60 {
+            hear(&w, from: 32 + Double(i), seconds: 1, level: 0.09, on: &on, playing: [7])
+            #expect(!on)
+        }
+        hear(&w, from: 92, seconds: 4, level: 0.45, moves: 0.15, on: &on, playing: [7, 1])
+        #expect(on)
+    }
+
+    @Test func aFanIsNotMusic() {
+        var w = EchoWatch(), on = false
+        hear(&w, from: 0, seconds: 8, level: 0.12, on: &on, playing: [7])
+        #expect(!on)
+        hear(&w, from: 8, seconds: 60, level: 0.12, on: &on, playing: [7])
+        #expect(!on)
+    }
+
+    @Test func theNextAppThatCanBeHeardIsMusic() {
+        var w = EchoWatch(), on = false
+        hear(&w, from: 0, seconds: 20, level: 0.45, moves: 0.15, on: &on, playing: [1])
+        hear(&w, from: 20, seconds: 5, level: 0.45, moves: 0.15, on: &on, playing: [1, 2])
+        hear(&w, from: 25, seconds: 5, level: 0.45, moves: 0.15, on: &on, playing: [2])
+        #expect(on)
+    }
+
     @Test func onWhileAnotherAppPlaysAndOffAfterIt() {
         var w = EchoWatch(), on = false
         #expect(run(&w, from: 0, seconds: 5, level: 0.01, on: &on, playing: []) == [])

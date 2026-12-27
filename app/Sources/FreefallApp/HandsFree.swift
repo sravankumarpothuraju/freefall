@@ -3,6 +3,7 @@ import AVFoundation
 import Combine
 import FreefallClient
 import FreefallCore
+import os
 
 /// Keep the quarter second before speech. Nothing leaves the buffer until
 /// TalkPause has heard enough speech to rule out a tap or a knock.
@@ -188,6 +189,7 @@ extension AppState {
     }
 
     static let wakeAnswerLost = 15.0
+    private static let micLog = Logger(subsystem: "ai.freefall.app", category: "microphone")
 
     /// "Hey Freefall" is on, so it must come back by itself after anything: a
     /// microphone that did not open or fell silent, an unlock macOS did not
@@ -341,6 +343,8 @@ extension AppState {
                                                                idle: byItself || !utterance.pause.speechStarted,
                                                                hears: !mic.removesEcho, playing: otherPlayers) {
             musicPlays = on
+            // Only the loudness, never what was heard.
+            Self.micLog.notice("music \(on ? "plays" : "stopped", privacy: .public), level \(level, format: .fixed(precision: 2), privacy: .public)")
         }
         if mic.removesEcho != (musicPlays && !byItself) { mic.removeEcho(musicPlays && !byItself) }
         // A task can still be stopped by voice.
