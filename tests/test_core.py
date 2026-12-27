@@ -1035,8 +1035,9 @@ def test_a_row_that_opens_nothing_says_that_it_is_in_sight():
     mac = Mac({})
     mac.state["elements"] = [{"n": 1, "role": "row", "name": "27 · Tom"}]
     c = core(mac, [["press #1\n"], ["done\n"]])
-    run(c, "show me the ticket of Tom")
+    out = run(c, "show me the ticket of Tom")
     assert "in sight and opens nothing" in c.steps[0]
+    assert (out.status, out.text) == ("done", "It is on the screen: 27 · Tom")
 
 
 def test_a_document_that_was_read_has_the_line_numbers_of_text():

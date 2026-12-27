@@ -39,6 +39,7 @@ PAGES = 40  # scroll to "words": then it says how far it got
 WINDING = 5  # rounds plus failed steps: from here on an unseen "done" gets a second look
 REST = "; any lines after it were not run"
 NOTHING = "I did it, but nothing changed on screen, so I can't confirm it."
+IN_SIGHT = "It is on the screen: "
 UNCHECKED = "Done, but I could not check it."
 
 SYSTEM = """You operate a Mac for the user, who speaks to you. You get their request, what was done so far, and the STATE of the screen as text. Reply with tool lines only: one per line, no prose, no markdown. Each line runs the moment it is written.
@@ -846,9 +847,10 @@ class Core:
                     if self.problem:
                         self.problem = "The next try changed nothing on the screen."
                     end_ = "; it is at that end already, or another part has the focus: the other direction may be what they want" + (", or the list that holds an element: scroll down #N" if line.verb == "scroll" and "n" not in line.args else "") if line.verb == "scroll" or ENDS & set(line.args.get("keys") or ()) else ""
-                    pressed = next((e["role"] for e in batch.get("elements") or [] if line.verb == "press" and e["n"] == line.args.get("n")), "")
-                    if pressed in ("row", "cell", "text", "heading"):
-                        end_ = f"; this {pressed} is in sight and opens nothing: if they only wanted to see it, it is done"
+                    pressed = next((e for e in batch.get("elements") or [] if line.verb == "press" and e["n"] == line.args.get("n")), {})
+                    if pressed.get("role") in ("row", "cell", "text", "heading"):
+                        end_ = f"; this {pressed['role']} is in sight and opens nothing: if they only wanted to see it, it is done"
+                        self.idle = IN_SIGHT + _flat(pressed.get("name") or "")[:150]
                     self.steps.append(f"{line.raw} -> nothing changed on the screen{end_}{REST}")
                     return None, state, moved, "Nothing changed on the screen."
         finally:
@@ -1084,6 +1086,8 @@ class Core:
             return Outcome("failed", f"{'I am not sure it worked.' if self.maybe else 'I could not do all of it.'} {self.problem}"[:300]), state
         if self.idle == NOTHING:
             return Outcome("done", f"{words} But the last step changed nothing on the screen." if words else NOTHING), state
+        if self.idle.startswith(IN_SIGHT):
+            return Outcome("done", words or self.idle), state
         unsure = bool(self.unchecked or self.idle or cut)
         if words:
             return Outcome("done", words + (" But I could not check it." if unsure else "")), state
