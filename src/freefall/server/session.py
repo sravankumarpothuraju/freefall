@@ -522,6 +522,7 @@ class Session:
         self.audio_confirm = None
         self.only_my_voice = False  # my_voice.set: hands-free acts only on the user's own voice
         self.who = None  # (confirm id, task) of an open "Was that you?"
+        self.called = ("", "")  # what was heard, and how it reads if it was the wake phrase
         self.voice_told = -math.inf  # when it last said why a voice cannot be checked
         self.voice_setup = None  # the voice profile being made
         self.spoken = False  # the request being started came from push to talk
@@ -886,8 +887,12 @@ class Session:
                 wake=WAKE_WRITTEN if wake else (),
                 names=(lambda: self.core_names) if core else "",  # a look may still be under way
                 also=lambda text, found: self.hear_also(part(text), part(found)),
+                called=None if wake else (WAKE_WRITTEN, wake_request, self.hear_called),
             )
         return stt
+
+    def hear_called(self, text, woken):
+        self.called = (normalized(clean_transcript(text)), clean_transcript(woken))
 
     def hear_also(self, text, found):
         if text and found and normalized(text) != normalized(found):
@@ -1166,6 +1171,9 @@ class Session:
             if continuous:
                 if not text:
                     return
+                called, self.called = self.called, ("", "")
+                if called[0] and called[0] == normalized(text) and answer_verdict(text) == "unclear" and not stops_task(text):
+                    text = called[1]  # "name free form" sounds like the phrase
                 again = wake_request(text)  # "Hey Freefall, stop" to a microphone that is open already
                 if again:
                     text = again
@@ -1192,7 +1200,7 @@ class Session:
                     return
                 identity = self.who
                 whose = await checking if checking else "me"
-                if identity and (answer_verdict(text) == "yes" or (it := re.fullmatch(r"(\w+ )?(?:that|it) was me", words)) and (not it[1] or answer_verdict(it[1]) == "yes")):
+                if identity and (answer_verdict(text) == "yes" or (it := re.fullmatch(r"(\w+ )?(?:that|it) was me", words)) and (it[1] in {None, "is "} or answer_verdict(it[1]) == "yes")):
                     if self.who is not identity or asked is not None and identity not in asked:
                         return
                     key = identity[0]
@@ -1225,7 +1233,11 @@ class Session:
                 if whose == "unsure" and pcm and await self.only_noise_beside(pcm, text):
                     whose = "me"
                 if whose == "unsure":
-                    if not running and not self.turn_busy() and not too_late(words):
+                    if self.who and self.who is identity and len(words.split()) <= 3:
+                        # Short and unclear, right after the question: an answer
+                        # heard wrongly, not something new to ask about.
+                        await self.emit("say", text="Say \"yes, that was me\", or click.")
+                    elif not running and not self.turn_busy() and not too_late(words):
                         self.ask_who(text, pcm)
                     return
                 self.drop_who()

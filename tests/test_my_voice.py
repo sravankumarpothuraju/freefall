@@ -517,7 +517,7 @@ def test_a_forgotten_profile_does_not_come_back(monkeypatch):
     assert not my_voice.path().exists()
 
 
-@pytest.mark.parametrize("reply, starts", [("Maybe it was me", False), ("Not that was me", False), ("Yeah it was me", True), ("It was me", True)])
+@pytest.mark.parametrize("reply, starts", [("Maybe it was me", False), ("Not that was me", False), ("is that was me.", True), ("Yeah it was me", True), ("It was me", True)])
 def test_only_a_clear_answer_says_who_it_was(reply, starts):
     learned()
 
@@ -531,5 +531,41 @@ def test_only_a_clear_answer_says_who_it_was(reply, starts):
         await say(s, ME)
         assert (((key, True),) in s.resolve.call_args_list) is starts
         s.drop_who()
+
+    asyncio.run(run())
+
+
+def test_a_short_unclear_answer_keeps_the_question():
+    """Dec 27: it was asked again about the answer, and the request was lost."""
+    learned()
+
+    async def run():
+        s = session("open Notes")
+        s.ask_who("open Notes")
+        await asyncio.sleep(0)
+        first = s.who
+        s.transcribe.return_value = "That was mean."
+        s.whose = AsyncMock(return_value="unsure")
+        await say(s, ME)
+        assert s.who is first and "say" in kinds(s)
+        s.transcribe.return_value = "Open the calendar for next week"
+        await say(s, ME)
+        assert s.who is not None and s.who is not first  # something new to ask about
+        s.drop_who()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text, starts", [("name free form", []), ("Name free form open notes", ["open Notes."]), ("make a new note", ["make a new note"]), ("stop", [])])
+def test_the_phrase_to_an_open_microphone_counts_by_its_sound(text, starts):
+    """Dec 27: "Hey Freefall" was heard as "name free form", and Freeform was meant to be asked about."""
+
+    async def run():
+        s = session(text, on=False)
+        if text != "make a new note":
+            s.hear_called(text, "Hey Freefall, open Notes." if starts else "Hey Freefall")
+        await say(s, ME)
+        assert [c.args[0] for c in s.start.await_args_list] == starts
+        assert s.called == ("", "")
 
     asyncio.run(run())

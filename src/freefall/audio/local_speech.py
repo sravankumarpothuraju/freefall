@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable, Iterable
@@ -432,6 +432,9 @@ class Hints:
     # mind: "Stop practice one." is "StockPracticeOne." beside such a class.
     names: str | Callable[[], str] = ""
     also: Callable[[str, str], None] | None = None
+    # With the microphone open already, the phrase alone or before a few words:
+    # its spellings, what follows it in a text, and who is told how the sound reads then.
+    called: tuple[tuple[str, ...], Callable[[str], str | None], Callable[[str, str], None]] | None = None
 
 
 HINT_WORDS = 8  # longer than this is a sentence, not a misheard command
@@ -475,6 +478,7 @@ SOUND_GAP, SOUND_GAP_SURE, SOUND_SURE, SOUND_LEAD = 8.0, 5.0, -3.0, 3.0
 # Measured on Indian English, Telugu and Hindi voices, clean and in noise: the
 # phrase itself stays within 6, other talk ("Every fall is dangerous.") starts at 10.
 WAKE_GAP = 7.0
+CALL_WORDS = 6
 
 
 def wake_by_sound(np, inner, last, text: str, hints: Hints, limit: int) -> str:
@@ -752,7 +756,13 @@ class Model:
             try:
                 inner = getattr(self.asr, "asr", self.asr)
                 text = wake_by_sound(self.np, inner, self.last, text, hints, token_limit(self.seconds))
+                plain, woken = text, text
+                if hints.called and len(text.split()) <= CALL_WORDS:
+                    calling = replace(hints, wake=hints.called[0], request=hints.called[1])
+                    woken = wake_by_sound(self.np, inner, [*self.last], text, calling, token_limit(self.seconds))
                 text = second_look(self.np, inner, self.last, text, hints, token_limit(self.seconds))
+                if woken != plain == text:
+                    hints.called[2](text, woken)
                 read_with_names(self.np, inner, self.last, text, hints, token_limit(self.seconds))
                 return text
             except Exception:  # the first text is still good
