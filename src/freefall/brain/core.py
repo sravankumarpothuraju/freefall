@@ -36,7 +36,7 @@ UNCHECKED = "Done, but I could not check it."
 SYSTEM = """You operate a Mac for the user, who speaks to you. You get their request, what was done so far, and the STATE of the screen as text. Reply with tool lines only: one per line, no prose, no markdown. Each line runs the moment it is written.
 
 Tools:
-press #N                     press or focus a listed element. Add x2 to double-click it: press #N x2. To select several: press the first one plainly, then each other one with cmd (press #N cmd), or the last of a row of them with shift
+press #N "name"              press or focus a listed element. The name as the state gives it (of a long one the first words), nothing when it has none. Add x2 to double-click it: press #N "name" x2. To select several: press the first one plainly, then each other one with cmd at the end, or the last of a row of them with shift
 menu "File > Save"           an item of the menu bar of the app in front; ▸ marks an item that holds more: continue the path with the one they named, even though the state does not list it. A part of a name is enough
 keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down" 3
 type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field. Anything else (a cell, a row) must be pressed first
@@ -46,8 +46,8 @@ open "name"                  an app, a folder path, or a web address (https://..
 scroll down                  or up: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. When they name something the state does not list and it says OUT OF SIGHT, scroll there first
 look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end
 End with one of these:
-done                         the lines above do everything asked. With words when they asked a question: done "the answer, short"
-done_if "words" appears      done once these exact words, not in the state yet, show (or: gone). Only words that will stand on the screen, never a description of what happens
+done                         the lines above do everything asked. When they asked a question, the answer goes with it, short: done "816". If your lines first have to bring the answer on the screen, stop after them and write it when you see it
+done_if "words" appears      done once these exact words, not in the state yet, show (or: gone). Only words that will stand on the screen, never a description of what happens. Not for a question: they want the answer
 ask "short question"         only when you cannot tell what they want
 cant "short reason"          it is not possible
 
@@ -79,6 +79,7 @@ class Line:
     args: dict[str, Any] = field(default_factory=dict)
     text: str = ""  # done, ask, cant, done_if
     gone: bool = False
+    named: str = ""  # press: the name the model gives #N
 
     @property
     def ends(self) -> bool:
@@ -111,8 +112,10 @@ def parse(raw: str) -> Line:
             args["risky"] = True
         return Line(raw.strip(), verb, {"verb": verb, **{k: v for k, v in args.items() if v is not None}})
 
-    if m := re.fullmatch(r"press #(\d+)(?:\s+x(\d))?(?:\s+(cmd|shift))?(?:\s+.*)?", s):
-        return line("press", n=int(m[1]), times=int(m[2]) if m[2] else None, keys=[m[3]] if m[3] else None)
+    if m := re.fullmatch(rf"press #(\d+)(?:\s+{_STR})?(?:\s+x(\d))?(?:\s+(cmd|shift))?(?:\s+{_STR})?(?:\s+.*)?", s):
+        out = line("press", n=int(m[1]), times=int(m[3]) if m[3] else None, keys=[m[4]] if m[4] else None)
+        out.named = _unquote(m[2] or m[5] or "")
+        return out
     if m := re.fullmatch(rf"press (\d+)[ ,]+(\d+)(?:\s+{_STR})?(?:\s+(cmd|shift))?", s):
         return line("press", x=int(m[1]), y=int(m[2]), target=_unquote(m[3])[:80] if m[3] else None, keys=[m[4]] if m[4] else None)
     if m := re.fullmatch(r"scroll (up|down)(?:\s+(slowly))?(?:\s+#(\d+))?(?:\s+(slowly))?", s):
@@ -520,7 +523,7 @@ class Core:
             old = bool(late and self.frame and self.frame is self.shown)
             if old:
                 self.frame = None  # the picture is from before that
-            if (old or (self.problem or self.idle or why) and (moved or not self.shown)) and not self.frame and self.picture:
+            if (old or self.problem or self.idle or why) and not self.frame and self.picture:
                 try:
                     async with asyncio.timeout(PICTURE_S):
                         self.frame = await self.picture()
@@ -562,18 +565,27 @@ class Core:
         self.frame = None
         batch = state  # #N and line numbers mean this state
         opened = False
-        moved, why, ran = False, "", 0
+        moved, why, ran, talk = False, "", 0, ""
         reply = lines(self.think(SYSTEM, self.ask_text(request, state), images))
         try:
             async for raw in reply:
                 try:
                     line = parse(raw)
                 except BadLine as exc:
+                    if _is_talk(raw):  # no step was meant: the lines after it still count
+                        if not talk:
+                            self.steps.append(f"{raw[:120]} -> only talk, nothing was done; write tool lines, and done when the STATE shows it")
+                        talk, why = raw, why or "I did not get to the end."
+                        continue
                     why = self.problem = f"I wrote a wrong line ({raw[:60]})."
                     self.failed = ""
                     self.steps.append(f"{raw[:120]} -> not run: {exc}{REST}")
                     return None, state, moved, why
                 if line.ends:
+                    if talk and line.verb in ("done", "done_if"):
+                        # The talk may be of a step that was never done.
+                        self.steps.append(f"{line.raw} -> not yet: you wrote it after talk. Write only the done line if the STATE shows it")
+                        return None, state, moved, why
                     self.blind = ran > 0  # written before the model saw what its lines did
                     end, state = await self.finish(line, state, batch)
                     if end:
@@ -675,6 +687,11 @@ class Core:
 
     async def do(self, line: Line, batch: dict) -> dict | None:
         args = dict(line.args)
+        if line.named:
+            n, wrong = meant(batch, args["n"], line.named)
+            if wrong:
+                return {"ok": False, "error": wrong, "state": None}
+            args["n"] = n
         if "x" in args:
             if not self.shown:
                 return {"ok": False, "error": "look first, then press a point"}
@@ -751,7 +768,9 @@ class Core:
         # Lost on the way, a model types a word of the request somewhere and calls
         # it done in the same reply. A straight way needs no second look. Words it
         # waits for can come from such a step as well.
-        if self.blind and self.winding >= WINDING and not (self.left or self.problem):
+        # The same when its lines opened a menu: keys can go to another part than it thought.
+        menu = state.get("layer") == "menu" and batch.get("layer") != "menu"
+        if self.blind and (menu or self.winding >= WINDING) and not (self.left or self.problem):
             self.left = True
             self.unseen = "you wrote done before you saw this STATE. Compare it with the request: done only if the request itself is done, not a step on the way; otherwise go on, or say cant with what is missing", "I could not see that it is done."
             return None, state
@@ -792,6 +811,37 @@ class Core:
         if self.on_again and not self.did:  # true too when they wanted it off
             return Outcome("done", "It is on already."), state
         return Outcome("done", UNCHECKED if unsure else "Done."), state
+
+
+def meant(state: dict, n: int, name: str) -> tuple[int, str]:
+    """The number of the element a press is for, or why it is not clear.
+
+    A number is copied from a long list, and a model slips to the one beside
+    it; the name says what it means. The only one with that name is it."""
+
+    def words(s: Any) -> str:
+        return " ".join(_flat(s).casefold().strip(" .\u2026").split())
+
+    want, all_ = words(name), state.get("elements") or []
+    own = next((e for e in all_ if e["n"] == n), None)
+    if own is None or not want:
+        return n, ""  # the client says what is wrong with the number
+    has_ = [w for w in (words(own.get("name")), words(own.get("value"))) if w]
+    # Names are cut, or told with their role ("Save button"); one sign must be that sign.
+    if not has_ or want in has_:
+        return n, ""
+    same = [e["n"] for e in all_ if words(e.get("name")) == want]
+    part = any(min(len(w), len(want)) > 2 and (w in want or want in w) for w in has_)
+    if part and not same:
+        return n, ""
+    if len(same) == 1 and not part:  # "Save" for "Save as" with a "Save" beside it stays unclear
+        return same[0], ""
+    return n, f"#{n} is {_flat(own['role'])} {_q(own.get('name'))}, not {_q(name)}; see the STATE for the right number"
+
+
+def _is_talk(raw: str) -> bool:
+    """A sentence and not a step written wrongly: tools are small letters."""
+    return raw[:1].isupper() and len(raw.split()) >= 4
 
 
 def _plain(error: str) -> str:

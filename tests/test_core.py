@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from freefall.brain.core import BadLine, Core, carries, diff, lines, parse, show, show_menus
+from freefall.brain.core import BadLine, Core, carries, diff, lines, meant, parse, show, show_menus
 
 BASE = {
     "id": "s1", "app": "Notes", "window": "Shopping", "windows": [{"app": "Notes", "title": "Shopping", "rect": [0, 0, 1, 1]}],
@@ -563,3 +563,81 @@ def test_a_list_that_goes_on_says_so_and_can_be_scrolled_itself():
 def test_a_menu_path_with_each_part_in_quotes():
     assert parse('menu "View" > "Show Path Bar"').args["target"] == "View > Show Path Bar"
     assert parse('menu "File > Save"').args["target"] == "File > Save"
+
+
+def test_a_missed_press_in_a_picture_gets_the_next_picture_without_asking():
+    taken = []
+
+    async def picture():
+        taken.append(1)
+        return ("frame", len(taken))
+
+    mac = Mac({"error": "something covers it"}, {"window": "Opened"})
+    c = core(mac, [["look\n"], ['press 5 6 "Eraser"\n'], ['press 9 6 "Eraser"\ndone']], picture=picture)
+    assert run(c).status == "done" and len(taken) == 2
+    assert mac.got[-1][0]["frame_seq"] == 2
+
+
+def test_a_sentence_between_the_lines_is_no_failed_step():
+    """Dec 27, a backup model: all was done, then it told so in words, and that was called a failure."""
+    mac = Mac({"window": "Reviews"})
+    c = core(mac, [["press #1\n", "The reviews are on the screen now.\n"], ['done "Omar"']])
+    out = run(c)
+    assert (out.status, out.text) == ("done", "Omar")
+    mac = Mac({"window": "Shared"})
+    out = run(core(mac, [["I will press the first button.\n", "press #1\n"], ["done"]]))
+    assert out.status == "done" and out.rounds == 2
+
+
+def test_a_done_after_talk_of_a_step_waits_for_a_look():
+    mac = Mac({"window": "Draft"})
+    c = core(mac, [["press #1\n"], ["Now I press Send for them.\ndone"], ["cant \"Send is off\""], ["cant \"Send is off\""]])  # once more with the menus
+    out = run(c)
+    assert out.status == "cant" and len([g for g in mac.got if g[0]]) == 1
+
+
+def test_a_done_written_before_a_menu_opened_gets_a_look():
+    """Dec 27: cmd+down went to a list, not to the page, and "scroll to the bottom" was called done."""
+    mac = Mac({"layer": "menu"}, {"layer": None, "window": "Bottom"})
+    c = core(mac, [['keys "cmd+down"\ndone'], ['keys "escape"\n'], ["done"]])
+    out = run(c)
+    assert out.status == "done" and out.rounds == 3
+
+
+KEYS = {**BASE, "elements": [
+    {"n": 1, "role": "button", "name": "1"}, {"n": 2, "role": "button", "name": "2"}, {"n": 3, "role": "button", "name": ""},
+    {"n": 4, "role": "button", "name": "Save"}, {"n": 5, "role": "button", "name": "Save as\u2026"}, {"n": 6, "role": "button", "name": "Edit"},
+    {"n": 7, "role": "button", "name": "Edit"}, {"n": 8, "role": "row", "name": "budget.txt \u00b7 Today \u00b7 14 bytes"},
+    {"n": 9, "role": "popup", "name": "Colour", "value": "Blue"}]}
+
+
+@pytest.mark.parametrize(
+    "n, name, is_",
+    [
+        (2, "2", 2), (2, "1", 1), (1, "12", None),  # a calculator: the key beside the one it meant
+        (3, "gear", 3), (4, "Save button", 4), (8, "budget.txt", 8), (9, "blue", 9), (5, "save as", 5),
+        (5, "Save", None), (1, "Edit", None), (99, "Save", 99), (4, "", 4),
+    ],
+)
+def test_a_press_is_for_the_name_it_carries(n, name, is_):
+    got, wrong = meant(KEYS, n, name)
+    assert (None if wrong else got) == is_
+
+
+def test_a_press_with_the_wrong_number_goes_to_the_name():
+    """Dec 27, Calculator: 48 times 12 for 48 times 17, seven right presses and one beside."""
+    mac = Mac({"window": "x"})
+    mac.state = {**mac.state, **KEYS}
+    assert run(core(mac, [['press #2 "1"\ndone']])).status == "done"
+    assert mac.got[0][0]["n"] == 1
+    mac = Mac({"window": "x"})
+    mac.state = {**mac.state, **KEYS}
+    c = core(mac, [['press #1 "Edit"\n'], ['press #7 "Edit"\ndone']])
+    assert run(c).status == "done" and [g[0]["n"] for g in mac.got] == [7]
+    assert any('#1 is button "1", not "Edit"' in x for x in c.steps)
+
+
+def test_the_name_stands_anywhere_in_a_press():
+    for raw in ('press #4 "Save" x2 cmd risky', 'press #4 x2 cmd "Save" risky'):
+        got = parse(raw)
+        assert got.args == {"verb": "press", "n": 4, "times": 2, "keys": ["cmd"], "risky": True} and got.named == "Save"

@@ -849,8 +849,24 @@ final class CoreStepper {
             }
             if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not scrolled: \(other) is at that point") }
             let steps = slow > 0 ? min(slow, 20) * 5 : 12
-            for _ in 0..<steps {
+            // A page at its end stays where it is, and nothing else says so. What
+            // moves along with the screen (a fixed bar) can look the same: the brain
+            // compares the screens then and goes on.
+            func marks() -> [(AXNode, CGPoint)] {
+                [-0.25, 0, 0.25].compactMap { part in
+                    let q = CGPoint(x: p.x, y: p.y + f.height * part)
+                    guard f.contains(q), let n = root.element(at: q), !["AXWebArea", "AXScrollArea", "AXWindow"].contains(n.role) else { return nil }  // between two paragraphs
+                    return n.frame.map { (n, $0.origin) }
+                }
+            }
+            var seen = slow > 0 ? marks() : [], still = 0
+            for step in 0..<steps {
                 try go()
+                if slow > 0, step > 0, step % 5 == 0 {
+                    if !seen.isEmpty { still = seen.allSatisfy { $0.0.frame?.origin == $0.1 } ? still + 1 : 0 }
+                    if still >= 2 { return true }
+                    seen = marks()
+                }
                 let evs = [OSEvent(.scroll, x: p.x, y: p.y, dy: sign * (slow > 0 ? 1 : 4)), OSEvent(.sleep, ms: slow > 0 ? 200 : 15)]
                 do { try executor.postAll(evs, to: .system) } catch { throw Refused.failed("the scroll did not go out") }
             }

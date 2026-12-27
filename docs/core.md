@@ -15,6 +15,12 @@ What the user asks for in Drive goes through one small loop. It replaces lists o
 `press`, `menu`, `keys`, `type`, `text`, `window`, `open`, `scroll`, `look`. A reply ends with `done`, `done_if`, `ask` or `cant`.
 There are nine tools. A new kind of request should not need a tenth.
 
+- A press carries the number and the name of the element: `press #12 "Save"`. When they do not agree, the only element
+  with that name is meant; if that is not clear, nothing is pressed and the model is told what the number is.
+- The state says where a list goes on out of sight. `scroll down #12` scrolls the list that holds that element.
+- A sentence between the lines is no failed step. A `done` written after one, after a menu that opened, or after a
+  winding way is not taken before the model has seen the screen.
+
 ## Asking first
 
 - The Mac app checks every line on its own, by the real name of the control, menu item or dialog button (`StepRisk`).
