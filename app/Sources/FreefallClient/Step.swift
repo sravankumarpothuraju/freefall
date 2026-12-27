@@ -657,7 +657,7 @@ final class CoreStepper {
                 let leaves = r.children.prefix(12).filter { $0.role == "AXGroup" || $0.role == "AXList" }.flatMap { $0.children.prefix(150) }.filter { $0.role == "AXRow" }
                 stack.append(contentsOf: leaves.reversed().map { ($0, own, nowDialog) })
             }
-            // A line of a page can be a heading with buttons in it. A link that is the title itself says nothing new.
+            // A line of a page can be a heading with buttons in it. A link that is the title itself stands for the heading.
             if r.role == "AXHeading", !down, n.isInPage || r.children.count > 1 {
                 var inner: [AXNode] = [], left = 40, queue = r.children
                 while !queue.isEmpty, left > 0 {
@@ -665,6 +665,11 @@ final class CoreStepper {
                     let role = kid.role
                     if AXNode.pressRoles.contains(role) || Self.controls.contains(role) || AXNode.textRoles.contains(role) {
                         if kid.words.isEmpty || StepNames.plain(kid.words) != StepNames.plain(own.isEmpty ? n.words : own) { inner.append(kid) }
+                        // The heading is as wide as the page, its link only as wide as the words: a click in the middle missed it.
+                        else if state.elements.count == first + 1, nodes[first + 1].map({ CFEqual($0.node.element, n.element) }) == true {
+                            state.elements[first].role = Self.short(role, kid.subrole)
+                            nodes[first + 1] = (kid, role, state.elements[first].name, nowDialog)
+                        }
                     } else { queue += kid.children }
                 }
                 stack.append(contentsOf: inner.reversed().map { ($0, own, nowDialog) })
@@ -1039,8 +1044,20 @@ final class CoreStepper {
 
     /// A list that loads more when its end comes in sight: from end to end, until
     /// the words are there or nothing more comes.
-    private func loadMore(to words: String, from: AXNode, in window: CGRect, pid: pid_t, go: () throws -> Void) throws -> Bool {
+    private func loadMore(to words: String, from: AXNode, around: [AXNode], in window: CGRect, pid: pid_t, go: () throws -> Void) throws -> Bool {
         guard let list = scroller(around: from, in: window) else { return false }
+        // Some draw only what shows (a calendar of many months): scrolled like a
+        // hand does it, until the words come or it stands still. The number may
+        // be of something beside the list, so the others in sight are tried too.
+        // Kept as places: scrolling can put new elements there.
+        var lists: [CGRect] = []
+        let until = Date().addingTimeInterval(2)
+        for n in [from] + around where lists.count < 4 && Date() < until {
+            guard var l = scroller(around: n, in: window) else { continue }
+            // The last month may show by a finger's width: the list is around it.
+            for _ in 0..<4 where (l.frame?.intersection(window).height ?? 0) < 100 { if let up = l.parent, up.role != "AXWindow" { l = up } }
+            if let r = l.frame?.intersection(window), !r.isNull, !lists.contains(r) { lists.append(r) }
+        }
         func last() -> AXNode {
             var n = list
             for _ in 0..<40 { guard let k = n.children.last else { break }; n = k }
@@ -1050,15 +1067,55 @@ final class CoreStepper {
         var was = last()
         while Date() < end {
             try go()
-            guard was.perform("AXScrollToVisible") else { return false }
+            guard was.perform("AXScrollToVisible") else { break }
             let wait = Date().addingTimeInterval(1.5)  // it asks its server first
             var now = was
             while Date() < wait, CFEqual(now.element, was.element) { try pause(0.05); now = last() }
-            guard !CFEqual(now.element, was.element) else { return false }
+            guard !CFEqual(now.element, was.element) else { break }
             if !from.holding(words, until: Date().addingTimeInterval(1)).found.isEmpty {
                 do { return try jump(to: words, from: from, in: window, down: true, pid: pid) } catch is Nowhere {}
             }
             was = now
+        }
+        for l in lists { if try turn(l, to: words, in: window, pid: pid, until: end, go: go) { return true } }
+        return false
+    }
+
+    /// The wheel over one list, page after page, until the words show.
+    private func turn(_ shown: CGRect, to words: String, in window: CGRect, pid: pid_t, until end: Date, go: () throws -> Void) throws -> Bool {
+        guard shown.height > 60 else { return false }
+        let p = CGPoint(x: shown.midX, y: shown.midY), root = AXNode.application(pid: pid)
+        // Months and rows look alike at five points: the words of the whole part.
+        func sight() -> [String] {
+            var out: [String] = [], queue = [scroller(around: root.element(at: p), in: window)].compactMap { $0 }, left = 150
+            while !queue.isEmpty, left > 0 {
+                let n = queue.removeFirst(); left -= 1
+                let kids = n.children
+                if kids.isEmpty { out.append("\(n.words) \(Int(n.frame?.minY ?? 0))") } else { queue += kids.count > 24 ? Array(kids.prefix(12) + kids.suffix(12)) : kids }
+            }
+            return out
+        }
+        var before = sight(), still = 0
+        while Date() < end, still < 2 {
+            for part in StepScroll.page(shown.height) {
+                try go()
+                guard executor.windowInTheWay(at: p, pid: pid) == nil else { return false }
+                var turn = OSEvent(.scroll, x: p.x, y: p.y, dx: 0, dy: -part)
+                turn.points = true
+                do { try executor.postAll([turn, OSEvent(.sleep, ms: 10)], to: .system) } catch { return false }
+            }
+            try pause(0.12)
+            // The parts from before may be gone: from what stands there now.
+            if let here = root.element(at: p), !here.holding(words, until: Date().addingTimeInterval(1)).found.isEmpty {
+                do { if try jump(to: words, from: here, in: window, down: true, pid: pid) { return true } } catch is Nowhere {}
+                // Drawn anew under way: in sight is enough.
+                try pause(0.1)
+                if let now = root.element(at: p), now.holding(words, until: Date().addingTimeInterval(1)).found
+                    .contains(where: { n in n.frame.map { n.shown($0).intersection(shown) }.map { !$0.isNull && $0.height > 4 } ?? false }) { return true }
+            }
+            let now = sight()
+            if now == before { still += 1; try pause(0.5) } else { still = 0 }  // it may still load
+            before = now
         }
         return false
     }
@@ -1306,7 +1363,7 @@ final class CoreStepper {
                 let from = l.n == nil ? root.element(at: p) : try element(l.n, seen).0
                 try go()
                 do { if let from, try jump(to: words, from: from, in: f, down: sign < 0, pid: pid) { return true } } catch is Nowhere {
-                    if sign < 0, let from, try loadMore(to: words, from: from, in: f, pid: pid, go: go) { return true }
+                    if sign < 0, let from, try loadMore(to: words, from: from, around: seen.map { s in s.nodes.keys.sorted().compactMap { s.nodes[$0]?.node }.filter(\.isInPage) } ?? [], in: f, pid: pid, go: go) { return true }
                     throw Refused.failed("\"\(words)\" is nowhere on this page, above or below\(sign < 0 ? ", also not after its end was loaded" : " as it is loaded now"); it may have another name")
                 }
                 try go()
