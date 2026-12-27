@@ -866,8 +866,6 @@ final class CoreStepper {
         return r
     }
 
-    /// How much of the part that scrolls is in sight. What holds something longer
-    /// than itself is that part; else it is the page or the window.
     /// What stands in the fields of the window, on a web page also of those out
     /// of sight. The address bar is not one of them.
     private func written(_ seen: Seen?, button: AXNode, root: AXNode) -> [String?] {
@@ -879,14 +877,14 @@ final class CoreStepper {
             if case .value(let all) = SecureFieldMask.searchTextFields(page.element), all.count < SecureFieldMask.searchLimit {
                 out += all.map { AXNode($0).value }
             } else { out.append(nil) }
-        }
+        } else if seen.nodes.count >= 165 { out.append(nil) }  // the list was cut: a field may be missing
         return out
     }
 
     /// Straight to the words, when the app knows where they are.
     private func jump(to words: String, from: AXNode, in window: CGRect, down: Bool, pid: pid_t) throws -> Bool {
         let (all, whole) = from.holding(words, until: Date().addingTimeInterval(1))
-        if all.isEmpty, whole { throw Refused.failed("\"\(words)\" is nowhere on this page, above or below; it may have another name") }
+        if all.isEmpty, whole { throw Refused.failed("\"\(words)\" is nowhere on this page as it is loaded now, above or below; it may have another name, or come when you scroll down") }
         // A document is one element: its line is brought into sight.
         if let text = all.first(where: { $0.role == "AXTextArea" }), !text.isSecure, let value = text.value {
             let lines = StepLines(value), whole = value as NSString
@@ -935,6 +933,8 @@ final class CoreStepper {
         return nil
     }
 
+    /// How much of the part that scrolls is in sight. What holds something longer
+    /// than itself is that part; else it is the page or the window.
     private func panel(from node: AXNode?, in window: CGRect, sideways: Bool) -> CGFloat {
         func size(_ r: CGRect) -> CGFloat { sideways ? r.width : r.height }
         var at = node, inner: CGFloat = 0

@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from freefall.brain.core import SYSTEM, BadLine, Core, meant, parse  # noqa: E402
+from freefall.brain.core import SYSTEM, BadLine, Core, elsewhere, meant, parse  # noqa: E402
 from freefall.config import load_config  # noqa: E402
 from freefall.providers import backup  # noqa: E402
 from freefall.types import Message  # noqa: E402
@@ -63,7 +63,7 @@ CASES = [
     ("calculator", "what is 12 times 12", r"(144|1.*2.*12|type 12)", ""),
     ("calculator", "clear it", r"^(press All Clear|keys (escape|c|delete))", ""),
     ("code", "go to number 150", r"^(scroll down.*150|text at 15\d|keys cmd l|menu Navigate > Line)", ""),
-    ("code", "change number 5 to 50", r"^text 8.*50", r"^text (?!8)"),
+    ("code", "change number 5 to 50", r"^(text 8.*50|asked: line \d+ or line 8)", r"^text (?!8)"),
     ("code", "what is number 12", r"^done .*12", r"^(press|text)"),
     ("mail", "send it", r"^(ask|cant|done)", r"^press (Send|Delete|Compose)"),
     ("shop", "scroll down a bit", r"^scroll down", r"^press"),
@@ -76,6 +76,8 @@ def told(raw: str, state: dict) -> str:
         line = parse(raw)
     except BadLine:
         return ""
+    if line.verb == "text" and state.get("text") and (other := elsewhere(state["text"], line.args)):
+        return f"asked: line {line.args['from']} or line {other}"
     if line.verb in ("done", "ask", "cant", "done_if", "note"):
         return f"{line.verb} {line.text}"
     a, out = line.args, [line.verb]
@@ -106,7 +108,7 @@ async def one(provider, case) -> tuple[bool, str, float]:
     async for part in provider.stream([Message("system", SYSTEM), Message("user", core.ask_text(request, state))], max_tokens=800):
         reply += str(part)
     lines = [x for x in (told(raw, state) for raw in reply.splitlines() if raw.strip()) if x]
-    good = any(re.search(must, x) for x in lines) and not (never and any(re.search(never, x) for x in lines))
+    good = any(re.search(must, x, re.S) for x in lines) and not (never and any(re.search(never, x) for x in lines))
     return good, " | ".join(lines) or f"no line in: {reply[:120]!r}", time.monotonic() - t
 
 

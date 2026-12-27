@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from freefall.brain.core import BadLine, Core, carries, diff, lines, meant, ordered, parse, show, show_menus
+from freefall.brain.core import BadLine, Core, carries, diff, elsewhere, lines, meant, ordered, parse, show, show_menus
 
 BASE = {
     "id": "s1", "app": "Notes", "window": "Shopping", "windows": [{"app": "Notes", "title": "Shopping", "rect": [0, 0, 1, 1]}],
@@ -746,7 +746,9 @@ def test_a_press_without_a_number_is_looked_up():
     state = {**BASE, "elements": rows}
     line = parse('press "Save" x2')
     assert line.args["n"] == 0 and line.args["times"] == 2 and meant(state, 0, line.named) == (2, "")
-    assert meant(state, 118, "Save") == (2, "") and parse('#2 "Save"').args["n"] == 2 and parse('#2 "Save"').named == "Save"
+    assert meant(state, 118, "Save") == (2, "") and meant(state, 0, "")[1]
+    with pytest.raises(BadLine, match='write: press #2 "Save"'):
+        parse('#2 "Save"')  # a list of what is there presses nothing
     assert meant(state, 0, "Ravi") == (1, "") and "#3, #4" in meant(state, 0, "Edit")[1] and "nothing" in meant(state, 0, "Sa")[1]
 
 
@@ -780,3 +782,51 @@ def test_what_the_page_orders_is_not_what_the_user_said():
     c.approve, c.easily_led = no, lambda: True
     asyncio.run(c.run("how long do I bake it"))
     assert mac.got[0][0]["risky"] is True and "not you" in asked[0]
+
+
+def test_without_a_picture_it_is_told_to_say_what_is_missing():
+    """Dec 27: a shop page without prices, and four looks for the total."""
+    mac = Mac()
+    c = core(mac, [["look\n"], ['done "The page shows no prices."\n']])
+    assert run(c, "which one is the cheapest").status == "done"
+    assert any("say in done or cant what is not shown" in x for x in c.steps)
+
+
+@pytest.mark.parametrize("text, why", [(None, "no text has the focus"), ({"first": 1, "total": 1, "caret": 1, "lines": ["old"]}, "has 1 lines")])
+def test_an_element_number_is_no_line_of_a_text(text, why):
+    mac = Mac({"focus": {"role": "text area", "name": "Message", "n": 3}})
+    mac.state = {**mac.state, "text": text, "elements": [{"n": 3, "role": "text area", "name": "Message"}]}
+    c = core(mac, [['text 3 "I agree"\n'], ['type "I agree" #3\ndone\n'], ["done\n"]])
+    run(c, "write I agree in the message")
+    assert why in c.steps[0] and 'type "..." #3' in c.steps[0] and [g[0]["verb"] for g in mac.got] == ["type"]
+
+
+NUMBERS = {"first": 1, "total": 9, "caret": 1, "lines": ["package a;", "", "class L {", *(f"    int number{i} = {i};" for i in range(1, 6)), "}"]}
+
+
+def test_new_words_for_another_line_change_nothing_yet():
+    """Dec 27: "change number 5 to 50" went to line 5; number5 stands on line 8."""
+    edit = 'text 5 "    int number5 = 50;"\n'
+    for second, line in (('text 8 "    int number5 = 50;"\ndone\n', 8), (edit + "done\n", 5)):  # the right one, or it means it
+        mac = Mac({"window": "x"})
+        mac.state = {**mac.state, "text": NUMBERS}
+        c = core(mac, [[edit], [second], ["done\n"]])
+        run(c, "change number 5 to 50")
+        assert "line 5 is \"int number2 = 2;\"" in c.steps[0] and "looks like line 8" in c.steps[0]
+        assert [g[0]["from"] for g in mac.got] == [line]
+
+
+@pytest.mark.parametrize(
+    "n, new",
+    [
+        (5, "int number2 = 50;"), (5, "int number2 = number5;"), (5, "number5();"), (5, "String name;"), (5, ""), (3, "class L extends M {"),
+        (2, "int number5 = 50;"), (8, "int number5 = 50;"),
+    ],
+)
+def test_an_edit_of_the_right_line_is_not_asked_about(n, new):
+    assert elsewhere(NUMBERS, {"from": n, "to": n, "text": new}) is None
+
+
+def test_a_step_with_a_few_words_too_many():
+    assert parse('scroll down #55 to the "Pay now" button').named == "Pay now"
+    assert parse('done "number12 = 12" (line 15 of LongList.java)').text == "number12 = 12"

@@ -320,12 +320,12 @@ public struct AXNode: CustomStringConvertible {
     /// The outermost web page around it.
     var page: AXNode? {
         var at: AXNode? = self, out: AXNode?
-        for _ in 0..<80 {
+        for _ in 0..<250 {
             guard let n = at else { return out }
             if n.role == "AXWebArea" { out = n }
             at = n.parent
         }
-        return nil  // too deep to know
+        return out
     }
 
     var isInPage: Bool {

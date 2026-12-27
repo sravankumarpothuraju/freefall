@@ -119,8 +119,8 @@ def parse(raw: str) -> Line:
             args["risky"] = True
         return Line(raw.strip(), verb, {"verb": verb, **{k: v for k, v in args.items() if v is not None}})
 
-    if re.fullmatch(rf"#\d+\s+{_STR}", s):  # an element and nothing to do with it: press it
-        s = "press " + s
+    if re.fullmatch(rf"#\d+\s+{_STR}", s):  # it may only name it, or list several
+        raise BadLine(f"it names an element and does nothing with it; to press it write: press {s}")
     if m := re.fullmatch(rf"press #(\d+)(?:\s+{_STR})?(?:\s+x(\d))?(?:\s+(cmd|shift))?(?:\s+{_STR})?(?:\s+.*)?", s):
         out = line("press", n=int(m[1]), times=int(m[3]) if m[3] else None, keys=[m[4]] if m[4] else None)
         out.named = _unquote(m[2] or m[5] or "")
@@ -133,7 +133,7 @@ def parse(raw: str) -> Line:
         return line("press", x=int(m[1]), y=int(m[2]), target=_unquote(m[3])[:80] if m[3] else None, keys=[m[4]] if m[4] else None)
     if m := re.fullmatch(r"scroll (up|down|left|right)(?:\s+(slowly))?(?:\s+#(\d+))?(?:\s+(slowly))?", s):
         return line("scroll", target=m[1], n=int(m[3]) if m[3] else None, times=SLOW_S if m[2] or m[4] else None)
-    if m := re.fullmatch(rf"scroll (up|down|left|right)(?:\s+#(\d+))?\s+(?:to|until)\s+{_STR}", s):
+    if m := re.fullmatch(rf"scroll (up|down|left|right)(?:\s+#(\d+))?\s+(?:to|until)\s+(?:the\s+)?{_STR}(?:\s+\w+)?", s):
         out = line("scroll", target=m[1], n=int(m[2]) if m[2] else None)
         out.named = _unquote(m[3])
         return out
@@ -169,7 +169,7 @@ def parse(raw: str) -> Line:
         return line("look")
     if m := re.fullmatch(rf"done_if {_STR}(?:\s+(appears|gone))?", s):
         return Line(raw.strip(), "done_if", text=_unquote(m[1]), gone=m[2] == "gone")
-    if m := re.fullmatch(rf"(done|ask|cant)(?:\s+{_STR})?", s, re.S):
+    if m := re.fullmatch(rf"(done|ask|cant)(?:\s+{_STR}(?:\s+\([^()]*\))?)?", s, re.S):
         return Line(raw.strip(), m[1], text=_unquote(m[2] or ""))
     raise BadLine("not one of the tools, or written differently")
 
@@ -464,6 +464,7 @@ class Core:
         self.on: set[tuple[str, str, str]] = set()  # menu items that had their tick already
         self.on_again = False
         self.left = self.backed = self.blind = False
+        self.sure: set[str] = set()  # text lines that were asked about once
         self.talked = False  # a done after talk was sent back once
         self.easily_led: Callable[[], bool] = lambda: False  # a small model answers
         self.winding = 0  # rounds, and steps that failed or did nothing
@@ -564,7 +565,7 @@ class Core:
                     self.log("core_no_picture", why=type(exc).__name__)
                 if self.frame:
                     self.steps.append("a picture of the screen is attached: you may press a point in it")
-            if any(x.startswith(NOTED) for x in self.steps[before:]):
+            if any(x.startswith(NOTED) and x not in self.steps[:before] for x in self.steps[before:]):
                 seen.clear()  # it learned something here
             here = show(state)
             seen[here] = seen.get(here, 0) + 1
@@ -642,7 +643,7 @@ class Core:
                 if line.verb == "look":
                     again = self.shown and not moved  # the same picture: it stays, so a point in it can still be pressed
                     self.frame = (await self.picture() if self.picture else None) or (self.shown if again else None)
-                    self.steps.append("look -> " + ("you have the picture already: act on it, or say what you can not find" if again else "the picture is attached" if self.frame else "no picture is available"))
+                    self.steps.append("look -> " + ("you have the picture already: act on it, or say what you can not find" if again else "the picture is attached" if self.frame else "no picture is available here, also not later: use what the STATE tells. When the rest of the screen does not tell it either, do what can be done and say in done or cant what is not shown"))
                     return None, state, moved or bool(self.frame and not again), "" if self.frame else "I could not see it."
                 numbered = line.verb == "text" or "n" in line.args or "x" in line.args
                 # The same #N of another state is another thing.
@@ -735,6 +736,16 @@ class Core:
             if wrong:
                 return {"ok": False, "error": wrong, "state": None}
             args["n"] = n
+        if line.verb == "text":
+            total = (batch.get("text") or {}).get("total", 0)
+            box = next((e for e in batch.get("elements") or [] if e["n"] == args.get("from") and e["role"].startswith(("text", "search"))), None)
+            if args.get("from", 0) > total + 1 or not total:
+                why = f"the text in focus has {total} lines" if total else "no text has the focus"
+                return {"ok": False, "error": f"{why}, and the number after text is a line of it" + (f"; to write into element #{box['n']}: type \"...\" #{box['n']}" if box else ""), "state": None}
+            if line.raw not in self.sure and (other := elsewhere(batch["text"], args)):
+                self.sure.add(line.raw)
+                a = args["from"]
+                return {"ok": False, "error": f"nothing was changed yet: line {a} is {_q(_line(batch['text'], a).strip()[:80])}, and what you wrote looks like line {other}, {_q(_line(batch['text'], other).strip()[:80])}. Write it with the right line number, or once more the same if you mean line {a}", "state": None}
         if "x" in args:
             if not self.shown:
                 return {"ok": False, "error": "look first, then press a point"}
@@ -897,6 +908,8 @@ def meant(state: dict, n: int, name: str) -> tuple[int, str]:
         return " ".join(_flat(s).casefold().strip(" .\u2026").split())
 
     want, all_ = words(name), state.get("elements") or []
+    if n == 0 and not want:
+        return n, "press needs a number or a name of the STATE"
     if n == 0 or (want and all(e["n"] != n for e in all_)):  # written without a number, or with one that is none
         for hits in ([e for e in all_ if words(e.get("name")) == want],
                      [e for e in all_ if e["role"] == "row" and f" {want} " in f" {words(e.get('name'))} "]):
@@ -925,6 +938,33 @@ def meant(state: dict, n: int, name: str) -> tuple[int, str]:
     if len(same) == 1 and not part:  # "Save" for "Save as" with a "Save" beside it stays unclear
         return same[0], ""
     return n, f"#{n} is {_flat(own['role'])} {_q(own.get('name'))}, not {_q(name)}; see the STATE for the right number"
+
+
+def _line(text: dict, n: int) -> str:
+    i = n - text["first"]
+    return text["lines"][i] if 0 <= i < len(text["lines"]) else ""
+
+
+def elsewhere(text: dict, args: dict) -> int | None:
+    """The line that new words are made from, when it is not the one they would
+    replace: "change number5" went to line 5, and number5 was on line 8."""
+    a = args.get("from")
+    new = str(args.get("text") or "").strip().split("\n")
+    if not a or args.get("to") != a or len(new) != 1 or not _line(text, a).strip():
+        return None
+
+    def words(s: str) -> set[str]:
+        return set(re.findall(r"\w+", s.casefold()))
+
+    all_ = {text["first"] + i: words(x) for i, x in enumerate(text["lines"])}
+    want, own = words(new[0]), all_[a]
+    only = {n: {w for w in ws if sum(w in o for o in all_.values()) == 1} for n, ws in all_.items()}
+    if want & only[a] or want == own:
+        return None  # it keeps what only this line has
+    for n, ws in all_.items():
+        if n != a and want & only[n] and len(want & ws) > len(want & own) and len(want & ws) * 2 > len(ws):
+            return n
+    return None
 
 
 _ORDER = r"(?:press|click|tap|hit|open|visit|choose|select|go to|navigate to)"
