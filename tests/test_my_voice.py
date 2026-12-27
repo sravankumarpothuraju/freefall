@@ -569,3 +569,25 @@ def test_the_phrase_to_an_open_microphone_counts_by_its_sound(text, starts):
         assert s.called == ("", "")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("text, whose, asked", [
+    ("Hey Freephones.", "me", ""), ("Hey Free Fond, open Notes.", "me", "open Notes."), ("Hey free phone open notes", "me", ""),
+    ("Hey Freephones.", "other", None), ("Hey Freephones.", "unsure", ""), ("He feels better now.", "me", None),
+    ("A free ticket for the show.", "me", None), ("Okay, three more minutes.", "me", None), ("Hey, please follow me.", "me", None),
+    ("Hey fresh coffee", "me", None),
+])
+def test_a_name_garbled_by_music_counts_in_the_users_voice(text, whose, asked):
+    """Dec 27: said twice over music, "almost the wake phrase" twice."""
+
+    async def run():
+        s = session(text)
+        s.supports_wake = lambda: True
+        s.read, s.whose = AsyncMock(return_value=text), AsyncMock(return_value=whose)
+        await s.check_wake("r", ME)
+        assert s.sent[0] == ("audio.wake", {"recording": "r", **({} if asked is None else {"request": asked})})
+        s.only_my_voice, s.sent = False, []
+        await s.check_wake("r", ME)
+        assert "request" not in s.sent[0][1]  # without a voice to check it stays strict
+
+    asyncio.run(run())

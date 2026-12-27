@@ -50,7 +50,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import same_screen, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, did_you_mean, open_suggestions, scripted
 from . import core_run, routines
-from .spoken import WAKE_WRITTEN, answer_verdict, mic_off, near_wake, new_request, normalized, stops_task, too_late, wake_request
+from .spoken import WAKE_WRITTEN, answer_verdict, garbled_wake, mic_off, near_wake, new_request, normalized, stops_task, too_late, wake_request
 from .windows import WindowFocus
 
 # Quiet after a whole question that ends the request. The app waits 1.2 s for
@@ -1022,6 +1022,11 @@ class Session:
                 request = wake_request(text)
                 if request is not None:
                     whose = await self.whose(pcm)
+                elif self.only_my_voice and (rest := garbled_wake(text)) is not None:
+                    # Over music the name is heard a little wrong. In the user's
+                    # voice it still counts; a song or someone else starts nothing.
+                    log(f"wake: the phrase was unclear, so the voice decides ({describe_recording(pcm, 24000)})")
+                    request, whose = rest, await self.whose(pcm)
                 elif near_wake(text):
                     # Only a near miss, and never its words: talk in the room leaves no trace.
                     log(f"wake: almost the wake phrase, nothing started ({describe_recording(pcm, 24000)})")

@@ -230,6 +230,15 @@ def near_wake(text):
     return bool(_NEAR_WAKE.match(text)) and wake_request(text) is None
 
 
+def garbled_wake(text):
+    """What follows a phrase that music garbled ("Hey Freephones, open Notes."),
+    None when it does not begin like it. Only to be used for the user's own
+    voice. Without a pause nobody can say where the name ended: then ""."""
+    if not (begins := re.match(r"\W*(?:hey|hay|ay|eh)\W+(?:free|fre(?=[fp]))[^,.!?…:;]*", text, re.I)):
+        return None
+    return text[begins.end() :].lstrip(" ,.!?…:;—-").strip()
+
+
 def wake_request(text):
     """None means no wake. An empty request opens the mic without starting a task."""
     match = _WAKE.match(text)
