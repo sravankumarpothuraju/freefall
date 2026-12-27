@@ -31,6 +31,7 @@ SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
 NOTED = "you noted: "
 PAGES_TIME = 12.0
+KEPT, KEPT_LINES, KEPT_SIGNS = 3, 150, 2500  # screens that were left, and what is told of each
 ONE_LINE = re.compile("one line only fits here|one command at a time")  # what the app says of a line break
 PAGES = 40  # scroll to "words": then it says how far it got
 WINDING = 5  # rounds plus failed steps: from here on an unseen "done" gets a second look
@@ -47,10 +48,10 @@ keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down
 type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field; what stands in a field of one line is replaced. Anything else (a cell, a row) must be pressed first
 text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
-open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward. When an app on this Mac has the name they said, it is the app, not its website
+open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward, or an open window by its title. When an app on this Mac has the name they said, it is the app, not its website
 scroll down                  or up, left, right: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. scroll down #N to "words" goes on until these words show: use it when they name something the state does not list and it says OUT OF SIGHT
 look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end
-note "words"                 keeps what you read here for later. The next state no longer shows this screen: before you scroll on to compare, count or sum up, note what counts
+note "words"                 keeps something for later: a result so far when you count, compare or sum up over many pages. What you read in another window or before you scrolled comes back by itself, under READ BEFORE
 End with one of these:
 done                         the lines above do everything asked. When they asked a question, the answer goes with it, short: done "816". If your lines first have to bring the answer on the screen, stop after them and write it when you see it
 done_if "words" appears      done once these exact words, not in the state yet, show (or: gone). Only words that will stand on the screen, never a description of what happens. Not for a question: they want the answer
@@ -68,6 +69,7 @@ Rules:
 - A request that is the name of something in the state, or its meaning ("continue", "not now", "the second one"), means: press that and write done; what comes after it is theirs to say.
 - "it", "that", "them", "again", "back" mean what the earlier requests were about. To take back your own last change, use the app's Undo or edit it back.
 - For a web search open a search address. It opens a new tab by itself.
+- What you can read in the state you have already, a text can not be pressed to copy it. "Copy the price into my list", "put this in the mail": go there and write it with type or text. Use the clipboard only when they name no place for it, or for more than you can see.
 - If a line did nothing or failed, do not write it again: choose another way.
 - Some menu items switch a thing on and off. Never choose one for something the state shows as done already (a tab that is part of a group, a panel that is open): it would take it back.
 - To get rid of a search or find bar, a popup or an open menu, use keys "escape", not its Close button. If that changes nothing, press the button.
@@ -104,6 +106,8 @@ _ESC = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "'": "'"}
 
 
 def _unquote(s: str) -> str:
+    # Typed as they are, some signs are keys: one runs the line in a terminal.
+    s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", re.sub(r"\r\n?", "\n", s))
     return re.sub(r"\\(.)", lambda m: _ESC.get(m[1], m[0]), s, flags=re.S)
 
 
@@ -303,6 +307,22 @@ def show(state: dict) -> str:
     if state.get("thin"):
         out.append("This app shows little of itself: use its menus, shortcuts, or look.")
     return "\n".join(out)
+
+
+_CONTROLS = ("button", "tab", "popup", "menu", "image", "slider", "scroll", "webarea", "toolbar", "group")
+
+
+def reading(state: dict) -> list[str]:
+    """What can be read on a screen, without its controls and their numbers."""
+    els = state.get("elements") or []
+    rows = "\n".join(_flat(e.get("name")) for e in els if e["role"] == "row")
+    out = [_flat(x).strip() for x in (state.get("text") or {}).get("lines") or []]
+    for e in els:
+        name, value = _flat(e.get("name")).strip(), _flat(e.get("value")).strip()
+        if e["role"] == "cell" and name in rows or any(w in e["role"] for w in _CONTROLS) or value and value == state.get("page"):
+            continue
+        out.append(f"{name}: {value}" if value and value != name and e["role"] != "heading" else name)
+    return list(dict.fromkeys(x[:300] for x in out if x))
 
 
 def show_menus(state: dict) -> str:
@@ -516,6 +536,7 @@ class Core:
         self.also = ""  # the same sound, read with the names on the screen in mind
         self.apps: list[str] = []  # on this Mac, with a name like a word of the request
         self.told = [notes]  # all the model was shown for this request
+        self.read: dict[tuple, list[str]] = {}  # what stood on the screens that were left or scrolled on
         self.under: dict | None = None  # the screen before the menu or dialog that is open
         self.states: list[dict] = []  # of the app now in front, since the last `open`
 
@@ -544,6 +565,8 @@ class Core:
             out.append(f"APPS on this Mac whose name is, or sounds like, a word of the request: {', '.join(map(_flat, self.apps))}")
         if self.steps:
             out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps[-STEPS_SHOWN:])))
+        if before := self.read_before(state):
+            out.append(before)
         shown = show(state)
         self.told += [x for x in (menus, " ".join(self.apps), shown) if x]
         out.append("STATE NOW:\n" + shown)
@@ -608,7 +631,32 @@ class Core:
         text = f"I could not finish it. {why}".strip()
         return Outcome("failed", text[:300], list(self.steps), n)
 
+    @staticmethod
+    def place(state: dict) -> tuple:
+        return state["app"], (state.get("page") or "").split("#")[0] or state.get("window") or ""
+
+    def keep(self, state: dict) -> None:
+        """A model copies from one window to another, or adds up a long list,
+        and the next state no longer shows what it read."""
+        at = self.place(state)
+        self.read[at] = list(dict.fromkeys(self.read.pop(at, []) + reading(state)))[-KEPT_LINES:]
+        self.read = dict(list(self.read.items())[-KEPT:])
+
+    def read_before(self, state: dict) -> str:
+        now, out = set(reading(state)), []
+        for (app, name), kept in self.read.items():
+            same = (app, name) == self.place(state)
+            gone = [x for x in kept if x not in now]
+            # Mostly the same words: this screen under another title, and what is not there was changed.
+            if not gone or not same and len(gone) * 2 < len(kept):
+                continue
+            text = " | ".join(gone)
+            out.append(f"- {'further on this page' if same else _flat(app) + ' ' + _q(name[-80:])}: {text[-KEPT_SIGNS:]}")
+        return "READ BEFORE in this request, not on the screen now (it can be used for an answer or typed, not pressed):\n" + "\n".join(out) if out else ""
+
     def changes(self, before: dict, after: dict) -> list[str]:
+        if self.place(before) != self.place(after):
+            self.keep(before)
         if after.get("layer") and not before.get("layer"):
             self.under = before
         return diff(before, after, self.under)
@@ -739,6 +787,8 @@ class Core:
                 if acts and (changed or not so):
                     self.did.append(line.raw + ("" if changed else " (nothing showed)"))
                 if changed:
+                    if line.verb == "scroll":
+                        self.keep(got.get("before") or batch)
                     self.steps.append(f"{line.raw} -> " + "; ".join(changed)[:500])
                     # Several pages written at once go past what they look for.
                     if line.verb == "scroll" and not line.named and _fits(request, after) > _fits(request, got.get("before") or batch):

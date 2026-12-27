@@ -1305,6 +1305,9 @@ public final class Executor {
         if inside(AXNode.anywhere(at: p)) { return true }
         guard let hit = app.element(at: p) else { return false }
         if inside(hit) { return true }
+        // A date field answers for its day, month and year. A click in a field
+        // only puts the caret there.
+        if hit.role.hasSuffix("Field"), hit.holds(node), inside(hit.smallest(at: p)) { return true }
         // Chrome keeps an empty layer without a name over its tabs and answers
         // with that. It covers nothing if the smallest named thing there is the
         // element. In a web page such a layer can be a real cover, and a dialog

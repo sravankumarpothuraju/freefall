@@ -212,4 +212,12 @@ import Testing
     #expect(a == StepScroll.sign([9.5, 91, 301, 22]))
     #expect(a != StepScroll.sign([9, 94, 300, 21]) && a != StepScroll.sign([90, 9, 300, 21]))
     #expect(StepScroll.sign([.nan, .infinity, -1e12]) >= 0 && StepScroll.sign(Array(repeating: 1e9, count: 500)) >= 0)
+
+    @Test func aWindowIsFoundByItsTitle() {
+        #expect(StepNames.titled("budget.txt", "budget.txt") == true)
+        #expect(StepNames.titled("budget.txt — Edited", "budget.txt") == false)
+        #expect(StepNames.titled("Budget planner", "budget.txt") == nil)
+        #expect(StepNames.titled("budgets", "budget") == nil)
+        #expect(StepNames.titled("A", "a") == nil)
+    }
 }

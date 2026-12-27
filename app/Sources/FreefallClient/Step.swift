@@ -1152,7 +1152,9 @@ final class CoreStepper {
                 let (node, _, _, _) = try element(n, seen)
                 guard !node.isSecure else { throw Refused.failed("that is a password field; the user must type it") }
                 // Clicking anything else would press it.
-                guard node.isText else { throw Refused.failed("#\(n) is not a text box; press it first if that is meant") }
+                // The day of a date is a number box: a click only puts the focus there.
+                let number = node.role == "AXIncrementor"
+                guard node.isText || number else { throw Refused.failed("#\(n) is not a text box; press it first if that is meant") }
                 try go()
                 let was = root.focused
                 if was?.isRelated(to: node) != true { node.set(kAXFocusedAttribute, kCFBooleanTrue) }
@@ -1167,7 +1169,7 @@ final class CoreStepper {
                 guard arrived() else { throw Refused.failed("#\(n) did not take the focus, so nothing was typed") }
                 // One line is filled in anew. The caret of a click stands somewhere in the
                 // old words, and an address became two.
-                if let f = root.focused, f.role != "AXTextArea", !f.isSecure, let old = f.value, !old.isEmpty {
+                if !number, let f = root.focused, f.role != "AXTextArea", !f.isSecure, let old = f.value, !old.isEmpty {
                     let field = Executor.AXTextField(f), all = NSRange(location: 0, length: old.utf16.count)
                     if !field.setRange(all) || { Thread.sleep(forTimeInterval: 0.03); return field.readRange() != all }() {
                         try go()
@@ -1211,6 +1213,15 @@ final class CoreStepper {
             }
             // macOS can keep an app behind; Accessibility can bring it forward.
             if out.error?.hasPrefix("open_not_frontmost") == true, case .app(let p)? = executor.resolveOpen(what), let id = executor.runningPID(p), front(id) { return true }
+            // No app and no folder has the name: a file or page whose window is open.
+            if out.error?.hasPrefix("open_not_found") == true, let (pid, window) = titled(what) {
+                try go()
+                if window.attr(kAXMinimizedAttribute) as? Bool == true { window.set(kAXMinimizedAttribute, kCFBooleanFalse) }
+                window.perform(kAXRaiseAction)
+                guard front(pid) else { throw Refused.failed("\(what) is open, but it did not come to the front") }
+                window.perform(kAXRaiseAction)
+                return true
+            }
             throw Refused.failed(out.error ?? "could not open it")
 
         default: throw Refused.failed("unknown tool \(l.verb)")
@@ -1840,14 +1851,36 @@ final class CoreStepper {
         return all.max { $0.overlap(f) < $1.overlap(f) } ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
+    /// The one open window with this title, or with a title that begins with it:
+    /// "budget.txt" for "budget.txt — Edited".
+    private func titled(_ name: String) -> (pid_t, AXNode)? {
+        var hits: [(pid_t, AXNode, Bool)] = []
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && alive() {
+            let root = AXNode.application(pid: app.processIdentifier)
+            AXUIElementSetMessagingTimeout(root.element, 0.3)
+            for w in root.windows where w.subrole == kAXStandardWindowSubrole {
+                guard let same = StepNames.titled(w.title, name) else { continue }
+                hits.append((app.processIdentifier, w, same))
+            }
+        }
+        let exact = hits.filter(\.2), best = exact.isEmpty ? hits : exact
+        return best.count == 1 ? (best[0].0, best[0].1) : nil
+    }
+
     private func place(_ l: CoreLine, front app: NSRunningApplication, go: () throws -> Void) throws -> Bool {
         guard let r = l.rect, r.count == 4, r.allSatisfy({ $0 >= 0 && $0 <= 1 }), r[2] > 0.05, r[3] > 0.05 else { throw Refused.failed("window needs x y w h between 0 and 1") }
-        var owner = app
+        var owner = app, named: AXNode?
         if let name = l.target, !name.isEmpty {
-            let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            // An app can run twice: the one whose window is further in front is meant.
+            let front = screenWindows().map(\.pid)
+            var running: [NSRunningApplication] = []
+            for a in NSWorkspace.shared.runningApplications.filter({ $0.activationPolicy == .regular })
+                .map({ ($0, front.firstIndex(of: $0.processIdentifier) ?? .max) }).sorted(by: { $0.1 < $1.1 }).map(\.0)
+            where !running.contains(where: { $0.localizedName == a.localizedName }) { running.append(a) }
             switch StepNames.find(name, in: running.map { $0.localizedName ?? "" }) {
             case .one(let i): owner = running[i]
             default:
+                if let (pid, window) = titled(name), let a = NSRunningApplication(processIdentifier: pid) { (owner, named) = (a, window); break }
                 guard let a = Apps.find(name) else { throw Refused.failed("\(name) is not open. Open: \(running.compactMap(\.localizedName).joined(separator: ", "))") }
                 owner = a
             }
@@ -1857,7 +1890,7 @@ final class CoreStepper {
         if owner.isHidden { owner.unhide() }
         var window: AXNode?
         for _ in 0..<30 {
-            window = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) ?? root.windows.first
+            window = named ?? root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute) ?? root.windows.first
             if window != nil { break }
             try go()
             try pause(0.1)

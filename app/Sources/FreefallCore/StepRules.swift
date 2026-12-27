@@ -363,6 +363,15 @@ public enum StepRisk {
 
 /// Finding a menu item by a name the model wrote.
 public enum StepNames {
+    /// Whether a window's title is this name (true), begins with it (false), or neither.
+    public static func titled(_ title: String, _ name: String) -> Bool? {
+        let t = plain(title), n = plain(name)
+        guard n.count > 2 else { return nil }
+        if t == n { return true }
+        guard t.hasPrefix(n), let next = t.dropFirst(n.count).first else { return nil }
+        return next.isLetter || next.isNumber ? nil : false
+    }
+
     /// The words a person reads as the name of a switch or a field that has none:
     /// the nearest on its line; for a field those before it, or right above it.
     public static func label(for f: CGRect, field: Bool, texts: [(frame: CGRect, name: String)], controls: [CGRect]) -> String? {

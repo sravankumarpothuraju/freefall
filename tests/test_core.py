@@ -945,3 +945,49 @@ def test_words_that_scrolled_out_of_sight_are_not_gone():
         mac.state["text"] = part
         out = run(core(mac, [['keys "pagedown"\ndone_if "draft" gone\n']]))
         assert (out.text == "Done.") is sure, out.text
+
+
+def test_typed_text_has_no_hidden_keys():
+    """Typing asks nothing, so a Return in it must be seen as one."""
+    assert parse('type "rm a.txt\r"').args["text"] == "rm a.txt\n"
+    assert parse('type "a\r\nb\x1b\x04\tc"').args["text"] == "a\nb\tc"
+    mac = Mac(ONE, {"window": "typed"}, {"ask": 'Run "rm a.txt" in Terminal'})
+    c = core(mac, [['type "rm a.txt\r"\n']], yes=False)
+    assert run(c).status == "refused" and c.asked == ['Run "rm a.txt" in Terminal']
+
+
+BILL = {"window": "December costs", "page": "https://x.test/bill", "text": None, "elements": [
+    {"n": 1, "role": "row", "name": "Dec 3 · Train · $84.50"}, {"n": 2, "role": "cell", "name": "$84.50"}, {"n": 3, "role": "button", "name": "Print"},
+    {"n": 4, "role": "text", "name": "$318.44"}, {"n": 5, "role": "link", "name": "New claim"}]}
+
+
+def test_what_was_read_on_the_last_screen_is_still_known():
+    """Dec 27: a form to fill from a bill. The model left the bill, and then
+    went back and forth between the two until it gave up."""
+    form = {"window": "New claim", "page": "https://x.test/claim", "elements": [{"n": 1, "role": "text field", "name": "Amount"}]}
+    mac = Mac(form, {"window": "New claim, draft"})
+    mac.state.update(copy.deepcopy(BILL))
+    c = core(mac, [['press #5 "New claim"\n'], ['press #1 "Amount"\n'], ["done\n"], ["done\n"]])
+    run(c, "claim the train")
+    assert "READ BEFORE" not in c.seen[0]
+    now = c.seen[1].split("READ BEFORE")[1].split("STATE NOW")[0]
+    assert '"https://x.test/bill": Dec 3 · Train · $84.50 | $318.44 | New claim' in now and "Print" not in now
+    assert "$318.44" in c.seen[2]  # and it stays
+
+
+def test_a_screen_under_another_title_is_not_a_second_one():
+    mac = Mac({"window": "Shopping, edited", "text": {"first": 1, "total": 3, "caret": 1, "lines": ["bread", "", "eggs", "tea", "salt"]}})
+    mac.state["text"] = {"first": 1, "total": 5, "caret": 1, "lines": ["milk", "", "eggs", "tea", "salt"]}
+    c = core(mac, [['text 1 "bread"\n'], ["done\n"], ["done\n"]])
+    run(c, "bread for milk")
+    assert "READ BEFORE" not in c.seen[1]  # milk is gone, not somewhere else
+
+
+def test_what_was_scrolled_past_is_still_known():
+    rows = lambda a, b: [{"n": i, "role": "text", "name": f"cost {i}"} for i in range(a, b)]  # noqa: E731
+    mac = Mac({"elements": rows(4, 9)}, {"elements": rows(8, 12)})
+    mac.state["elements"], mac.state["text"] = rows(1, 5), None
+    c = core(mac, [["scroll down\n"], ["scroll down\n"], ['done "all"\n'], ['done "all"\n']])
+    run(c, "add them up")
+    assert "further on this page: cost 1 | cost 2 | cost 3\n" in c.seen[1]
+    assert "further on this page: cost 1 | cost 2 | cost 3 | cost 4 | cost 5 | cost 6 | cost 7\n" in c.seen[2]
