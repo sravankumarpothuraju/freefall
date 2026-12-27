@@ -25,6 +25,14 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
+    @Test func theStartWaitsOnlyForTheModelsAndTheCheckersKey() {
+        let plan = ChatGPTPlan.providerName
+        #expect(BrainLaunch.neededKeyAccounts(provider: plan, decider: "structured:chatgpt:x").isEmpty)
+        #expect(BrainLaunch.neededKeyAccounts(provider: plan, decider: "structured:openrouter:x") == ["OPENROUTER_API_KEY"])
+        #expect(BrainLaunch.neededKeyAccounts(provider: plan, decider: nil) == ["OPENAI_API_KEY"])
+        #expect(BrainLaunch.neededKeyAccounts(provider: "Anthropic", decider: "structured:chatgpt:x") == ["ANTHROPIC_API_KEY"])
+    }
+
     @Test func aConfiguredCheckerKeepsItsKeyOnTheChatGPTPlan() {
         func accounts(_ decider: String?) -> [String] {
             BrainLaunch.brainKeyAccounts(provider: ChatGPTPlan.providerName, liveProvider: "none", decider: decider)

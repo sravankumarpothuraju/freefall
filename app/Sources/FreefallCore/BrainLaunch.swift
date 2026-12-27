@@ -83,6 +83,15 @@ public enum BrainLaunch {
         return out
     }
 
+    /// The keys the brain can not do without: the chosen model's and the
+    /// safety checker's. Without a checker in the config that is the OpenAI
+    /// key. It starts without the others (a backup's) when macOS has them locked.
+    public static func neededKeyAccounts(provider name: String, decider: String?) -> Set<String> {
+        let checker = (decider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let checkerKey = checker.hasPrefix("structured:") ? deciderKeyAccount(decider) : "OPENAI_API_KEY"
+        return Set([provider(named: name).keyAccount, checkerKey].compactMap { $0 })
+    }
+
     /// The key a `structured:<provider>:<model>` checker needs; nil for every
     /// other checker and for providers without a key.
     static func deciderKeyAccount(_ spec: String?) -> String? {

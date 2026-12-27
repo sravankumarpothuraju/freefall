@@ -454,6 +454,9 @@ final class AppState: ObservableObject {
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
+    /// A saved key waits behind the macOS password window.
+    @Published var lockedKeyNote: String?
+    let keyWait = KeyWait()
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
@@ -834,6 +837,11 @@ final class AppState: ObservableObject {
             backups: backupSpecs)
     }
 
+    /// The ones the brain can not start without.
+    var neededBrainAccounts: Set<String> {
+        BrainLaunch.neededKeyAccounts(provider: provider, decider: Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText))
+    }
+
     /// What to say when the app uses a brain it did not start.
     var externalBrainNote: String {
         let account = BrainLaunch.provider(named: provider).keyAccount
@@ -958,10 +966,30 @@ final class AppState: ObservableObject {
     /// Starts the brain we own (or finds one running), then calls `done` on
     /// the main queue; replaced in tests so no real brain starts.
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
-        let accounts = self.brainAccounts
-        let read = self.brainKeys
-        self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+        let accounts = self.brainAccounts, needed = self.neededBrainAccounts
+        let read = self.brainKeys, wait = self.keyWait
+        self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments, keys: {
+            wait.keys(needed: accounts.filter(needed.contains), others: accounts.filter { !needed.contains($0) }, read: read,
+                      waiting: { a in DispatchQueue.main.async { self.keysAreLocked(a, needed: a.contains(where: needed.contains)) } },
+                      late: { DispatchQueue.main.async { self.lockedKeyCame() } })
+        }, done: done)
+    }
+
+    /// macOS asks the user for a saved key, and has no answer yet.
+    private func keysAreLocked(_ accounts: [String], needed: Bool) {
+        if needed {
+            brainNote = "macOS asks for your password to open the saved key. Freefall starts after that."
+        } else {
+            lockedKeyNote = "Freefall works, but the key for a backup is locked. Choose Always Allow in the macOS password window to use it."
+        }
+    }
+
+    /// A backup's key came after the start: use it now, or at the next start
+    /// when a task is running.
+    private func lockedKeyCame() {
+        lockedKeyNote = nil
+        guard !listening, !tasks.contains(where: { $0.state == "active" || $0.state == "queued" }) else { return }
+        applyChangedBrain()
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -975,6 +1003,12 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        keyWait.again()
+        lockedKeyNote = nil
+        applyChangedBrain()
+    }
+
+    private func applyChangedBrain() {
         // Before the consent (a brain left from the first look), never connect:
         // connect() would ask for the disclosure, and accepting it would start
         // a capturing session before the permissions page. Stop the brain; the

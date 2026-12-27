@@ -162,8 +162,8 @@ struct SettingsView: View {
                     if case .unreachable = state.status { Button("Retry") { state.connect() } }
                 }
             }
-            if let note = state.brainNote {
-                Text(note).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+            ForEach([state.brainNote, state.lockedKeyNote].compactMap { $0 }, id: \.self) {
+                Text($0).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
             }
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
