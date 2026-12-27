@@ -13,7 +13,7 @@ public struct CoreStep: Codable, Equatable, Sendable {
 }
 
 public struct CoreLine: Codable, Equatable, Sendable {
-    public var verb: String  // press menu type keys text window open
+    public var verb: String  // press menu type keys text window open scroll read
     public var n: Int?
     /// menu path, or the app, file or address to open, or the window's app.
     public var target: String?
@@ -48,6 +48,8 @@ public struct CoreResult: Codable, Equatable, Sendable {
     /// The menu item had its tick before and after: that choice was already on.
     public var already: Bool?
     public var state: CoreState?
+    /// read: the text of all that is in front, from its beginning to its end.
+    public var lines: [String]?
     public var ms: Int?
     public var phases_ms: [String: Int]?
     public init(_ id: String, ok: Bool, error: String? = nil, ask: String? = nil, state: CoreState? = nil) {

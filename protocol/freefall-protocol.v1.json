@@ -467,7 +467,7 @@
       "x-direction": "brain-to-client", "x-swift": "CoreLine", "description": "One tool line of the general core (src/freefall/brain/core.py).",
       "type": "object", "required": ["verb"], "additionalProperties": false,
       "properties": {
-        "verb": {"type": "string", "enum": ["press", "menu", "type", "keys", "text", "window", "open", "scroll"]},
+        "verb": {"type": "string", "enum": ["press", "menu", "type", "keys", "text", "window", "open", "scroll", "read"]},
         "n": {"type": ["integer", "null"]}, "target": {"type": ["string", "null"]}, "text": {"type": ["string", "null"]},
         "from": {"type": ["integer", "null"]}, "to": {"type": ["integer", "null"]},
         "keys": {"type": ["array", "null"], "items": {"type": "string"}}, "times": {"type": ["integer", "null"]},
@@ -492,6 +492,7 @@
       "properties": {
         "query_id": {"type": "string"}, "ok": {"type": "boolean"}, "error": {"type": ["string", "null"]}, "ask": {"type": ["string", "null"]},
         "unchecked": {"type": ["boolean", "null"]}, "already": {"type": ["boolean", "null"]}, "state": {"$ref": "#/$defs/CoreState"}, "ms": {"type": ["integer", "null"]},
+        "lines": {"type": ["array", "null"], "items": {"type": "string"}, "description": "read: the text of the page, document or list in front, also what is out of sight"},
         "phases_ms": {"type": ["object", "null"], "additionalProperties": {"type": "integer"}}
       },
       "examples": [{"query_id": "core_2", "ok": false, "ask": "Menu File > Close in Notes"}]

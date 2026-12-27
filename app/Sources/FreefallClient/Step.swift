@@ -180,6 +180,57 @@ final class CoreStepper {
         return out.joined(separator: " · ") + (stack.isEmpty ? "" : " …")
     }
 
+    /// The page, the document or the longest list in front, from its beginning
+    /// to its end, also what is out of sight.
+    private func wholeText(_ root: AXNode) -> [String] {
+        guard let window = root.node(kAXFocusedWindowAttribute) ?? root.windows.first else { return [] }
+        let end = Date().addingTimeInterval(4), most = 15_000
+        if let f = root.focused, f.role == "AXTextArea", !f.isInPage, !Executor.mayBeSecure(f), let v = f.value, !v.isEmpty {
+            return String(v.prefix(most)).components(separatedBy: "\n")
+        }
+        // The largest page, else the largest panel that scrolls.
+        var pages: [(AXNode, CGFloat)] = [], panels = pages, search = [window], seen = 0
+        while let n = search.popLast(), seen < 700, Date() < end, alive() {
+            seen += 1
+            guard let r = Read(n) else { continue }
+            let size = r.frame.map { $0.width * $0.height } ?? 0
+            if r.role == "AXWebArea" { pages.append((n, size)); continue }
+            if r.role == "AXScrollArea" { panels.append((n, size)) }
+            if r.role != "AXRow" { search.append(contentsOf: r.children.prefix(80).reversed()) }
+        }
+        guard let from = pages.max(by: { $0.1 < $1.1 })?.0 ?? panels.max(by: { $0.1 < $1.1 })?.0 else { return [] }
+        var out: [String] = [], count = 0, last = -1, stack = [(from, 0)], groups = 0
+        func add(_ s: String, _ group: Int) {
+            let t = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !t.isEmpty else { return }
+            count += t.count
+            // The words of one paragraph come in pieces, one for each link in it.
+            if group >= 0, group == last, !out.isEmpty, out[out.count - 1].count < 600 { out[out.count - 1] += " " + t } else { out.append(t) }
+            last = group
+        }
+        while let (n, group) = stack.popLast(), count < most, Date() < end, alive() {
+            guard let r = Read(n), !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
+            switch r.role {
+            case "AXStaticText": add(n.value ?? r.name, group)
+            case "AXRow": add(words(in: n, read: r, limit: 60), -1)
+            case "AXButton", "AXMenuButton", "AXScrollBar", "AXMenu", "AXImage", "AXColumn": continue  // a column has the cells of the rows again
+            case "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXTextField", "AXTextArea", "AXComboBox":
+                if AXNode.textRoles.contains(r.role), Executor.mayBeSecure(n) { continue }
+                let v = n.value ?? (n.attr(kAXValueAttribute) as? NSNumber).map { $0.intValue == 0 ? "off" : "on" } ?? ""
+                add(r.name + (v.isEmpty || v == r.name ? "" : ": " + String(v.prefix(500))), -1)
+            default:
+                if r.children.isEmpty { if r.role == "AXLink" || r.role == "AXHeading" { add(r.name, group) }; continue }
+                // A link or a bold word stands in the sentence around it.
+                let inline = r.role == "AXLink" || (r.role == "AXGroup" && r.children.count == 1 && group != 0)
+                if !inline { groups += 1 }
+                let own = inline ? group : groups
+                stack.append(contentsOf: r.children.reversed().map { ($0, own) })
+            }
+        }
+        if !stack.isEmpty { out.append("(it goes on)") }
+        return out
+    }
+
     static func notInDock(_ w: AXNode) -> Bool { w.attr(kAXMinimizedAttribute) as? Bool != true }
 
     func look() -> (CoreState?, String?) {
@@ -820,7 +871,7 @@ final class CoreStepper {
         executor.visibleAreas = areas
         var r = CoreResult(q.query_id, ok: true)
         r.phases_ms = [:]
-        if let line = q.line {
+        if let line = q.line, line.verb != "read" {
             scrolling = line.verb == "scroll"
             defer { scrolling = false }
             let watched = watch(line, q.state)
@@ -867,6 +918,12 @@ final class CoreStepper {
         r.phases_ms?["look"] = phase()
         r.state = s
         if s == nil { r.ok = false; r.error = r.error ?? why }
+        // After the look: it says no to password managers and to a locked screen.
+        if s != nil, q.line?.verb == "read", let app = frontApp() {
+            r.lines = wholeText(AXNode.application(pid: app.processIdentifier))
+            r.phases_ms?["read"] = phase()
+            if r.lines?.isEmpty != false { r.ok = false; r.error = "there is no text to read here" }
+        }
         r.ms = Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
         return r
     }
@@ -888,7 +945,18 @@ final class CoreStepper {
 
     /// Straight to the words, when the app knows where they are.
     private func jump(to words: String, from: AXNode, in window: CGRect, down: Bool, pid: pid_t) throws -> Bool {
-        let (all, whole) = from.holding(words, until: Date().addingTimeInterval(1))
+        var (all, whole) = from.holding(words, until: Date().addingTimeInterval(1))
+        // A row has the words of its cells, joined by us: the row with all of them.
+        let parts = words.components(separatedBy: " · ").map(StepNames.plain).filter { !$0.isEmpty }
+        if parts.count > 1, all.isEmpty {
+            for part in Set(parts).sorted(by: { $0.count > $1.count }).prefix(4) where all.isEmpty && alive() {
+                all = from.holding(part, until: Date().addingTimeInterval(1)).found.filter { n in
+                    guard let row = n.row else { return false }
+                    let own = " \(StepNames.plain(self.words(in: row, limit: 60))) "
+                    return parts.allSatisfy { own.contains(" \($0) ") }
+                }
+            }
+        }
         if all.isEmpty, whole { throw Refused.failed("\"\(words)\" is nowhere on this page as it is loaded now, above or below; it may have another name, or come when you scroll down") }
         // A document is one element: its line is brought into sight.
         if let text = all.first(where: { $0.role == "AXTextArea" }), !text.isSecure, let value = text.value {
@@ -1069,9 +1137,17 @@ final class CoreStepper {
             // the page beside it. Its scroll bar tells before anything moves.
             if p != middle, executor.ownWindowOnTop(at: middle, pid: pid), let under = root.elementOrDeepest(at: p), under.scrolls(up: sign > 0, sideways: sideways) == false { p = middle }
             if let n = l.n {  // the list that holds this one
-                let node = try element(l.n, seen).0
-                guard let r = node.frame.map({ node.shown($0) }), r.height > 1, f.contains(CGPoint(x: r.midX, y: r.midY)) else { throw Refused.failed("#\(n) is not in sight") }
-                p = CGPoint(x: r.midX, y: r.midY)
+                // Scrolled out of sight, it still tells which list or page is meant.
+                var at: AXNode? = try element(l.n, seen).0, there: CGPoint?
+                for i in 0..<40 where there == nil {
+                    guard let x = at, x.role != "AXWindow" else { break }
+                    if i == 0 || x.role == "AXScrollArea" || x.role == "AXWebArea", let r = x.frame.map({ x.shown($0).intersection(f) }), r.height > 1, r.width > 1 {
+                        there = CGPoint(x: r.midX, y: r.midY)
+                    }
+                    at = x.parent
+                }
+                guard let there else { throw Refused.failed("#\(n) is not in sight") }
+                p = there
             }
             if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not scrolled: \(other) is at that point") }
             if let words = l.text, !words.isEmpty, slow == 0, !sideways {

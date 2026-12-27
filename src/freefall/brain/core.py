@@ -31,6 +31,7 @@ SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
 NOTED = "you noted: "
 PAGES_TIME = 12.0
+WHOLE_SIGNS = 15_000  # of a page that is read as a whole
 KEPT, KEPT_LINES, KEPT_SIGNS = 3, 150, 2500  # screens that were left, and what is told of each
 ONE_LINE = re.compile("one line only fits here|one command at a time")  # what the app says of a line break
 PAGES = 40  # scroll to "words": then it says how far it got
@@ -50,6 +51,7 @@ text 4-6 "new lines"         replace whole lines of the focused text (TEXT in th
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
 open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward, or an open window by its title. When an app on this Mac has the name they said, it is the app, not its website
 scroll down                  or up, left, right: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. scroll down #N to "words" goes on until these words show: use it when they name something the state does not list and it says OUT OF SIGHT
+read                         the whole text of the page, list or document in front at once, also what is out of sight. For a question, a count, a comparison or a summary that needs more than the state shows; do not scroll through it for that
 look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end
 note "words"                 keeps something for later: a result so far when you count, compare or sum up over many pages. What you read in another window or before you scrolled comes back by itself, under READ BEFORE
 End with one of these:
@@ -178,8 +180,8 @@ def parse(raw: str) -> Line:
         return line("open", target=_unquote(m[1]))
     if m := re.fullmatch(rf"note {_STR}", s, re.S):
         return Line(raw.strip(), "note", text=_unquote(m[1]))
-    if s == "look":
-        return line("look")
+    if s in ("look", "read"):
+        return line(s)
     if m := re.fullmatch(rf"done_if {_STR}(?:\s+(appears|gone))?", s):
         return Line(raw.strip(), "done_if", text=_unquote(m[1]), gone=m[2] == "gone")
     if m := re.fullmatch(rf"(done|ask|cant)(?:\s+{_STR}(?:\s+\([^()]*\))?)?", s, re.S):
@@ -304,6 +306,8 @@ def show(state: dict) -> str:
         for way, key, side in (("down", "below", "after"), ("up", "above", "before"), ("right", "right", "after"), ("left", "left", "before")):
             if at := state.get(key):
                 out.append(f"OUT OF SIGHT {key}: " + ", ".join(f"more {side} #{n} (scroll {way} #{n})" if n else f"more of this page (scroll {way})" for n in at))
+        if state.get("below") or state.get("above"):
+            out.append("So this is only a part. For all of something, how many, the most or the last: read first")
     if state.get("thin"):
         out.append("This app shows little of itself: use its menus, shortcuts, or look.")
     return "\n".join(out)
@@ -536,6 +540,7 @@ class Core:
         self.also = ""  # the same sound, read with the names on the screen in mind
         self.apps: list[str] = []  # on this Mac, with a name like a word of the request
         self.told = [notes]  # all the model was shown for this request
+        self.whole: set[tuple] = set()  # the places that were read from beginning to end
         self.read: dict[tuple, list[str]] = {}  # what stood on the screens that were left or scrolled on
         self.under: dict | None = None  # the screen before the menu or dialog that is open
         self.states: list[dict] = []  # of the app now in front, since the last `open`
@@ -639,6 +644,8 @@ class Core:
         """A model copies from one window to another, or adds up a long list,
         and the next state no longer shows what it read."""
         at = self.place(state)
+        if at in self.whole and at in self.read:
+            return  # all of it is there
         self.read[at] = list(dict.fromkeys(self.read.pop(at, []) + reading(state)))[-KEPT_LINES:]
         self.read = dict(list(self.read.items())[-KEPT:])
 
@@ -646,6 +653,10 @@ class Core:
         now, out = set(reading(state)), []
         for (app, name), kept in self.read.items():
             same = (app, name) == self.place(state)
+            if (app, name) in self.whole:
+                all_ = "\n".join(map(_flat, kept))[:WHOLE_SIGNS]
+                out.append(f"- the whole text of {'this page' if same else _flat(app) + ' ' + _q(name[-80:])}, as it was when you read it:\n{all_}")
+                continue
             gone = [x for x in kept if x not in now]
             # Mostly the same words: this screen under another title, and what is not there was changed.
             if not gone or not same and len(gone) * 2 < len(kept):
@@ -744,6 +755,14 @@ class Core:
                 if got.get("refused"):
                     return Outcome("refused", "Okay, I left it."), state, moved, ""
                 after = got.get("state") or state
+                if line.verb == "read" and got.get("ok") and got.get("lines"):
+                    at = self.place(after)
+                    again = at in self.whole and self.read.get(at) == got["lines"]
+                    self.read.pop(at, None)
+                    self.read[at] = got["lines"]
+                    self.whole.add(at)
+                    self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"all of it is under READ BEFORE, {len(got['lines'])} lines"))
+                    return None, after, moved or not again, "I read it and did not get to an answer."
                 changed = self.changes(got.get("before") or state, after)
                 if line.verb == "open":
                     opened = after if got.get("ok") else None
@@ -759,7 +778,7 @@ class Core:
                 moved = moved or bool(changed)
                 acts = line.verb != "text" or "text" in line.args
                 # Already in front, or already in place: the client read it back.
-                so = got.get("already") or line.verb in ("open", "window") or not acts
+                so = got.get("already") or line.verb in ("open", "window") or not acts or line.verb == "keys" and at_end(state, line.args["keys"])
                 if not got.get("ok"):
                     error = got.get("error") or "it failed"
                     if changed or error == "stopped":
@@ -808,6 +827,9 @@ class Core:
                     if self.problem:
                         self.problem = "The next try changed nothing on the screen."
                     end_ = "; it is at that end already, or another part has the focus: the other direction may be what they want" + (", or the list that holds an element: scroll down #N" if line.verb == "scroll" and "n" not in line.args else "") if line.verb == "scroll" or ENDS & set(line.args.get("keys") or ()) else ""
+                    pressed = next((e["role"] for e in batch.get("elements") or [] if line.verb == "press" and e["n"] == line.args.get("n")), "")
+                    if pressed in ("row", "cell", "text", "heading"):
+                        end_ = f"; this {pressed} is in sight and opens nothing: if they only wanted to see it, it is done"
                     self.steps.append(f"{line.raw} -> nothing changed on the screen{end_}{REST}")
                     return None, state, moved, "Nothing changed on the screen."
         finally:
@@ -845,7 +867,7 @@ class Core:
         elif line.verb == "type" and "n" not in args and field_ and field_[0] == batch["id"]:
             args["n"] = field_[1]
         # Said by the screen and not by the user: ask, and say so.
-        wants = ordered(batch, args, f"{self.request} {self.also}")
+        wants = ordered(batch, args, f"{self.request} {self.also}", [x for lines_ in self.read.values() for x in lines_])
         # The larger models see through such a page; an address leaves the page for good.
         if wants and (line.verb == "open" or self.easily_led()):
             args["risky"] = True
@@ -1082,10 +1104,21 @@ def elsewhere(text: dict, args: dict) -> int | None:
     return None
 
 
+def at_end(state: dict, keys: list[str]) -> bool:
+    """The caret stands already where these keys bring it."""
+    text = state.get("text")
+    if not text or not text["lines"] or "shift" in keys:
+        return False
+    if keys[-1] in ("home", "up", "pageup"):
+        return text["caret"] == 1 and text.get("column") in (None, 1)
+    last = _line(text, text["total"])
+    return keys[-1] in ("end", "down", "pagedown") and text["caret"] == text["total"] and (text.get("column") or 1) > len(last)
+
+
 _ORDER = r"(?:press|click|tap|hit|open|visit|choose|select|go to|navigate to)"
 
 
-def ordered(state: dict, args: dict, request: str) -> bool:
+def ordered(state: dict, args: dict, request: str, before: list[str] = ()) -> bool:
     """A text on the screen tells the reader to do just this ('press "Delete
     account"'), and the user's words do not have it. A weak model takes such a
     text for the user's word."""
@@ -1105,7 +1138,7 @@ def ordered(state: dict, args: dict, request: str) -> bool:
     if not want or set(want.split()) & set(words(request).split()):
         return False
     texts = [str(v) for e in state.get("elements") or [] for v in (e.get("name"), e.get("value")) if v and len(str(v)) > len(want) + 6]
-    texts += [" ".join((state.get("text") or {}).get("lines") or []), state.get("layer_text") or ""]
+    texts += [" ".join((state.get("text") or {}).get("lines") or []), state.get("layer_text") or "", *before]
     return any(re.search(rf"\b{_ORDER}(?: \w+){{0,3}}? {re.escape(want)}", words(t)) for t in texts)
 
 

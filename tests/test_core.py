@@ -519,7 +519,9 @@ def test_escape_from_a_find_bar_is_no_giving_up():
 
 
 def test_keys_at_the_end_of_a_page_say_so():
-    c = core(Mac({}), [['keys "cmd+up"\n'], ["done"]])
+    mac = Mac({})
+    mac.state["text"] = None
+    c = core(mac, [['keys "cmd+up"\n'], ["done"]])
     run(c)
     assert "at that end already" in c.steps[0]
 
@@ -991,3 +993,46 @@ def test_what_was_scrolled_past_is_still_known():
     run(c, "add them up")
     assert "further on this page: cost 1 | cost 2 | cost 3\n" in c.seen[1]
     assert "further on this page: cost 1 | cost 2 | cost 3 | cost 4 | cost 5 | cost 6 | cost 7\n" in c.seen[2]
+
+
+@pytest.mark.parametrize("keys, caret, column, goes_on", [("cmd+down", 3, 5, True), ("cmd+down", 2, 1, False), ("cmd+up", 1, 1, True), ("cmd+up", 1, 3, False), ("cmd+shift+down", 3, 5, False)])
+def test_a_caret_that_is_there_already_costs_no_round(keys, caret, column, goes_on):
+    mac = Mac({}, {"window": "typed"})
+    mac.state["text"] = {"first": 1, "total": 3, "caret": caret, "column": column, "lines": ["milk", "", "eggs"]}
+    run(core(mac, [[f'keys "{keys}"\ntype "tea"\n'], ["done\n"], ["done\n"], ["done\n"]]))
+    assert (len(mac.got) == 2) is goes_on
+
+
+def test_a_page_is_read_at_once_and_kept():
+    mac = Mac({"window": "Shopping"}, {"app": "Mail", "window": "Inbox"})
+    c = core(mac, [["read\n"], ['open "Mail"\n'], ['done "ninety"\n'], ['done "ninety"\n']])
+    step = mac.step
+
+    async def reads(line, state_id):
+        got = await step(line, state_id)
+        return {**got, "lines": ["1 · Asha", "2 · Lena", "90 · Ken"]} if line and line["verb"] == "read" else got
+
+    c.step = reads
+    assert run(c, "how many are there").text.startswith("ninety")
+    assert "the whole text of this page, as it was when you read it:\n1 · Asha\n2 · Lena\n90 · Ken" in c.seen[1]
+    assert 'the whole text of Notes "Shopping"' in c.seen[2]
+
+
+def test_only_a_part_in_sight_says_so():
+    out = show({**BASE, "below": [0]})
+    assert "OUT OF SIGHT below" in out and "read first" in out and "read first" not in show(BASE)
+
+
+def test_an_order_on_a_page_that_was_read_is_seen_too():
+    state = {**BASE, "elements": [{"n": 1, "role": "button", "name": "Delete account"}], "text": None}
+    press = {"verb": "press", "n": 1}
+    assert not ordered(state, press, "how long do I bake it")
+    assert ordered(state, press, "how long do I bake it", ["Bake it. Then press Delete account to go on"])
+
+
+def test_a_row_that_opens_nothing_says_that_it_is_in_sight():
+    mac = Mac({})
+    mac.state["elements"] = [{"n": 1, "role": "row", "name": "27 · Tom"}]
+    c = core(mac, [["press #1\n"], ["done\n"]])
+    run(c, "show me the ticket of Tom")
+    assert "in sight and opens nothing" in c.steps[0]

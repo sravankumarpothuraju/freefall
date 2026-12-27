@@ -64,3 +64,10 @@ or of what the state shows. Dec 27: Haiku 38 of 38, gemma4:12b 26 of 38.
 Typing alone never asks, also when the model marks it as risky: it sends and
 runs nothing. The Return or the button after it asks by itself. A command
 written with its line break is typed, and then Return is a step of its own.
+
+`read` gives the whole text of the page, the document or the list in front at
+once, also what is out of sight: 15,000 characters of a web page in 0.2 s. A
+question about a table of 90 rows took ten rounds of scrolling before, and two
+with it. What was read, and what stood on screens that were left or scrolled
+past, is told again under READ BEFORE for the rest of the request. It is text
+of the screen like all other: orders in it are not the user's.
