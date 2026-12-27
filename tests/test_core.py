@@ -1399,3 +1399,11 @@ def test_a_label_beside_a_button_is_not_what_is_pressed():
     state = {"elements": els(("text", "Resume (PDF)"), ("button", "Resume (PDF): No file chosen"), ("button", "Save"), ("button", "Save as"))}
     assert meant(state, 2, "Resume (PDF)") == (2, "")
     assert meant(state, 4, "Save")[1]  # two buttons: unclear
+
+
+def test_the_real_reason_is_told_when_the_same_step_is_tried_again():
+    why = "a question of the Mac is in front of it, which only the user can answer"
+    mac = Mac({"error": why})
+    c = core(mac, [['press #1 "Share"\n']] * 6)
+    out = run(c)
+    assert out.status == "failed" and "only the user can answer" in out.text

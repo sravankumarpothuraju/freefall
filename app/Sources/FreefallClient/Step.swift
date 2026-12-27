@@ -1637,7 +1637,9 @@ final class CoreStepper {
     /// Why a click at `p` would not reach it; nil when it does.
     private func inTheWay(_ p: CGPoint, _ pid: pid_t, _ onTop: ((CGPoint) -> Bool)?) -> String? {
         if let other = executor.windowInTheWay(at: p, pid: pid) {
-            return other.contains("SecurityAgent") ? "a password window of the Mac is in front of it, which only the user can answer or close" : "\(other) is in front of it"
+            if other.contains("SecurityAgent") { return "a password window of the Mac is in front of it, which only the user can answer or close" }
+            if other.contains("UserNotificationCenter") { return "a question of the Mac is in front of it, which only the user can answer" }
+            return "\(other) is in front of it"
         }
         guard onTop?(p) ?? true else {
             return "something covers it (\(AXNode.anywhere(at: p).map { Self.short($0.role, $0.subrole) } ?? "nothing"))"
