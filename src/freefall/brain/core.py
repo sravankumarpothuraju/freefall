@@ -306,8 +306,9 @@ def show(state: dict) -> str:
         for way, key, side in (("down", "below", "after"), ("up", "above", "before"), ("right", "right", "after"), ("left", "left", "before")):
             if at := state.get(key):
                 out.append(f"OUT OF SIGHT {key}: " + ", ".join(f"more {side} #{n} (scroll {way} #{n})" if n else f"more of this page (scroll {way})" for n in at))
-        if state.get("below") or state.get("above"):
-            out.append("So this is only a part. For all of something, how many, the most or the last: read first")
+    text = state.get("text") or {}
+    if state.get("elements") and (state.get("below") or state.get("above")) or text and len(text["lines"]) < text["total"]:
+        out.append("So this is only a part. For all of something, how many, the most or the last: read first")
     if state.get("thin"):
         out.append("This app shows little of itself: use its menus, shortcuts, or look.")
     return "\n".join(out)
@@ -756,10 +757,10 @@ class Core:
                     return Outcome("refused", "Okay, I left it."), state, moved, ""
                 after = got.get("state") or state
                 if line.verb == "read" and got.get("ok") and got.get("lines"):
-                    at = self.place(after)
-                    again = at in self.whole and self.read.get(at) == got["lines"]
+                    at, all_ = self.place(after), numbered_as(got["lines"], after.get("text"))
+                    again = at in self.whole and self.read.get(at) == all_
                     self.read.pop(at, None)
-                    self.read[at] = got["lines"]
+                    self.read[at] = all_
                     self.whole.add(at)
                     self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"all of it is under READ BEFORE, {len(got['lines'])} lines"))
                     return None, after, moved or not again, "I read it and did not get to an answer."
@@ -1102,6 +1103,15 @@ def elsewhere(text: dict, args: dict) -> int | None:
         if n != a and want & only[n] and len(want & ws) > len(want & own) and len(want & ws) * 2 > len(ws):
             return n
     return None
+
+
+def numbered_as(lines_: list[str], text: dict | None) -> list[str]:
+    """A document that was read, with the line numbers that `text` counts by.
+    Its own numbers ("171. buy rice") can be others."""
+    here = [_flat(x).strip() for x in text["lines"][:3]] if text else []
+    if not here or [_flat(x).strip() for x in lines_[text["first"] - 1 :][: len(here)]] != here:
+        return lines_
+    return [f"{i}| {x}" for i, x in enumerate(lines_, 1)]
 
 
 def at_end(state: dict, keys: list[str]) -> bool:

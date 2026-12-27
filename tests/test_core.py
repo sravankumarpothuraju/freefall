@@ -5,7 +5,7 @@ import copy
 
 import pytest
 
-from freefall.brain.core import BadLine, Core, carries, diff, elsewhere, lines, meant, ordered, parse, show, show_menus
+from freefall.brain.core import BadLine, Core, carries, diff, elsewhere, lines, meant, numbered_as, ordered, parse, show, show_menus
 
 BASE = {
     "id": "s1", "app": "Notes", "window": "Shopping", "windows": [{"app": "Notes", "title": "Shopping", "rect": [0, 0, 1, 1]}],
@@ -1021,6 +1021,7 @@ def test_a_page_is_read_at_once_and_kept():
 def test_only_a_part_in_sight_says_so():
     out = show({**BASE, "below": [0]})
     assert "OUT OF SIGHT below" in out and "read first" in out and "read first" not in show(BASE)
+    assert "read first" in show({**BASE, "text": {"first": 1, "total": 200, "caret": 1, "lines": ["milk"]}})
 
 
 def test_an_order_on_a_page_that_was_read_is_seen_too():
@@ -1036,3 +1037,11 @@ def test_a_row_that_opens_nothing_says_that_it_is_in_sight():
     c = core(mac, [["press #1\n"], ["done\n"]])
     run(c, "show me the ticket of Tom")
     assert "in sight and opens nothing" in c.steps[0]
+
+
+def test_a_document_that_was_read_has_the_line_numbers_of_text():
+    """Dec 27: a list with its own numbers, one line deleted: "171. buy rice"
+    stood on line 170, and the new line went below the next one."""
+    text = {"first": 2, "total": 4, "caret": 2, "lines": ["3. eggs", "4. tea"]}
+    assert numbered_as(["1. milk", "3. eggs", "4. tea", "5. salt"], text)[1] == "2| 3. eggs"
+    assert numbered_as(["a page", "beside a field"], text) == ["a page", "beside a field"] == numbered_as(["a page", "beside a field"], None)
