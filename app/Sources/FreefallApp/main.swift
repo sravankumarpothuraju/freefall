@@ -177,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_ notification: Notification) {
         guard let w = popover.contentViewController?.view.window else { return }
+        w.makeKey()  // the cursor is in the text field, so the user can type at once
         let check: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { self?.keepPopoverOnScreen() }
         }

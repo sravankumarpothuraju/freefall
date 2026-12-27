@@ -189,8 +189,11 @@ public struct EchoWatch {
 
     /// One reading; the new setting when it should change. `idle`: nobody is
     /// speaking. `playing`: the other apps that have the speakers open.
-    public mutating func change(level: Double, now: TimeInterval, on: Bool, idle: Bool, playing: () -> Set<UInt32>) -> Bool? {
-        if !on {
+    /// `hears`: the sound is not taken out while on, so the room still tells
+    /// whether the music can be heard, and nothing has to be looked at again.
+    public mutating func change(level: Double, now: TimeInterval, on: Bool, idle: Bool, hears: Bool = false,
+                                playing: () -> Set<UInt32>) -> Bool? {
+        if !on || hears {
             recent.append((now, level))
             recent.removeFirst(recent.firstIndex { now - $0.at <= 8 } ?? 0)
         }
@@ -205,6 +208,12 @@ public struct EchoWatch {
             // The next app may take over before the first one stops.
             cause.formUnion(apps.subtracting(last).subtracting(silent))
             if !apps.isDisjoint(with: cause) { played = now }
+            if hears, let l = low(3, share: 0.5), l < Self.quiet {
+                silent.formUnion(apps)
+                unknown = []
+                return false
+            }
+            if hears, now - played < 5 { return nil }
             // One of them stopped: the others may be silent, so look soon.
             let known = !heard.isEmpty && heard.isSubset(of: apps)
             guard idle, now - played >= 5 || now - since >= (known ? Self.heardAgain : Self.again) else { return nil }

@@ -1390,6 +1390,37 @@ private let quietPCM = Data(count: 1920)
     s.wakeEnabled = false
 }
 
+/// Dec 27: the user types while music plays. Nothing is heard then, the music
+/// is not made quieter, and "Hey Freefall" works again after it.
+@MainActor @Test func nothingIsHeardWhileMusicPlays() {
+    let loud = [Int16](repeating: 3000, count: 960).withUnsafeBytes { Data($0) }
+    let quiet = [Int16](repeating: 20, count: 960).withUnsafeBytes { Data($0) }
+    let mic = FakeMic()
+    let s = wakeState(mic)
+    var now = 0.0, seq: UInt32 = 0
+    func hear(_ data: Data, _ seconds: Double) {
+        for _ in 0..<Int(seconds / 0.04) { now += 0.04; seq += 1; s.captureChunk(data, seq: seq, time: now) }
+    }
+    s.wakeEnabled = true
+    s.startWaiting()
+    #expect(s.waitingForWake)
+    s.otherPlayers = { [5] }
+    hear(quiet, 4)
+    #expect(!s.musicPlays, "an app that is open without a sound")
+    s.otherPlayers = { [5, 7] }
+    hear(loud, 4)
+    #expect(s.musicPlays && !mic.removesEcho)
+    s.dropWake()
+    hear(loud, 400)
+    #expect(s.musicPlays && s.wakeLine.isEmpty && s.wakeRecording == nil && !mic.removesEcho)
+    hear(quiet, 4)
+    #expect(!s.musicPlays, "paused, though the app is still open")
+    hear(loud, 1); hear(quiet, 2)
+    #expect(s.wakeRecording != nil || !s.wakeLine.isEmpty, "it listens again")
+    s.stopWaiting()
+    s.wakeEnabled = false
+}
+
 /// Dec 26: a song without a pause made one recording of 51 seconds, and
 /// everything the user said in it was lost.
 @MainActor @Test func aSongOnThisMacIsTakenOutOfTheMicrophone() {
@@ -1402,6 +1433,7 @@ private let quietPCM = Data(count: 1920)
         for _ in 0..<Int(seconds / 0.04) { now += 0.04; seq += 1; s.captureChunk(data, seq: seq, time: now) }
     }
     s.startListening(sendOnPause: true)
+    s.micByHand = true  // the user clicked the microphone
     #expect(s.handsFree)
     s.otherPlayers = { [5] }  // a remote desktop keeps the speakers open all day
     hear(quiet, 4)

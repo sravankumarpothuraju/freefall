@@ -278,6 +278,7 @@ extension AppState {
         stopObservingMic()
         endAudioCapture()
         mic.stop()
+        musicPlays = false  // looked at again when the microphone opens
         overlay.model.setMicLevel(0)
     }
 
@@ -333,9 +334,19 @@ extension AppState {
         let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
         let level = AudioLevel.level(samples)
         // Freefall's own voice is dropped below; a song is taken out of the sound.
-        if !playbackMuted(for: 0.5), let on = echoWatch.change(level: level, now: time, on: mic.removesEcho,
-                                                               idle: !utterance.pause.speechStarted, playing: otherPlayers) {
-            mic.removeEcho(on)
+        // Only when the user wants to be heard over it: macOS makes the music
+        // quieter for that. Otherwise Freefall does not listen while it plays.
+        let byItself = (waitingForWake || handsFree) && answerID == nil && !micByHand
+        if !playbackMuted(for: 0.5), let on = echoWatch.change(level: level, now: time, on: musicPlays,
+                                                               idle: byItself || !utterance.pause.speechStarted,
+                                                               hears: !mic.removesEcho, playing: otherPlayers) {
+            musicPlays = on
+        }
+        if mic.removesEcho != (musicPlays && !byItself) { mic.removeEcho(musicPlays && !byItself) }
+        // A task can still be stopped by voice.
+        if musicPlays && byItself && current == nil {
+            dropWake()
+            return
         }
         if waitingForWake {
             // While a task runs the brain takes only a "stop" from it.

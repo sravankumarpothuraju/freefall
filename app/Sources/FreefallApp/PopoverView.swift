@@ -82,7 +82,7 @@ struct PopoverView: View {
 
     var statusText: (String, Color) {
         if state.waitingForWake && state.current == nil {
-            return (state.micShared ? "Another app is using the mic" : "Say “Hey Freefall”", P.ink2)
+            return (state.micShared ? "Another app is using the mic" : state.musicPlays ? "Music is on: type here" : "Say “Hey Freefall”", P.ink2)
         }
         switch state.status {
         case .off: return ("Not connected", P.ink3)
@@ -187,6 +187,7 @@ struct PopoverView: View {
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
+                .onAppear { DispatchQueue.main.async { askFocused = true } }
                 .onSubmit { state.ask(state.draft) }
         }
         .padding(.leading, 6)
