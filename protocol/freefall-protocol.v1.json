@@ -470,7 +470,7 @@
       "properties": {
         "verb": {"type": "string", "enum": ["press", "drag", "menu", "type", "keys", "text", "window", "open", "scroll", "read"]},
         "n": {"type": ["integer", "null"]}, "target": {"type": ["string", "null"]}, "text": {"type": ["string", "null"]},
-        "from": {"type": ["integer", "null"]}, "to": {"type": ["integer", "null"]},
+        "from": {"type": ["integer", "null"], "description": "text: the first line; read: how many lines were read before"}, "to": {"type": ["integer", "null"]},
         "keys": {"type": ["array", "null"], "items": {"type": "string"}}, "times": {"type": ["integer", "null"]},
         "rect": {"type": ["array", "null"], "items": {"type": "number"}},
         "x": {"type": ["integer", "null"]}, "y": {"type": ["integer", "null"]}, "frame_seq": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295},

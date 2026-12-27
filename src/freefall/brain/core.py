@@ -24,6 +24,7 @@ PICTURE_S, LOOK_S = 2.0, 4.0  # wait this long for a picture nobody asked for, a
 ROUNDS = 80  # model calls per request, against a run without end. What ends a
 # request that goes nowhere: two in a row without a change, or the same screen again and again
 SAME_SCREEN = 4
+READ_ON = "read -> a part"
 ASK_AFTER = 12  # then the user says whether to go on: each call uses their plan
 STEPS_SHOWN = 40
 MAX_LINES = 8  # per reply
@@ -31,7 +32,7 @@ SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
 NOTED = "you noted: "
 PAGES_TIME = 12.0
-WHOLE_SIGNS = 15_000  # of a page that is read as a whole
+WHOLE_SIGNS = 45_000  # of a page that is read as a whole, in parts of 15,000
 KEPT, KEPT_LINES, KEPT_SIGNS = 3, 150, 2500  # screens that were left, and what is told of each
 TURNED, TURNED_SIGNS = 12, 12_000  # contents that others replaced under the same address, and what is told of all
 GONE = "is not there any more"
@@ -569,7 +570,8 @@ class Core:
         self.apps: list[str] = []  # on this Mac, with a name like a word of the request
         self.told = [notes]  # all the model was shown for this request
         self.whole: set[tuple] = set()  # the places that were read from beginning to end
-        self.part: set[tuple] = set()  # of these, the ones too long for it
+        self.part: set[tuple] = set()  # of these, the ones that go on
+        self.raw: dict[tuple, list[str]] = {}  # their lines as they came, for reading on
         self.turned: list[tuple[tuple, list[str]]] = []  # what stood in the same place before "Next" and the like
         self.turns = False  # the last line can have replaced it
         self.read: dict[tuple, list[str]] = {}  # what stood on the screens that were left or scrolled on
@@ -654,7 +656,7 @@ class Core:
                 self.frame = await self.see(PICTURE_S)
                 if self.frame:
                     self.steps.append("a picture of the screen is attached: you may press a point in it")
-            if any(x.startswith(NOTED) and x not in self.steps[:before] for x in self.steps[before:]):
+            if any(x.startswith((NOTED, READ_ON)) and x not in self.steps[:before] for x in self.steps[before:]):
                 seen.clear()  # it learned something here
             here = show(state)
             seen[here] = seen.get(here, 0) + 1
@@ -690,8 +692,11 @@ class Core:
             if (app, name) in self.whole:
                 all_ = "\n".join(map(_flat, kept))
                 part = (app, name) in self.part or len(all_) > WHOLE_SIGNS
-                out.append(f"- the {'FIRST PART of the' if part else 'whole'} text of {'this page' if same else _flat(app) + ' ' + _q(name[-80:])}, as it was when you read it:\n{all_[:WHOLE_SIGNS]}"
-                           + ("\n(It goes on, and is too long to read at once. A count, a sum or the most of this part is not the answer for all of it: search or scroll for the rest, or say that you saw only a part)" if part else ""))
+                late = len(all_) > WHOLE_SIGNS  # the newest is what it asked for last
+                out.append(f"- {'the END of the part you read' if late else 'the FIRST PART' if part else 'the whole text'} of {'this page' if same else _flat(app) + ' ' + _q(name[-80:])}, as it was when you read it:\n{all_[-WHOLE_SIGNS:]}"
+                           + ("\n(It goes on. A count, a sum or the most of this part is not the answer for all of it: "
+                              "write read again for the next part, or scroll down to \"the words\" you look for, or say that you saw only a part)" if (app, name) in self.part
+                              else "\n(This is its end; the beginning is left out here. A count or a sum of this is not the answer for all of it)" if late else ""))
                 continue
             gone = [x for x in kept if x not in now]
             # Mostly the same words: this screen under another title, and what is not there was changed.
@@ -713,6 +718,7 @@ class Core:
             now |= {re.sub(r"^\d+\| ", "", x) for x in now}
             gone = [x for x in self.read.pop(at, gone) if x not in now]
             self.whole.discard(at)
+            self.part.discard(at)
         if all(set(gone) != set(kept) for a, kept in self.turned if a == at):
             self.turned = (self.turned + [(at, gone)])[-TURNED:]
 
@@ -819,6 +825,9 @@ class Core:
                 if key in self.tried:
                     self.steps.append(f"{line.raw} -> not run: it did nothing here before; choose another way")
                     return None, state, moved, self.tried[key] or why or "The same step did nothing before."
+                if line.verb == "read" and (here := self.place(state)) in self.part and here in self.raw:
+                    # The last lines once more: the last one can have been cut.
+                    line.args["from"] = max(1, len(self.raw[here]) - 3)
                 # After an `open` the keys are for the app that came, not the one before.
                 # When another one came in front since, they are refused there.
                 got = await self.do(line, opened if opened and not numbered else batch)
@@ -828,7 +837,9 @@ class Core:
                     return Outcome("refused", "Okay, I left it."), state, moved, ""
                 after = got.get("state") or state
                 if line.verb == "read" and got.get("ok") and got.get("lines"):
-                    at, all_ = self.place(after), numbered_as(got["lines"], after.get("text"))
+                    at = self.place(after)
+                    self.raw[at] = [*self.raw.get(at, [])[: line.args.get("from", 0)], *got["lines"]]
+                    all_ = numbered_as(self.raw[at], after.get("text"))
                     if len(all_) > 1 and not got["lines"][-1]:
                         all_ = all_[:-1]  # after the last line break
                     again = at in self.whole and self.read.get(at) == all_
@@ -838,7 +849,7 @@ class Core:
                     (self.part.add if got.get("more") else self.part.discard)(at)
                     if not self.failed:  # only a line written wrongly
                         self.problem, self.maybe, self.idle = "", False, ""
-                    self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"{'its first part' if got.get('more') else 'all of it'} is under READ BEFORE, {len(got['lines'])} lines"))
+                    self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"{'a part' if got.get('more') else 'all of it'} is under READ BEFORE, {len(all_)} lines" + ("; it goes on: read again adds the next part" if got.get("more") else "")))
                     if after.get("page") and after.get("below") and not again:
                         self.steps[-1] += ", as it is loaded now. Some lists load more only when their end is in sight: before you say that something is not there, use scroll down #N to \"a word of it\""
                     return None, after, moved or not again, "I read it and did not get to an answer."

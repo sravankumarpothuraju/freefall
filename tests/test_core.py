@@ -1219,7 +1219,7 @@ def test_a_list_that_was_cut_off_presses_nothing():
     assert not mac.got
 
 
-@pytest.mark.parametrize("more, size, part", [(None, 3, False), (True, 3, True), (None, 16_000, True)])
+@pytest.mark.parametrize("more, size, part", [(None, 3, False), (True, 3, True), (None, 46_000, True)])
 def test_a_page_that_was_read_in_part_says_so(more, size, part):
     mac = Mac()
     c = core(mac, [["read\n"], ["cant\n"], ["cant\n"], ["cant\n"]])
@@ -1230,7 +1230,7 @@ def test_a_page_that_was_read_in_part_says_so(more, size, part):
 
     c.step = reads
     run(c, "how many are there")
-    assert ("FIRST PART" in c.seen[1]) == ("It goes on" in c.seen[1]) == part
+    assert ("PART" in c.seen[1] or "END of" in c.seen[1]) == part and ("It goes on" in c.seen[1]) == bool(more)
 
 
 def test_an_address_with_words_that_were_only_read_asks_too():
@@ -1427,3 +1427,38 @@ def test_a_dialog_that_closes_nothing_off_says_so():
 def test_done_if_in_other_words(words, gone):
     line = parse('done_if "Show pictures"' + words)
     assert (line.verb, line.text, line.gone) == ("done_if", "Show pictures", gone)
+
+
+def test_reading_again_goes_on_where_the_last_part_ended():
+    mac = Mac()
+    c = core(mac, [["read\n"], ["read\n"], ["read\n"], ['done "40 lines."\n']])
+    step, asked, page = mac.step, [], [f"line {i}" for i in range(1, 41)]
+
+    async def reads(line, state_id):
+        if not line or line["verb"] != "read":
+            return await step(line, state_id)
+        asked.append(line.get("from"))
+        first = line.get("from") or 0
+        return {"ok": True, "state": copy.deepcopy(mac.state), "lines": page[first : first + 20], "more": first + 20 < 40 or None}
+
+    c.step = reads
+    assert run(c, "how many lines are there").text.startswith("40 lines")
+    assert asked == [None, 17, 34]
+    assert "write read again" in c.seen[1] and "line 20" in c.seen[1] and "line 21" not in c.seen[1]
+    assert "FIRST PART" not in c.seen[3] and [c.seen[3].count(f"line {i}\n") for i in (17, 18, 20, 36, 39)] == [1] * 5
+
+
+def test_reading_on_is_no_standing_still():
+    mac = Mac()
+    c = core(mac, [["read\n"]] * 7 + [['done "It is in part 7."\n']])
+    step = mac.step
+
+    async def reads(line, state_id):
+        if not line or line["verb"] != "read":
+            return await step(line, state_id)
+        first = line.get("from") or 0
+        return {"ok": True, "state": copy.deepcopy(mac.state), "lines": [f"{i} " + "x" * 1500 for i in range(first, first + 10)], "more": True}
+
+    c.step = reads
+    assert run(c, "where is it").text.startswith("It is in part 7")
+    assert "END of the part you read" in c.seen[7] and "\n51 x" in c.seen[7] and "\n0 x" not in c.seen[7]

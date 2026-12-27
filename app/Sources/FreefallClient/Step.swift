@@ -197,15 +197,19 @@ final class CoreStepper {
     }
 
     /// The page, the document or the longest list in front, from its beginning
-    /// to its end, also what is out of sight.
-    private func wholeText(_ app: NSRunningApplication) throws -> (lines: [String], more: Bool) {
+    /// to its end, also what is out of sight. A long one comes in parts: `after`
+    /// is how many lines were read before.
+    private func wholeText(_ app: NSRunningApplication, after: Int = 0) throws -> (lines: [String], more: Bool) {
         let root = AXNode.application(pid: app.processIdentifier)
         guard let window = root.node(kAXFocusedWindowAttribute) ?? root.windows.first else { return ([], false) }
         // Asked again for this very window: another one may have come in front since the look.
         guard !Self.isVault(app, title: window.title ?? "") else { throw Refused.failed("this app holds passwords; it is not read") }
-        let end = Date().addingTimeInterval(4), most = 15_000
+        let end = Date().addingTimeInterval(after > 0 ? 8 : 4), most = 15_000
         if let f = root.focused, f.role == "AXTextArea", !f.isInPage, !Executor.mayBeSecure(f), let v = f.value, !v.isEmpty {
-            return (String(v.prefix(most)).components(separatedBy: "\n"), v.utf16.count > most && v.count > most)
+            if after == 0 { return (String(v.prefix(most)).components(separatedBy: "\n"), v.utf16.count > most && v.count > most) }
+            let rest = v.split(separator: "\n", maxSplits: after, omittingEmptySubsequences: false)
+            guard rest.count > after else { return ([], false) }
+            return (String(rest[after].prefix(most)).components(separatedBy: "\n"), rest[after].count > most)
         }
         // The largest page, else the largest panel that scrolls.
         // A sheet has no panel around it.
@@ -226,7 +230,7 @@ final class CoreStepper {
         func add(_ s: String, _ group: Int) {
             let t = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             guard !t.isEmpty else { return }
-            count += t.count
+            if out.count >= after { count += t.count }
             // The words of one paragraph come in pieces, one for each link in it.
             if group >= 0, group == last, !out.isEmpty, out[out.count - 1].count < 600 { out[out.count - 1] += " " + t } else { out.append(t) }
             last = group
@@ -250,7 +254,7 @@ final class CoreStepper {
                 stack.append(contentsOf: r.children.reversed().map { ($0, own) })
             }
         }
-        return (out, !stack.isEmpty)
+        return (Array(out.dropFirst(after)), !stack.isEmpty)
     }
 
     static func notInDock(_ w: AXNode) -> Bool { w.attr(kAXMinimizedAttribute) as? Bool != true }
@@ -653,6 +657,18 @@ final class CoreStepper {
                 let leaves = r.children.prefix(12).filter { $0.role == "AXGroup" || $0.role == "AXList" }.flatMap { $0.children.prefix(150) }.filter { $0.role == "AXRow" }
                 stack.append(contentsOf: leaves.reversed().map { ($0, own, nowDialog) })
             }
+            // A line of a page can be a heading with buttons in it. A link that is the title itself says nothing new.
+            if r.role == "AXHeading", !down, n.isInPage || r.children.count > 1 {
+                var inner: [AXNode] = [], left = 40, queue = r.children
+                while !queue.isEmpty, left > 0 {
+                    let kid = queue.removeFirst(); left -= 1
+                    let role = kid.role
+                    if AXNode.pressRoles.contains(role) || Self.controls.contains(role) || AXNode.textRoles.contains(role) {
+                        if kid.words.isEmpty || StepNames.plain(kid.words) != StepNames.plain(own.isEmpty ? n.words : own) { inner.append(kid) }
+                    } else { queue += kid.children }
+                }
+                stack.append(contentsOf: inner.reversed().map { ($0, own, nowDialog) })
+            }
             guard down else { continue }
             // A paragraph with links in it is one text; its links come at the end.
             if state.elements.count < 165, r.role == "AXGroup", own.isEmpty, (3...120).contains(r.children.count), let f = r.frame, f.height > 8,
@@ -991,8 +1007,9 @@ final class CoreStepper {
         if s != nil, q.line?.verb == "read" {
             do {
                 guard let app = frontApp(), app.processIdentifier == states.last?.pid else { throw Refused.failed("another app came to the front") }
-                let all = try wholeText(app)
-                guard !all.lines.isEmpty else { throw Refused.failed("there is no text to read here") }
+                let after = max(0, q.line?.from ?? 0)
+                let all = try wholeText(app, after: after)
+                guard !all.lines.isEmpty else { throw Refused.failed(after > 0 ? "the rest of it could not be read" : "there is no text to read here") }
                 r.lines = all.lines
                 r.more = all.more ? true : nil
             } catch Refused.failed(let why) { r.ok = false; r.error = why } catch { r.ok = false; r.error = "\(error)" }
