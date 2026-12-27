@@ -1045,3 +1045,32 @@ def test_a_document_that_was_read_has_the_line_numbers_of_text():
     text = {"first": 2, "total": 4, "caret": 2, "lines": ["3. eggs", "4. tea"]}
     assert numbered_as(["1. milk", "3. eggs", "4. tea", "5. salt"], text)[1] == "2| 3. eggs"
     assert numbered_as(["a page", "beside a field"], text) == ["a page", "beside a field"] == numbered_as(["a page", "beside a field"], None)
+
+
+@pytest.mark.parametrize("raw, n", [('text above "int b;" "// b"', 2), ('text below "int b;" "// b"', 3), ('text before "INT  B;" "// b"', 2), ('text after "a;" "// b"', 2), ('text above "int" "// b"', None), ('text above "int z;" "// b"', None)])
+def test_a_place_in_a_text_is_named_by_its_line(raw, n):
+    """Dec 27: "above number40" went over line 40, and number40 was on line 43."""
+    mac = Mac({"window": "x"})
+    mac.state["text"] = {"first": 1, "total": 3, "caret": 1, "lines": ["int a;", "    int b;", "int c;"]}
+    c = core(mac, [[raw + "\n"], ["cant\n"], ["cant\n"]])
+    run(c)
+    assert [(g[0]["from"], g[0]["to"], g[0]["text"]) for g in mac.got] == ([(n, n - 1, "// b")] if n else [])
+
+
+def test_a_wrong_line_before_a_page_was_read_is_no_failed_step():
+    mac = Mac({"window": "x"})
+    c = core(mac, [["to the screen. Reading it.\n"], ["read\n"], ['done "200"\n']])
+    step = mac.step
+
+    async def reads(line, state_id):
+        return {**await step(line, state_id), **({"lines": ["a"]} if line else {})}
+
+    c.step = reads
+    assert run(c, "how many").text == "200"
+
+
+@pytest.mark.parametrize("raw, new", [('text after 1 "\\n"', ""), ('text after 1 "a\\n"', "a"), ('text 1 "a\\n"', "a"), ('text 1 "\\n"', "\n"), ('text after 1 "a\\n\\n"', "a\n")])
+def test_a_break_at_the_end_of_new_lines_is_no_line_more(raw, new):
+    mac = Mac({"window": "x"})
+    run(core(mac, [[raw + "\n"], ["cant\n"], ["cant\n"]]))
+    assert mac.got[0][0]["text"] == new

@@ -48,6 +48,7 @@ menu "File > Save"           an item of the menu bar of the app in front; ▸ ma
 keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down" 3
 type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field; what stands in a field of one line is replaced. Anything else (a cell, a row) must be pressed first
 text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
+text above "a line" "new"    inserts over the line that reads so, below "a line" under it. Use it whenever they name the place by what stands there: copy the words of that line, do not count
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
 open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward, or an open window by its title. When an app on this Mac has the name they said, it is the app, not its website
 scroll down                  or up, left, right: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. scroll down #N to "words" goes on until these words show: use it when they name something the state does not list and it says OUT OF SIGHT
@@ -162,6 +163,10 @@ def parse(raw: str) -> Line:
         return line("keys", keys=keys, times=min(int(m[2]), 30) if m[2] else None)
     if m := re.fullmatch(rf"type {_STR}(?:\s+#(\d+))?", s, re.S):
         return line("type", text=_unquote(m[1]), n=int(m[2]) if m[2] else None)
+    if m := re.fullmatch(rf"text (above|below|before|after) {_STR}\s+{_STR}", s, re.S):  # its number is looked up
+        out = line("text", **{"from": 0, "to": -1 if m[1] in ("above", "before") else 0, "text": _unquote(m[3])})
+        out.named = _unquote(m[2])
+        return out
     if m := re.fullmatch(rf"text after (\d+)\s+{_STR}", s, re.S):
         at = int(m[1])
         return line("text", **{"from": at + 1, "to": at, "text": _unquote(m[2])})
@@ -762,6 +767,8 @@ class Core:
                     self.read.pop(at, None)
                     self.read[at] = all_
                     self.whole.add(at)
+                    if not self.failed:  # only a line written wrongly
+                        self.problem, self.maybe = "", False
                     self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"all of it is under READ BEFORE, {len(got['lines'])} lines"))
                     return None, after, moved or not again, "I read it and did not get to an answer."
                 changed = self.changes(got.get("before") or state, after)
@@ -838,6 +845,28 @@ class Core:
                 await reply.aclose()
         return None, state, moved, why
 
+    def standing(self, state: dict, words: str) -> tuple[int, str]:
+        """The number of the one line with these words, or why it is not clear."""
+
+        def plain(s: str) -> str:
+            return " ".join(s.casefold().split())
+
+        text, want = state.get("text") or {}, plain(words)
+        here = {text["first"] + i: x for i, x in enumerate(text["lines"])} if text else {}
+        # A document that was read is known also where the state does not list it, if it is still so long.
+        kept = self.read.get(self.place(state), []) if self.place(state) in self.whole else []
+        if len(kept) == text.get("total") and all(re.match(r"\d+\| ", x) for x in kept):
+            here = {i: x.split("| ", 1)[1] for i, x in enumerate(kept, 1)} | here
+        if not here or not want:
+            return 0, "no text has the focus" if not here else "write the words of the line"
+        for same in (lambda x: x == want, lambda x: want in x, lambda x: len(x) > 5 and x in want):
+            hits = [n for n, x in here.items() if same(plain(x))]
+            if len(hits) == 1:
+                return hits[0], ""
+            if hits:
+                return 0, f"{len(hits)} lines read {_q(words)}: {', '.join(map(str, sorted(hits)[:12]))}; use text after with the number of the right one"
+        return 0, f"no listed line reads {_q(words)}; copy the words of the line from TEXT" + ("" if len(here) == text.get("total") else ", or read first")
+
     async def do(self, line: Line, batch: dict) -> dict | None:
         args = dict(line.args)
         if line.named and line.verb == "press":
@@ -845,6 +874,14 @@ class Core:
             if wrong:
                 return {"ok": False, "error": wrong, "state": None}
             args["n"] = n
+        if line.verb == "text" and line.named:
+            at, wrong = self.standing(batch, line.named)
+            if wrong:
+                return {"ok": False, "error": wrong, "state": None}
+            first = at if args["to"] < 0 else at + 1
+            args |= {"from": first, "to": first - 1}
+        if line.verb == "text" and (new := args.get("text")) and new.endswith("\n") and (args["to"] < args["from"] or new.strip()):
+            args["text"] = new[:-1]  # lines are put in as lines: this is only the end of the last one
         if line.verb == "text":
             total = (batch.get("text") or {}).get("total", 0)
             box = next((e for e in batch.get("elements") or [] if e["n"] == args.get("from") and e["role"].startswith(("text", "search"))), None)
