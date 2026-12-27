@@ -427,6 +427,26 @@ public enum StepNames {
         return ": \"\(first.prefix(60))\(first.count > 60 || all.count > 1 ? "…" : "")\""
     }
 
+    /// Which row a button stands in, by its first words: ` for "Hema, Viewer"`.
+    public static func whose(_ row: [String], besides own: String) -> String {
+        let all = row.filter { p in p != own && p.contains { $0.isLetter || $0.isNumber } }
+        // "Select Hema" beside "Hema" is the name of its tick box.
+        let parts = all.filter { p in !all.contains { $0 != p && $0.count > 2 && p.contains($0) } }.prefix(2)
+        return parts.isEmpty ? "" : " for \"\(parts.joined(separator: ", ").prefix(60))\""
+    }
+
+    /// Where a slider should go: "70", or "70%" of its way. A slider that runs
+    /// from 0 to 1 means a part of it by a larger number too.
+    public static func place(_ text: String, min low: Double?, max high: Double?) -> Double? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard let m = t.range(of: #"^-?\d+(\.\d+)?"#, options: .regularExpression), var n = Double(t[m]) else { return nil }
+        if let low, let high, high > low {
+            if t.contains("%") || high <= 1 && n > 1 { n = low + (high - low) * n / 100 }
+            n = Swift.min(Swift.max(n, low), high)
+        }
+        return n
+    }
+
     /// The points a drag goes through: small steps at first, so that the app sees it begin.
     public static func way(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
         let dx: CGFloat = b.x - a.x, dy: CGFloat = b.y - a.y, long: CGFloat = hypot(dx, dy)

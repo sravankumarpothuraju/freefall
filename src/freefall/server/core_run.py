@@ -43,8 +43,9 @@ def logged(step: str) -> str:
 
 
 def act_only(what: str) -> str:
-    """The question without the words of the user's text: 'Delete line 2: "pay
-    rent"' pays nothing, and the words are nobody's but theirs."""
+    """The question without the words of the user's text or list: 'Delete line
+    2: "pay rent"' pays nothing, and the words are nobody's but theirs."""
+    what = re.sub(r'^(Press ".*?") for ".*" in ', r"\1 in ", what, flags=re.S)
     return re.sub(r'^((?:Delete|Change) lines? \d+(?: to \d+)?): ".*"', r"\1", what, flags=re.S)
 
 

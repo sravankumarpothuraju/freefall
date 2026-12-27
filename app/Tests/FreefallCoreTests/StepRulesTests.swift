@@ -277,3 +277,15 @@ import Testing
     #expect(l.whole(l.edit(from: 2, to: 2, new: "")!) == .init(range: NSRange(location: 4, length: 9), text: "three"))
     #expect(l.whole(l.edit(from: 2, to: 1, new: "new")!) == .init(range: NSRange(location: 4, length: 3), text: "new\ntwo"))
 }
+
+@Test func aSliderTakesANumberOrAPartOfItsWay() {
+    #expect(StepNames.place("70", min: 0, max: 100) == 70 && StepNames.place("70%", min: 0, max: 200) == 140)
+    #expect(StepNames.place("70", min: 0, max: 1) == 0.7 && StepNames.place("0.5", min: 0, max: 1) == 0.5)
+    #expect(StepNames.place("900 GB", min: 0, max: 100) == 100 && StepNames.place("12.5", min: nil, max: nil) == 12.5)
+    #expect(StepNames.place("loud", min: 0, max: 1) == nil)
+}
+
+@Test func aQuestionSaysInWhichRow() {
+    #expect(StepNames.whose(["Select Hema", "Hema", "Viewer", "40", "✎", "🗑"], besides: "🗑") == " for \"Hema, Viewer\"")
+    #expect(StepNames.whose(["Delete"], besides: "Delete") == "" && StepNames.whose(["Buy milk", "Delete"], besides: "Delete") == " for \"Buy milk\"")
+}

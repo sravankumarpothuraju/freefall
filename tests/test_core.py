@@ -1337,3 +1337,45 @@ def test_not_finding_the_words_is_the_answer_to_a_question():
     assert run(c, "is there a review about breakfast").text == "No, none mentions it."
     mac = Mac({"error": '"breakfast" is nowhere on this page, above or below'})
     assert run(core(mac, [['scroll down to "breakfast"\n'], ["done\n"]]), "go to the breakfast review").status == "failed"
+
+
+def rows(*names):
+    return els(("button", "Next"), *(("row", f"{x} · {s}") for x, s in names))
+
+
+def test_pages_of_a_list_under_one_address_are_all_remembered():
+    """Dec 27: every page of a table had the same address; the model went round and round and could not count."""
+    one, two, three = ([(f"{a}{i}", "active") for i in range(5)] for a in "abc")
+    mac = Mac({"elements": rows(*two)}, {"elements": rows(*three)}, {"elements": rows(*two)})
+    mac.state.update(PAGE, elements=rows(*one), text=None)
+    c = core(mac, [['press #1 "Next"\n'], ['press #1 "Next"\n'], ['press #1 "Next"\n'], ['done "15"\n']])
+    assert run(c, "how many are there").text == "15"
+    assert "a0 · active" in c.seen[1] and "a0 · active" in c.seen[2] and "b4 · active" in c.seen[2]
+    before = c.seen[3].split("READ BEFORE")[1].split("STATE NOW")[0]  # the second one is back in sight: told once
+    assert "a0 · active" in before and "c0 · active" in before and "b0 · active" not in before
+
+
+def test_what_was_read_whole_stays_when_the_next_part_is_read():
+    parts = [[f"{a}{i}" for i in range(9)] for a in "ab"]
+    mac = Mac({"elements": rows(*[(x, "on") for x in parts[1][:5]])})
+    mac.state.update(PAGE, elements=rows(*[(x, "on") for x in parts[0][:5]]), text=None)
+    c = core(mac, [["read\n"], ['press #1 "Next"\n'], ["read\n"], ['done "18"\n']])
+    step, page = mac.step, []
+
+    async def reads(line, state_id):
+        if line and line["verb"] == "read":
+            page.append(1)
+            return {"ok": True, "state": copy.deepcopy(mac.state), "lines": parts[len(page) - 1]}
+        return await step(line, state_id)
+
+    c.step = reads
+    assert run(c, "how many are there").text == "18"
+    assert "a8" in c.seen[3] and "b8" in c.seen[3]
+
+
+def test_a_scrolled_list_is_not_told_twice():
+    mac = Mac({"elements": rows(*[(f"b{i}", "on") for i in range(5)])})
+    mac.state.update(PAGE, elements=rows(*[(f"a{i}", "on") for i in range(5)]), text=None)
+    c = core(mac, [["scroll down\n"], ["cant\n"], ["cant\n"]])
+    run(c)
+    assert c.seen[1].split("READ BEFORE")[1].split("STATE NOW")[0].count("a0 · on") == 1

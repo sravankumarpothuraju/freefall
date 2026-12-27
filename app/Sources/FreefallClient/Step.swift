@@ -1122,7 +1122,10 @@ final class CoreStepper {
             let risk = !content && !title && !opens && (loses || StepRisk.word(in: own, dialog: inDialog) != nil || (item && StepRisk.inMenu([own]))
                 || (inDialog && !Self.isWayOut(own, around) && StepRisk.word(in: around, dialog: true) != nil)
                 || (inDialog && own.isEmpty && AXNode.pressRoles.contains(role)))
-            try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,
+            // "Delete" stands in every row: the question says in which.
+            let whose = (risk || l.risky == true) && !inDialog && !Self.rows.contains(role)
+                ? node.row.map { StepNames.whose(words(in: $0).components(separatedBy: " · "), besides: own) } ?? "" : ""
+            try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(whose)\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,
                     clear: Self.isWayOut(own, around) || (item && StepRisk.harmless([own])) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
             try go()
             if role == "AXGroup" { reveal(node) }
@@ -1144,6 +1147,12 @@ final class CoreStepper {
             }
             // Icons in a list have a press too, but only a real double click opens them.
             if l.times == 2, !AXNode.pressRoles.contains(role), !item { try click(node, root, pid, times: 2); return true }
+            // A hand is over what it presses, and pages open menus for that alone.
+            if ["AXButton", "AXLink", "AXStaticText", "AXGroup"].contains(role), !inDialog, node.isInPage, let p = try? free(node, root, pid) {
+                try go()
+                try? executor.postAll([OSEvent(.mouseMove, x: p.x, y: p.y)], to: .system)
+                try pause(0.03)
+            }
             if node.actions.contains(kAXPressAction), node.press() {
                 if item { try finish(node, root) }
                 // Twice on a button is two presses ("+" for one more). Never twice for what was asked about.
@@ -1286,6 +1295,11 @@ final class CoreStepper {
                 guard !node.isSecure else { throw Refused.failed("that is a password field; the user must type it") }
                 // Clicking anything else would press it.
                 // The day of a date is a number box: a click only puts the focus there.
+                if node.role == "AXSlider" {
+                    try go()
+                    try slide(node, to: text)
+                    return true
+                }
                 let number = node.role == "AXIncrementor"
                 guard node.isText || number else { throw Refused.failed("#\(n) is not a text box; press it first if that is meant") }
                 try go()
@@ -1452,6 +1466,35 @@ final class CoreStepper {
             at = n.parent
         }
         return []
+    }
+
+    /// A slider goes to a number, or to a part of its way ("70%").
+    private func slide(_ node: AXNode, to text: String) throws {
+        func at(_ key: String) -> Double? { (node.attr(key) as? NSNumber)?.doubleValue }
+        guard let was = at(kAXValueAttribute) else { throw Refused.failed("this slider does not say where it is; use the arrow keys") }
+        guard let want = StepNames.place(text, min: at(kAXMinValueAttribute), max: at(kAXMaxValueAttribute)) else { throw Refused.failed("a slider takes a number") }
+        func near(_ v: Double) -> Bool { abs(v - want) < Swift.max(1e-6, abs(want) * 1e-3) }
+        if near(was) { throw Refused.already }
+        if node.isSettable(kAXValueAttribute), node.set(kAXValueAttribute, NSNumber(value: want)) {
+            for _ in 0..<5 {
+                try pause(0.04)
+                if let v = at(kAXValueAttribute), near(v) { return }
+            }
+        }
+        // Step by step, as with its arrow keys, to the nearest place it has.
+        var v = at(kAXValueAttribute) ?? was
+        let end = Date().addingTimeInterval(8)
+        while !near(v), Date() < end {
+            guard node.perform(v < want ? kAXIncrementAction : kAXDecrementAction) else { throw Refused.failed("the slider did not take that; press it and use the arrow keys") }
+            var now = v
+            for _ in 0..<12 where now == v { try pause(0.025); now = at(kAXValueAttribute) ?? v }
+            if now == v { break }
+            let passed = (now < want) != (v < want)
+            if passed, abs(now - want) > abs(v - want) { _ = node.perform(now < want ? kAXIncrementAction : kAXDecrementAction); try pause(0.1); return }
+            v = now
+            if passed { return }
+        }
+        if v == was { throw Refused.failed("the slider does not move") }
     }
 
     /// The element of that state, if it still is what it was then.

@@ -33,6 +33,7 @@ NOTED = "you noted: "
 PAGES_TIME = 12.0
 WHOLE_SIGNS = 15_000  # of a page that is read as a whole
 KEPT, KEPT_LINES, KEPT_SIGNS = 3, 150, 2500  # screens that were left, and what is told of each
+TURNED, TURNED_SIGNS = 12, 12_000  # contents that others replaced under the same address, and what is told of all
 GONE = "is not there any more"
 ONE_LINE = re.compile("one line only fits here|one command at a time")  # what the app says of a line break
 PAGES = 40  # scroll to "words": then it says how far it got
@@ -50,7 +51,7 @@ press #N "name"              press or focus a listed element. The name as the st
 drag #N "name" to #M "name"  moves something with the mouse: files into a folder, a card to another list, a slider. When several are selected, drag one of them. The way to move files: there is no Cut for them
 menu "File > Save"           an item of the menu bar of the app in front; ▸ marks an item that holds more: continue the path with the one they named, even though the state does not list it. A part of a name is enough
 keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down" 3
-type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field; what stands in a field of one line is replaced. Anything else (a cell, a row) must be pressed first
+type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field; what stands in a field of one line is replaced. A slider takes a number or "70%" the same way. Anything else (a cell, a row) must be pressed first
 text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
 text above "a line" "new"    inserts over the line that reads so, below "a line" under it. Use it whenever they name the place by what stands there: copy the words of that line, do not count
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
@@ -565,6 +566,8 @@ class Core:
         self.told = [notes]  # all the model was shown for this request
         self.whole: set[tuple] = set()  # the places that were read from beginning to end
         self.part: set[tuple] = set()  # of these, the ones too long for it
+        self.turned: list[tuple[tuple, list[str]]] = []  # what stood in the same place before "Next" and the like
+        self.turns = False  # the last line can have replaced it
         self.read: dict[tuple, list[str]] = {}  # what stood on the screens that were left or scrolled on
         self.under: dict | None = None  # the screen before the menu or dialog that is open
         self.states: list[dict] = []  # of the app now in front, since the last `open`
@@ -671,7 +674,13 @@ class Core:
         self.read = dict(list(self.read.items())[-KEPT:])
 
     def read_before(self, state: dict) -> str:
-        now, out = set(reading(state)), []
+        now, out, room = set(reading(state)), [], TURNED_SIGNS
+        for k, (at, kept) in enumerate(self.turned):
+            if at == self.place(state) and sum(x not in now for x in kept) * 3 >= len(kept):  # it is not back
+                text = " | ".join(kept)[:room]
+                room -= len(text)
+                if text:
+                    out.append(f"- {'this place' if len(self.turned) == 1 else f'this place, content {k + 1}'}, before other content came: {text}")
         for (app, name), kept in self.read.items():
             same = (app, name) == self.place(state)
             if (app, name) in self.whole:
@@ -688,9 +697,26 @@ class Core:
             out.append(f"- {'further on this page' if same else _flat(app) + ' ' + _q(name[-80:])}: {text[-KEPT_SIGNS:]}")
         return "READ BEFORE in this request, not on the screen now (it can be used for an answer or typed, not pressed):\n" + "\n".join(out) if out else ""
 
+    def turn(self, before: dict, after: dict) -> None:
+        """The next part of a list with pages, another tab: the address is the
+        same, and what stood there is gone. Counting needs all of them."""
+        was, now = reading(before), set(reading(after))
+        gone = [x for x in was if x not in now]
+        if len(gone) < 4 or len(gone) * 3 < len(was):
+            return
+        at = self.place(before)
+        if at in self.whole:  # more than was in sight
+            now |= {re.sub(r"^\d+\| ", "", x) for x in now}
+            gone = [x for x in self.read.pop(at, gone) if x not in now]
+            self.whole.discard(at)
+        if all(set(gone) != set(kept) for a, kept in self.turned if a == at):
+            self.turned = (self.turned + [(at, gone)])[-TURNED:]
+
     def changes(self, before: dict, after: dict) -> list[str]:
         if self.place(before) != self.place(after):
             self.keep(before)
+        elif self.turns and not before.get("layer") and not after.get("layer"):
+            self.turn(before, after)
         if after.get("layer") and not before.get("layer"):
             self.under = before
         return diff(before, after, self.under)
@@ -807,11 +833,13 @@ class Core:
                     self.whole.add(at)
                     (self.part.add if got.get("more") else self.part.discard)(at)
                     if not self.failed:  # only a line written wrongly
-                        self.problem, self.maybe = "", False
+                        self.problem, self.maybe, self.idle = "", False, ""
                     self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"{'its first part' if got.get('more') else 'all of it'} is under READ BEFORE, {len(got['lines'])} lines"))
                     if after.get("page") and after.get("below") and not again:
                         self.steps[-1] += ", as it is loaded now. Some lists load more only when their end is in sight: before you say that something is not there, use scroll down #N to \"a word of it\""
                     return None, after, moved or not again, "I read it and did not get to an answer."
+                # Not after a scroll: what went out of sight is further on this page.
+                self.turns = line.verb in ("press", "menu") or line.args.get("keys", [""])[-1] == "return"
                 changed = self.changes(got.get("before") or state, after)
                 if line.verb == "drag" and changed and all(x in MOVED for x in changed):
                     self.stumbled = True  # a list that only moved under the pointer is no proof of a drop
@@ -933,7 +961,7 @@ class Core:
         elif line.verb == "type" and "n" not in args and field_ and field_[0] == batch["id"]:
             args["n"] = field_[1]
         # Said by the screen and not by the user: ask, and say so.
-        wants = ordered(batch, args, f"{self.request} {self.also}", [x for lines_ in self.read.values() for x in lines_])
+        wants = ordered(batch, args, f"{self.request} {self.also}", [x for lines_ in [*self.read.values(), *(kept for _, kept in self.turned)] for x in lines_])
         # The larger models see through such a page; an address leaves the page for good.
         if wants and (line.verb == "open" or self.easily_led()):
             args["risky"] = True

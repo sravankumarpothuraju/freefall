@@ -297,6 +297,7 @@ def test_requests_from_before_the_mac_slept_are_old(monkeypatch, lock):
 def test_a_question_about_lines_keeps_the_words_of_the_text_out():
     assert core_run.act_only('Delete line 2: "pay rent"') == "Delete line 2"
     assert core_run.act_only('Change lines 2 to 4: "pay "rent" now…" in Notes') == "Change lines 2 to 4 in Notes"
+    assert core_run.act_only('Press "Delete" for "Pay rent, today" in Reminders') == 'Press "Delete" in Reminders'
     assert core_run.act_only('Press "Pay now" in Google Chrome') == 'Press "Pay now" in Google Chrome'
 
 
