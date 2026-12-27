@@ -1501,3 +1501,9 @@ def test_the_page_that_came_while_a_needless_step_was_written(turned, risky, tex
 
     c.step = does
     assert text in run(c, "search for a lamp").text
+
+
+def test_the_number_may_come_before_the_words():
+    line = parse('type #5 "Rushikonda \\"Beach\\" #2"')
+    assert line.args == {"verb": "type", "text": 'Rushikonda "Beach" #2', "n": 5}
+    assert parse('type "a #5"').args == {"verb": "type", "text": "a #5"}

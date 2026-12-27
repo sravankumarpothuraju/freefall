@@ -172,6 +172,8 @@ def parse(raw: str) -> Line:
         combo = m[1].strip().lower()
         keys = [k for k in re.split(r"(?<=[^+\s])\s*\+\s*", combo) if k]
         return line("keys", keys=keys, times=min(int(m[2]), 30) if m[2] else None)
+    if m := re.fullmatch(rf"type (#\d+)\s+({_STR})", s, re.S):  # the same, the other way round
+        s = f"type {m[2]} {m[1]}"
     if m := re.fullmatch(rf"type {_STR}(?:\s+#(\d+))?", s, re.S):
         return line("type", text=_unquote(m[1]), n=int(m[2]) if m[2] else None)
     if m := re.fullmatch(rf"text (above|below|before|after) {_STR}\s+{_STR}", s, re.S):  # its number is looked up
