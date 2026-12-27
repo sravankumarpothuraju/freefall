@@ -1462,7 +1462,8 @@ final class CoreStepper {
                 guard arrived() else { throw Refused.failed("#\(n) did not take the focus, so nothing was typed") }
                 // One line is filled in anew. The caret of a click stands somewhere in the
                 // old words, and an address became two.
-                if !number, let f = root.typing, f.role != "AXTextArea", !f.isSecure, let old = f.value, !old.isEmpty {
+                // The search box of some pages is a box of many lines.
+                if !number, let f = root.typing, f.role != "AXTextArea" || f.isInPage && Read(f).map(Self.searches) == true && f.value?.contains("\n") == false, !f.isSecure, let old = f.value, !old.isEmpty {
                     let field = Executor.AXTextField(f), all = NSRange(location: 0, length: old.utf16.count)
                     if !field.setRange(all) || { Thread.sleep(forTimeInterval: 0.03); return field.readRange() != all }() {
                         try go()

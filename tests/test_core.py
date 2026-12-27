@@ -1462,3 +1462,42 @@ def test_reading_on_is_no_standing_still():
     c.step = reads
     assert run(c, "where is it").text.startswith("It is in part 7")
     assert "END of the part you read" in c.seen[7] and "\n51 x" in c.seen[7] and "\n0 x" not in c.seen[7]
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_step_too_many_does_not_undo_what_came_before(moved):
+    mac = Mac({"window": "Shop"})
+    c = core(mac, [['keys "return"\n'], ['keys "return"\n'], ["done\n"], ["done\n"]])
+    step, n = mac.step, []
+
+    async def does(line, state_id):
+        if line:
+            n.append(line)
+            if moved and len(n) == 1:
+                mac.state["window"] = "Results for lamp"
+            return {"ok": True, "state": copy.deepcopy(mac.state)}
+        return await step(line, state_id)
+
+    c.step = does
+    out = run(c, "search for a lamp")
+    assert (out.text == "Done.") == moved, out
+
+
+@pytest.mark.parametrize("turned, risky, text", [(True, "", "Done."), (False, "", "not there any more"), (True, " risky", "not there any more")])
+def test_the_page_that_came_while_a_needless_step_was_written(turned, risky, text):
+    mac = Mac({"window": "Shop"})
+    mac.state.update(window="Shop", elements=[{"n": 1, "role": "link", "name": "lamp"}])
+    c = core(mac, [['keys "return"\n'], [f'press #1 "lamp"{risky}\n'], ["done\n"], ["done\n"]])
+    step = mac.step
+
+    async def does(line, state_id):
+        if line and line["verb"] == "keys":
+            mac.state["elements"].append({"n": 2, "role": "text", "name": "Loading"})
+            return {"ok": True, "state": copy.deepcopy(mac.state)}
+        if line:
+            mac.state["window"] = "Results for lamp" if turned else "Shop"
+            return {"ok": False, "error": "#1 is not there any more; see the new STATE", "state": copy.deepcopy(mac.state)}
+        return await step(line, state_id)
+
+    c.step = does
+    assert text in run(c, "search for a lamp").text

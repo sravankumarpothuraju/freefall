@@ -561,6 +561,7 @@ class Core:
         self.problem = ""  # the last action failed
         self.maybe = False  # and yet something changed, or it is so
         self.failed = ""  # the tool of the last failure, "" for a line that is none
+        self.late = False  # it failed only because the next page was there already
         self.ok = False  # a line worked
         self.app = ""  # in front, for the next request
         self.menus_of = ""  # the app whose menus the model has seen
@@ -777,7 +778,7 @@ class Core:
                         talk, why = raw, why or "I did not get to the end."
                         continue
                     why = self.problem = f"I wrote a wrong line ({raw[:60]})."
-                    self.failed = ""
+                    self.failed, self.late = "", False
                     self.steps.append(f"{raw[:120]} -> not run: {exc}{REST}")
                     return None, state, moved, why
                 if offers and line.verb in ("done", "done_if", "press", "type", "menu"):
@@ -806,7 +807,7 @@ class Core:
                     continue
                 if ran >= MAX_LINES:
                     why = self.problem = "Some steps were not run."
-                    self.failed = ""
+                    self.failed, self.late = "", False
                     self.steps.append(f"{line.raw[:120]} -> not run: only {MAX_LINES} lines at once{REST}")
                     return None, state, moved, why
                 ran += 1
@@ -884,6 +885,7 @@ class Core:
                     self.problem, self.failed, self.maybe = _plain(error), line.verb, bool(changed)
                     self.winding += 1
                     self.stumbled = bool(self.did)  # in the middle of a job
+                    self.late = GONE in error and not line.args.get("risky") and self.place(batch) != self.place(state)
                     self.steps.append(f"{line.raw} -> failed: {error}" + (f"; and {'; '.join(changed)[:300]}" if changed else "") + REST)
                     return None, state, moved, _plain(error)
                 self.ok = True
@@ -1172,10 +1174,16 @@ class Core:
         words = line.text if line.verb == "done" else ""
         if words and self.failed == "scroll" and "is nowhere on this page" in self.problem:
             self.problem = ""  # "is there a review about breakfast?": not finding it is the answer
+        # The page came by itself while a needless step was written. The model has seen both.
+        if self.late and not self.blind and self.ok:
+            self.problem, self.maybe = "", False
         if self.problem and words:  # the answer to a question, and what went wrong on the way
             return Outcome("done", f"{words} But one step did not work: {self.problem[:300]}"), state
         if self.problem:
             return Outcome("failed", f"{'I am not sure it worked.' if self.maybe else 'I could not do all of it.'} {self.problem}"[:300]), state
+        # One Return too many: the page came with the one before, and the model has seen it.
+        if self.idle == NOTHING and not self.blind and self.states and self.place(self.states[0]) != self.place(state):
+            self.idle = ""
         if self.idle == NOTHING:
             return Outcome("done", f"{words} But the last step changed nothing on the screen." if words else NOTHING), state
         if self.idle.startswith(IN_SIGHT):
