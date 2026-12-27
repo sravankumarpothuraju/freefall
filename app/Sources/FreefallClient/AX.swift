@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import FreefallCore
 
 /// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
 /// or false instead of throwing, so the executor can fall back to events.
@@ -212,6 +213,36 @@ public struct AXNode: CustomStringConvertible {
               let out, CFGetTypeID(out) == AXValueGetTypeID() else { return nil }
         var box = CGRect.zero
         return AXValueGetValue(out as! AXValue, .cgRect, &box) && box.height > 1 ? box : nil
+    }
+
+    /// What holds these words in the page or the panel around this, also far
+    /// out of sight: a page of forty screens is searched, not turned over.
+    /// `all`: this is the whole page, so what is not found is not there.
+    func holding(_ words: String, until end: Date) -> (found: [AXNode], all: Bool) {
+        var at: AXNode? = self, area: AXNode?
+        for _ in 0..<60 {
+            guard let n = at, n.role != "AXWindow" else { break }
+            if n.role == "AXWebArea" { area = n }  // the outermost: a page can hold others
+            if n.role == "AXScrollArea", area == nil { area = n }
+            at = n.parent
+        }
+        guard let area else { return ([], false) }
+        if area.role == "AXWebArea" {
+            let ask: [String: Any] = ["AXSearchKey": "AXAnyTypeSearchKey", "AXSearchText": words, "AXResultsLimit": 60,
+                                      "AXDirection": "AXDirectionNext", "AXVisibleOnly": false, "AXImmediateDescendantsOnly": false]
+            var out: AnyObject?
+            if AXUIElementCopyParameterizedAttributeValue(area.element, "AXUIElementsForSearchPredicate" as CFString, ask as CFDictionary, &out) == .success,
+               let all = out as? [AXUIElement] { return (all.map(AXNode.init), true) }
+        }
+        let want = StepNames.plain(words)
+        var stack = [area], found: [AXNode] = []
+        while let n = stack.popLast(), Date() < end, found.count < 60, !want.isEmpty {
+            if !n.isSecure, [n.title, n.label, n.value ?? ""].contains(where: {
+                $0.utf16.count < 2000 ? StepNames.plain($0).contains(want) : $0.range(of: words, options: .caseInsensitive) != nil
+            }) { found.append(n) }
+            stack.append(contentsOf: n.children.reversed())
+        }
+        return (found, false)  // a list may load its rows as it goes
     }
 
     /// Whether the panel around it can still scroll that way; nil when it does not say.

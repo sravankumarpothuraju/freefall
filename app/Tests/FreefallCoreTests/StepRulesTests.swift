@@ -158,3 +158,35 @@ import Testing
     let beside = Array(repeating: CGRect(x: 732, y: 238, width: 0, height: 1), count: 2)
     #expect(Edges.flat(shown, beside, in: row) == .right)
 }
+
+/// Dec 27: a forum post ended after 160 signs, and nothing said so.
+@Test func aPostIsReadWhole() {
+    var left = 700
+    let post = String(repeating: "word ", count: 100)  // 499 signs in one line
+    #expect(StepNames.reading(post, left: &left).count == 499 && left == 201)
+    let next = StepNames.reading(post, left: &left)
+    #expect(next.count == 202 && next.hasSuffix("…") && left == 0)
+    #expect(StepNames.reading(post, left: &left).count == 161)
+    #expect(StepNames.reading("  a \n b ", left: &left) == "a b")
+}
+
+/// Dec 27: the switch of "Show Percentage" has no name of its own. It was not
+/// listed, it was pressed, and the answer was "nothing changed".
+@Test func aSwitchWithoutANameHasTheWordsOnItsLine() {
+    let one = CGRect(x: 400, y: 100, width: 26, height: 15), two = CGRect(x: 400, y: 140, width: 26, height: 15)
+    let texts = [(frame: CGRect(x: 20, y: 99, width: 110, height: 16), name: "Show Percentage"),
+                 (frame: CGRect(x: 20, y: 139, width: 120, height: 16), name: "Show Energy Mode")]
+    func label(_ f: CGRect, _ t: [(frame: CGRect, name: String)], _ c: [CGRect], field: Bool = false) -> String? {
+        StepNames.label(for: f, field: field, texts: t, controls: c)
+    }
+    #expect(label(one, texts, [one, two]) == "Show Percentage" && label(two, texts, [one, two]) == "Show Energy Mode")
+    // Two boxes on one line, their words after them.
+    let a = CGRect(x: 10, y: 10, width: 14, height: 14), b = CGRect(x: 120, y: 10, width: 14, height: 14)
+    let after = [(frame: CGRect(x: 30, y: 10, width: 60, height: 14), name: "Bold"), (frame: CGRect(x: 140, y: 10, width: 60, height: 14), name: "Italic")]
+    #expect(label(a, after, [a, b]) == "Bold" && label(b, after, [a, b]) == "Italic")
+    // A field: the words above it, not the unit after it.
+    let field = CGRect(x: 20, y: 60, width: 200, height: 22)
+    let form = [(frame: CGRect(x: 20, y: 40, width: 60, height: 14), name: "Weight"), (frame: CGRect(x: 226, y: 62, width: 20, height: 14), name: "kg")]
+    #expect(label(field, form, [field], field: true) == "Weight")
+    #expect(label(CGRect(x: 400, y: 300, width: 26, height: 15), texts, [one, two]) == nil)
+}

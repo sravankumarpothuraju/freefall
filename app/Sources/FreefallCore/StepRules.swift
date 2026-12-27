@@ -66,6 +66,8 @@ public struct CoreElement: Codable, Equatable, Sendable {
     public var value: String?
     public var selected: Bool?
     public var disabled: Bool?
+    /// The row it stands in.
+    public var inside: Int?
     public init(n: Int, role: String, name: String, value: String? = nil, selected: Bool? = nil, disabled: Bool? = nil) {
         self.n = n
         self.role = role
@@ -349,6 +351,32 @@ public enum StepRisk {
 
 /// Finding a menu item by a name the model wrote.
 public enum StepNames {
+    /// The words a person reads as the name of a switch or a field that has none:
+    /// the nearest on its line; for a field those before it, or right above it.
+    public static func label(for f: CGRect, field: Bool, texts: [(frame: CGRect, name: String)], controls: [CGRect]) -> String? {
+        func sameLine(_ t: CGRect) -> Bool { min(t.maxY, f.maxY) - max(t.minY, f.minY) >= 0.4 * min(t.height, f.height) }
+        func gap(_ t: CGRect) -> CGFloat { t.midX < f.midX ? f.minX - t.maxX : t.minX - f.maxX }
+        // Another control between them: the words belong to that one.
+        func free(_ t: CGRect) -> Bool {
+            let from = min(t.maxX, f.maxX), to = max(t.minX, f.minX)
+            return !controls.contains { $0 != f && sameLine($0) && $0.midX > from && $0.midX < to }
+        }
+        let beside = texts.filter { sameLine($0.frame) && gap($0.frame) > -4 && (!field || $0.frame.midX < f.midX) && free($0.frame) }
+        if let best = beside.min(by: { (gap($0.frame), $0.frame.minY) < (gap($1.frame), $1.frame.minY) }) { return best.name }
+        guard field else { return nil }
+        return texts.filter { abs($0.frame.minX - f.minX) < 14 && f.minY - $0.frame.maxY > -2 && f.minY - $0.frame.maxY < 14 }
+            .max { $0.frame.maxY < $1.frame.maxY }?.name
+    }
+
+    /// A text to read, whole: half a post without a sign that it is half made
+    /// wrong answers. `left` is what the state can still hold.
+    public static func reading(_ text: String, left: inout Int) -> String {
+        let one = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let most = max(160, min(3000, left))
+        left -= min(one.count, most)
+        return one.count > most ? one.prefix(most) + "…" : one
+    }
+
     /// Where to press something, the best place first: the middle, then other
     /// parts along it. The very left can hold an arrow that opens a row.
     public static func points(in f: CGRect) -> [CGPoint] {

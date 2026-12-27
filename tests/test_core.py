@@ -691,3 +691,36 @@ def test_a_done_after_talk_is_sent_back_only_once():
     c = core(Mac({"window": "Folder 4"}), [["press #1\n"], list(talk), list(talk)])
     out = run(c)
     assert out.status == "done" and out.rounds == 3
+
+
+def test_a_long_text_is_whole_in_the_state_and_short_in_the_changes():
+    post = "I bought a bike. " * 40
+    b = {**BASE, "elements": [*BASE["elements"], {"n": 2, "role": "text", "name": post}]}
+    assert post in show(b) and len(diff(BASE, b)[0]) < 140
+
+
+def test_a_note_is_kept_for_the_next_screen():
+    """Dec 27: which story has the most points? Up and down between two screens, six times."""
+    mac = Mac({"window": "Page 2"})
+    c = core(mac, [['note "page 1: story 3 has 228 points"\nscroll down\n'], ['done "Story 3, with 228 points"']])
+    out = run(c)
+    assert out.text == "Story 3, with 228 points" and len(mac.got) == 1
+    assert "you noted: page 1: story 3 has 228 points" in c.seen[1]
+
+
+def test_what_can_be_pressed_in_a_row_names_its_row():
+    row = {**BASE, "elements": [{"n": 1, "role": "row", "name": "3. A story"}, {"n": 2, "role": "link", "name": "129 comments", "inside": 1}]}
+    assert '#2 link "129 comments" in #1' in show(row)
+
+
+def test_the_app_looks_for_the_words_itself_first():
+    """Dec 27: 40 pages of a long article, 44 seconds, for a word that was nowhere on it."""
+    mac = Mac({"window": "Climate"})
+    mac.state.update(folders(1))
+    c = core(mac, [['scroll down to "Climate"\ndone']])
+    assert run(c).status == "done" and [g[0].get("text") for g in mac.got] == ["Climate"]
+    mac = Mac(folders(6), folders(11), {"window": "Climate"})
+    mac.state.update(folders(1))
+    c = core(mac, [['scroll down #5 to "Climate"\n'], ["done"]])
+    run(c)
+    assert [g[0].get("text") for g in mac.got] == ["Climate", None, None]  # then page after page

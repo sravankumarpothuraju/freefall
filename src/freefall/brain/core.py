@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -28,6 +29,8 @@ STEPS_SHOWN = 40
 MAX_LINES = 8  # per reply
 SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
+NOTED = "you noted: "
+PAGES_TIME = 12.0
 PAGES = 40  # scroll to "words": then it says how far it got
 WINDING = 5  # rounds plus failed steps: from here on an unseen "done" gets a second look
 REST = "; any lines after it were not run"
@@ -40,12 +43,13 @@ Tools:
 press #N "name"              press or focus a listed element. The name as the state gives it (of a long one the first words), nothing when it has none. Add x2 to double-click it: press #N "name" x2. To select several: press the first one plainly, then each other one with cmd at the end, or the last of a row of them with shift
 menu "File > Save"           an item of the menu bar of the app in front; ▸ marks an item that holds more: continue the path with the one they named, even though the state does not list it. A part of a name is enough
 keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down" 3
-type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field. Anything else (a cell, a row) must be pressed first
+type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field; what stands in a field of one line is replaced. Anything else (a cell, a row) must be pressed first
 text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
 open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward. When an app on this Mac has the name they said, it is the app, not its website
 scroll down                  or up, left, right: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. scroll down #N to "words" goes on until these words show: use it when they name something the state does not list and it says OUT OF SIGHT
 look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end
+note "words"                 keeps what you read here for later. The next state no longer shows this screen: before you scroll on to compare, count or sum up, note what counts
 End with one of these:
 done                         the lines above do everything asked. When they asked a question, the answer goes with it, short: done "816". If your lines first have to bring the answer on the screen, stop after them and write it when you see it
 done_if "words" appears      done once these exact words, not in the state yet, show (or: gone). Only words that will stand on the screen, never a description of what happens. Not for a question: they want the answer
@@ -151,6 +155,8 @@ def parse(raw: str) -> Line:
         return line("window", target=_unquote(m[1]), rect=[min(1.0, float(m[i])) for i in range(2, 6)])
     if m := re.fullmatch(rf"open {_STR}", s):
         return line("open", target=_unquote(m[1]))
+    if m := re.fullmatch(rf"note {_STR}", s, re.S):
+        return Line(raw.strip(), "note", text=_unquote(m[1]))
     if s == "look":
         return line("look")
     if m := re.fullmatch(rf"done_if {_STR}(?:\s+(appears|gone))?", s):
@@ -226,6 +232,8 @@ def _element(e: dict) -> str:
         out += " (selected)"
     if e.get("disabled"):
         out += " (greyed out)"
+    if e.get("inside"):
+        out += f" in #{e['inside']}"
     return out
 
 
@@ -308,6 +316,12 @@ def _windows(a: dict, b: dict) -> list[str]:
     return out
 
 
+def _short(s: Any) -> str:
+    """The start of a long text: the state has all of it."""
+    s = str(s)
+    return s if len(s) <= 100 else s[:99] + "…"
+
+
 def diff(a: dict, b: dict, under: dict | None = None) -> list[str]:
     """What changed between two states, in short lines. Empty: nothing did.
     `under` is the screen from before a menu or dialog opened: what stood there
@@ -346,8 +360,8 @@ def diff(a: dict, b: dict, under: dict | None = None) -> list[str]:
     x, y = _bag(known), _bag(b)
     if x != y:
         have, had = set(x), set(y)
-        new = [f"{r} \"{n}\"" + (f" = {v}" if v else "") for r, n, v, _ in y if (r, n, v, _) not in have]
-        gone = [f"{r} \"{n}\"" for r, n, v, _ in x if (r, n, v, _) not in had]
+        new = [f"{r} \"{_short(n)}\"" + (f" = {_short(v)}" if v else "") for r, n, v, _ in y if (r, n, v, _) not in have]
+        gone = [f"{r} \"{_short(n)}\"" for r, n, v, _ in x if (r, n, v, _) not in had]
         if new:
             out.append(f"{len(new)} new: " + ", ".join(new[:5]))
         if gone and not opened:  # they are behind it
@@ -539,6 +553,8 @@ class Core:
                     self.log("core_no_picture", why=type(exc).__name__)
                 if self.frame:
                     self.steps.append("a picture of the screen is attached: you may press a point in it")
+            if any(x.startswith(NOTED) for x in self.steps[before:]):
+                seen.clear()  # it learned something here
             here = show(state)
             seen[here] = seen.get(here, 0) + 1
             if seen[here] >= SAME_SCREEN:
@@ -603,6 +619,9 @@ class Core:
                     self.menus_of = ""
                     self.steps.append(f"{line.raw} -> {step}")
                     return None, state, moved, why
+                if line.verb == "note":
+                    self.steps.append(f"{NOTED}{line.text[:1500]}")
+                    continue
                 if ran >= MAX_LINES:
                     why = self.problem = "Some steps were not run."
                     self.failed = ""
@@ -716,7 +735,8 @@ class Core:
                 self.steps.append(f"{line.raw} -> the user said no")
                 return {"refused": True}
             before = ((await self._step(None, None)) or {}).get("state")
-        got = await self.send(line, args, batch)
+        # The app looks for the words itself, once; only then page after page.
+        got = await self.send(line, {**args, "text": line.named} if line.verb == "scroll" and line.named else args, batch)
         if line.verb == "scroll" and args.get("times"):
             last = got
             for _ in range(SLOW_PARTS - 1):
@@ -745,7 +765,7 @@ class Core:
 
     async def scroll_to(self, line: Line, args: dict, batch: dict, got: dict | None) -> dict | None:
         """Page after page until the words show or the end is there."""
-        before = batch
+        before, end = batch, time.monotonic() + PAGES_TIME
         for _ in range(PAGES):
             now = (got or {}).get("state")
             if not got or not got.get("ok") or not now or has(now, line.named):
@@ -758,8 +778,12 @@ class Core:
                 if not sides:
                     return {**got, "ok": False, "error": f"{_q(line.named)} did not show up to the end; it may be the other way, or have another name"}
                 args = {**args, "n": min(sides, key=lambda k: abs(k - args["n"])) or args["n"]}
+            if time.monotonic() > end:
+                break
             before = now
             got = await self.send(line, args, now)
+        if got and got.get("ok") and got.get("state") and not has(got["state"], line.named):
+            return {**got, "ok": False, "error": f"{_q(line.named)} did not show so far; the list goes on"}
         return got
 
     async def send(self, line: Line, args: dict, batch: dict) -> dict | None:

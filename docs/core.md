@@ -12,7 +12,8 @@ What the user asks for in Drive goes through one small loop. It replaces lists o
 
 ## Tools
 
-`press`, `menu`, `keys`, `type`, `text`, `window`, `open`, `scroll`, `look`. A reply ends with `done`, `done_if`, `ask` or `cant`.
+`press`, `menu`, `keys`, `type`, `text`, `window`, `open`, `scroll`, `look`. `note` keeps what was read on one screen while it goes on to the
+next. A reply ends with `done`, `done_if`, `ask` or `cant`.
 There are nine tools. A new kind of request should not need a tenth.
 
 - A press carries the number and the name of the element: `press #12 "Save"`. When they do not agree, the only element
@@ -50,3 +51,8 @@ Turn it off with `core = false` in `~/.config/freefall/config.toml`. Requests th
 Every request of the user in Drive comes here: typed, spoken, started again from the task list, and with Live open.
 Before it only: a stop word stops, "stop listening" and "mic off" close an open microphone, and a yes or no answers an open question.
 Background, Dry-run, Guide, shared apps, History replays, MCP clients, Live's own tasks and other clients still use the earlier planner.
+
+`scroll ... to "words"`: the app looks for the words itself, in the whole
+page or document, above and below, and goes there in one step. When it can
+tell that they are nowhere on the page it says so. Only a list that loads
+its rows on the way is turned page by page, for 12 seconds at most.

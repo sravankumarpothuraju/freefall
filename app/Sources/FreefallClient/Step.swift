@@ -163,12 +163,13 @@ final class CoreStepper {
 
     private static let listed: Set<String> = AXNode.textRoles.union(AXNode.pressRoles)
         .union(["AXStaticText", "AXHeading", "AXCell", "AXRow", "AXImage", "AXSlider", "AXIncrementor", "AXSwitch", "AXToggle"])
+    private static let controls: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXSlider", "AXPopUpButton", "AXIncrementor"]
     private static let rows: Set<String> = ["AXRow", "AXCell"]
 
     /// The words inside a row, for a row without a name of its own.
     private func words(in n: AXNode, read: Read? = nil, limit: Int = 24) -> String {
         var out: [String] = [], stack = [n], seen = 0
-        while let x = stack.popLast(), seen < limit, out.count < 6, alive() {
+        while let x = stack.popLast(), seen < limit, out.count < 10, alive() {
             seen += 1
             guard let r = (seen == 1 ? read : nil) ?? Read(x), !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
             if AXNode.textRoles.contains(r.role), Executor.mayBeSecure(x) { continue }
@@ -176,7 +177,7 @@ final class CoreStepper {
             if !own.isEmpty, !out.contains(own) { out.append(String(own.prefix(80))) }
             stack.append(contentsOf: r.children.reversed())
         }
-        return out.joined(separator: " · ")
+        return out.joined(separator: " · ") + (stack.isEmpty ? "" : " …")
     }
 
     static func notInDock(_ w: AXNode) -> Bool { w.attr(kAXMinimizedAttribute) as? Bool != true }
@@ -247,7 +248,11 @@ final class CoreStepper {
         if state.elements.count < 4, state.text == nil, state.layer == nil { state.thin = true }
         if let s = window?.attr(kAXDocumentAttribute) as? String, s.hasPrefix("http") { state.page = s }
         trueSelection(nodes, &state)
-        if let focus, let k = nodes.first(where: { CFEqual($0.value.node.element, focus.element) })?.key { state.focus?.n = k }
+        insides(&nodes, &state)
+        if let focus, let k = nodes.first(where: { CFEqual($0.value.node.element, focus.element) })?.key {
+            state.focus?.n = k
+            if state.focus?.name.isEmpty == true, let e = state.elements.first(where: { $0.n == k }) { state.focus?.name = e.name }
+        }
         if state.layer != "menu", let b = (layers.last?.node ?? window)?.node(kAXDefaultButtonAttribute) ?? window?.node(kAXDefaultButtonAttribute),
            let r = Read(b), !r.name.isEmpty { state.returns = String(r.name.prefix(60)) }
         guard alive() else { return (nil, "stopped") }
@@ -337,6 +342,31 @@ final class CoreStepper {
         }
     }
 
+    /// A row is one element, with all its words. What can be pressed in it comes
+    /// after everything else: the comments of a story, the star of a mail.
+    private func insides(_ nodes: inout [Int: (node: AXNode, role: String, name: String, inDialog: Bool)], _ state: inout CoreState) {
+        let deadline = Date().addingTimeInterval(0.25)
+        for k in nodes.filter({ Self.rows.contains($0.value.role) }).keys.sorted() {
+            guard let row = nodes[k] else { continue }
+            var stack = row.node.children, seen = 0, found = 0
+            while let x = stack.popLast(), seen < 40, found < 8 {
+                guard alive(), Date() < deadline, state.elements.count < 240 else { return }
+                seen += 1
+                guard let r = Read(x), !r.role.isEmpty, !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
+                if AXNode.pressRoles.contains(r.role) {
+                    // Named as its row: the row is it.
+                    guard !r.name.isEmpty, r.name != row.name, let f = r.frame, f.width > 2, f.height > 2 else { continue }
+                    found += 1
+                    let n = state.elements.count + 1
+                    var e = CoreElement(n: n, role: Self.short(r.role, r.subrole), name: r.name, selected: r.selected ? true : nil, disabled: r.enabled ? nil : true)
+                    e.inside = k
+                    state.elements.append(e)
+                    nodes[n] = (x, r.role, r.name, row.inDialog)
+                } else { stack.append(contentsOf: r.children.reversed()) }
+            }
+        }
+    }
+
     private func goesOn(_ places: [(k: Int, frame: CGRect)], _ panes: [(frame: CGRect, on: Edges)], _ page: Edges, _ state: inout CoreState) {
         var up: [Int] = [], down: [Int] = [], left: [Int] = [], right: [Int] = []
         for p in panes where !p.on.isEmpty {
@@ -352,6 +382,8 @@ final class CoreStepper {
             if page.contains(.up) { up.append(0) }
             if page.contains(.down) { down.append(0) }
         }
+        // A part inside a part ends on the same element.
+        up = Set(up).sorted(); down = Set(down).sorted(); left = Set(left).sorted(); right = Set(right).sorted()
         state.above = up.isEmpty ? nil : up
         state.below = down.isEmpty ? nil : down
         state.left = left.isEmpty ? nil : left
@@ -362,10 +394,21 @@ final class CoreStepper {
                       nodes: inout [Int: (node: AXNode, role: String, name: String, inDialog: Bool)]) {
         var stack: [(AXNode, String, Bool)] = [(start, "", dialog)]
         var seen = 0
+        var reading = 9000  // signs of running text in one state
         let deadline = Date().addingTimeInterval(0.7)
         // Where a list or the page goes on out of sight: nobody can ask for what they do not know of.
         var places: [(k: Int, frame: CGRect)] = [], panes: [(frame: CGRect, on: Edges)] = [], page: Edges = []
         defer { goesOn(places, panes, page, &state) }
+        // Switches and fields without a name, and the words around them.
+        var bare: [(k: Int, frame: CGRect)] = [], texts: [(frame: CGRect, name: String)] = [], controls: [CGRect] = []
+        defer {
+            for b in bare {
+                guard let node = nodes[b.k], let i = state.elements.firstIndex(where: { $0.n == b.k }),
+                      let name = StepNames.label(for: b.frame, field: AXNode.textRoles.contains(node.role), texts: texts, controls: controls) else { continue }
+                state.elements[i].name = name
+                nodes[b.k] = (node.node, node.role, name, node.inDialog)
+            }
+        }
         while let (n, near, inDialog) = stack.popLast() {
             guard alive() else { return }
             // A list of countries is longer than a screen, and every choice counts.
@@ -398,10 +441,10 @@ final class CoreStepper {
                 switch r.role {
                 case "AXStaticText", "AXHeading":
                     let v = n.value ?? ""
-                    if name.isEmpty { name = String(v.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160)) }
+                    if name.isEmpty { name = StepNames.reading(v, left: &reading) }
                     // A label beside what it shows, like a display that reads "Total" and "576".
                     else if !v.isEmpty, StepNames.plain(v) != StepNames.plain(name) {
-                        value = String(v.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160))
+                        value = StepNames.reading(v, left: &reading)
                     }
                     down = r.role == "AXHeading" && name.isEmpty
                 case "AXRow", "AXCell":
@@ -422,19 +465,27 @@ final class CoreStepper {
                 case "AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXSlider", "AXPopUpButton", "AXIncrementor":
                     value = n.value.map { String($0.prefix(60)) }
                     // On and off, but a list that shows "1" shows a 1.
-                    if !["AXSlider", "AXIncrementor", "AXPopUpButton"].contains(r.role) { value = value == "1" ? "on" : value == "0" ? nil : value }
+                    if !["AXSlider", "AXIncrementor", "AXPopUpButton"].contains(r.role) {
+                        // Of tabs and choices one is on; a switch says that it is off.
+                        let off = r.role == "AXRadioButton" ? nil : "off"
+                        value = value == "1" ? "on" : value == "0" ? off : value == "2" ? "partly on" : value
+                    }
                 default: break
                 }
                 if r.subrole == "AXCloseButton" { name = "close this window" }
                 if r.subrole == "AXMinimizeButton" { name = "minimize this window" }
                 if r.subrole == "AXFullScreenButton" || r.subrole == "AXZoomButton" { name = "zoom this window" }
-                let useful = !name.isEmpty || (AXNode.textRoles.contains(r.role)) || (AXNode.pressRoles.contains(r.role) && !near.isEmpty)
+                let control = Self.controls.contains(r.role) || AXNode.textRoles.contains(r.role)
+                if control { controls.append(f) }
+                if r.role == "AXStaticText", !name.isEmpty, name.count <= 80 { texts.append((f, name)) }
+                let useful = !name.isEmpty || control || (AXNode.pressRoles.contains(r.role) && !near.isEmpty)
                 if useful, !(r.role == "AXImage" && name.isEmpty) {
                     let k = state.elements.count + 1
                     let shown = name.isEmpty ? (near.isEmpty ? "" : "(no name, in \(near))") : name
                     state.elements.append(CoreElement(n: k, role: Self.short(r.role, r.subrole), name: shown, value: value,
                                                       selected: r.selected ? true : nil, disabled: r.enabled ? nil : true))
                     nodes[k] = (n, r.role, name, nowDialog)
+                    if control, name.isEmpty { bare.append((k, f)) }
                     if Self.rows.contains(r.role) || AXNode.pressRoles.contains(r.role) { down = r.role == "AXRow" && name.isEmpty }
                 }
             }
@@ -756,6 +807,46 @@ final class CoreStepper {
 
     /// How much of the part that scrolls is in sight. What holds something longer
     /// than itself is that part; else it is the page or the window.
+    /// Straight to the words, when the app knows where they are.
+    private func jump(to words: String, from: AXNode, in window: CGRect, down: Bool, pid: pid_t) throws -> Bool {
+        let (all, whole) = from.holding(words, until: Date().addingTimeInterval(1))
+        if all.isEmpty, whole { throw Refused.failed("\"\(words)\" is nowhere on this page, above or below; it may have another name") }
+        // A document is one element: its line is brought into sight.
+        if let text = all.first(where: { $0.role == "AXTextArea" }), !text.isSecure, let value = text.value {
+            let lines = StepLines(value), whole = value as NSString
+            let here = Self.visible(text, lines, near: 0) ?? NSRange(location: 0, length: 0)
+            let after = NSRange(location: min(here.upperBound, whole.length), length: max(0, whole.length - here.upperBound))
+            let before = NSRange(location: 0, length: min(here.location, whole.length))
+            for part in down ? [after, before] : [before, after] {
+                let r = whole.range(of: words, options: down ? .caseInsensitive : [.caseInsensitive, .backwards], range: part)
+                guard r.location != NSNotFound, let line = lines.starts.lastIndex(where: { $0 <= r.location }) else { continue }
+                try bring(lines, line: line + 1, in: text, pid: pid)
+                return true
+            }
+        }
+        // What is cut off lies flat at the edge.
+        let view = from.shown(window)
+        func out(_ below: Bool) -> [AXNode] {
+            let there = all.filter { n in
+                guard let r = n.frame, !["AXWebArea", "AXScrollArea"].contains(n.role) else { return false }
+                return below ? r.midY >= view.maxY - 3 : r.midY <= view.minY + 3
+            }
+            return below ? there : there.reversed()
+        }
+        // That way first; the model may not know which way it is.
+        let near = out(down) + out(!down)
+        // The words alone, like a heading, before a sentence they are in.
+        let same = near.first { n in [n.title, n.label, n.value ?? ""].contains { StepNames.plain($0) == StepNames.plain(words) } }
+        guard let to = same ?? near.first, to.actions.contains("AXScrollToVisible"), alive() else { return false }
+        let was = to.frame
+        guard to.perform("AXScrollToVisible") else { return false }
+        for _ in 0..<12 {
+            try pause(0.05)
+            if to.frame != was { return true }
+        }
+        return false
+    }
+
     private func panel(from node: AXNode?, in window: CGRect, sideways: Bool) -> CGFloat {
         func size(_ r: CGRect) -> CGFloat { sideways ? r.width : r.height }
         var at = node, inner: CGFloat = 0
@@ -889,6 +980,12 @@ final class CoreStepper {
                 p = CGPoint(x: r.midX, y: r.midY)
             }
             if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not scrolled: \(other) is at that point") }
+            if let words = l.text, !words.isEmpty, slow == 0, !sideways {
+                let from = l.n == nil ? root.element(at: p) : try element(l.n, seen).0
+                try go()
+                if let from, try jump(to: words, from: from, in: f, down: sign < 0, pid: pid) { return true }
+                try go()
+            }
             // Points, not lines of the wheel: a line is 40 points in one app and 10 in
             // the next, and a "page" then passed over what was never in sight.
             let room = slow > 0 ? 0 : panel(from: l.n == nil ? root.element(at: p) : try element(l.n, seen).0, in: f, sideways: sideways)
@@ -964,7 +1061,7 @@ final class CoreStepper {
                 guard node.isText else { throw Refused.failed("#\(n) is not a text box; press it first if that is meant") }
                 try go()
                 let was = root.focused
-                node.set(kAXFocusedAttribute, kCFBooleanTrue)
+                if was?.isRelated(to: node) != true { node.set(kAXFocusedAttribute, kCFBooleanTrue) }
                 try pause(0.05)
                 if root.focused.map({ $0.isRelated(to: node) }) != true { try click(node, root, pid) }
                 // The click may open another box (a search field); the box from before is the wrong one.
@@ -974,6 +1071,16 @@ final class CoreStepper {
                 }
                 for _ in 0..<12 where !arrived() { try pause(0.05) }
                 guard arrived() else { throw Refused.failed("#\(n) did not take the focus, so nothing was typed") }
+                // One line is filled in anew. The caret of a click stands somewhere in the
+                // old words, and an address became two.
+                if let f = root.focused, f.role != "AXTextArea", !f.isSecure, let old = f.value, !old.isEmpty {
+                    let field = Executor.AXTextField(f), all = NSRange(location: 0, length: old.utf16.count)
+                    if !field.setRange(all) || { Thread.sleep(forTimeInterval: 0.03); return field.readRange() != all }() {
+                        try go()
+                        _ = executor.execute(.press(keys: ["cmd", "a"]), mapping: nil, stillAimed: alive)
+                        try pause(0.05)
+                    }
+                }
             }
             return try type(text, root: root, pid: pid, risky: l, app: name, gate: gate, go: go)
 
@@ -1057,6 +1164,8 @@ final class CoreStepper {
 
     private func element(_ n: Int?, _ seen: Seen?) throws -> (AXNode, String, String, Bool) {
         guard let n, let seen, let e = seen.nodes[n] else { throw Refused.failed("there is no #\(n ?? 0) in that state") }
+        // Pages swap an element for another one: what has no role any more is no password field.
+        if e.node.role.isEmpty { throw Refused.failed("#\(n) is not there any more; see the new STATE") }
         return (e.node, e.role, e.name, e.inDialog)
     }
 

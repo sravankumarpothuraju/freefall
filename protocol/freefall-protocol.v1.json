@@ -411,7 +411,8 @@
       "x-direction": "client-to-brain", "x-swift": "CoreElement", "type": "object", "required": ["n", "role", "name"], "additionalProperties": false,
       "properties": {
         "n": {"type": "integer"}, "role": {"type": "string"}, "name": {"type": "string"}, "value": {"type": ["string", "null"]},
-        "selected": {"type": ["boolean", "null"]}, "disabled": {"type": ["boolean", "null"]}
+        "selected": {"type": ["boolean", "null"]}, "disabled": {"type": ["boolean", "null"]},
+        "inside": {"type": ["integer", "null"], "description": "the n of the row it stands in"}
       },
       "examples": [{"n": 3, "role": "button", "name": "Save"}]
     },
