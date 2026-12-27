@@ -31,6 +31,7 @@ SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
 NOTED = "you noted: "
 PAGES_TIME = 12.0
+ONE_LINE = re.compile("one line only fits here|one command at a time")  # what the app says of a line break
 PAGES = 40  # scroll to "words": then it says how far it got
 WINDING = 5  # rounds plus failed steps: from here on an unseen "done" gets a second look
 REST = "; any lines after it were not run"
@@ -788,6 +789,10 @@ class Core:
         # The larger models see through such a page; an address leaves the page for good.
         if wants and (line.verb == "open" or self.easily_led()):
             args["risky"] = True
+        # Typing sends and runs nothing. The Return or the button after it does,
+        # and asks by itself: one question for one thing, not two.
+        if line.verb == "type" and "\n" not in (args.get("text") or ""):
+            args.pop("risky", None)
         before = None
         address = args.get("target") if line.verb == "open" else args.get("text") if line.verb == "type" else ""
         if site := carries(address or "", self.request, "\n".join(self.told), batch.get("page") or ""):
@@ -797,6 +802,12 @@ class Core:
             before = ((await self._step(None, None)) or {}).get("state")
         # The app looks for the words itself, once; only then page after page.
         got = await self.send(line, {**args, "text": line.named} if line.verb == "scroll" and line.named else args, batch)
+        typed = args.get("text") or ""
+        if line.verb == "type" and got and not got.get("ok") and ONE_LINE.search(got.get("error") or "") and typed.rstrip("\n") and typed.find("\n") == len(typed) - 1:
+            # It takes one line, and the end of it means Return: as a step of its own.
+            got = await self.send(line, {k: v for k, v in args.items() if k != "risky"} | {"text": typed[:-1]}, batch)
+            if got and got.get("ok") and got.get("state"):
+                return await self.do(Line(f"{line.raw} (its Return)", "keys", {"verb": "keys", "keys": ["return"]}), got["state"])
         if line.verb == "scroll" and args.get("times"):
             last = got
             for _ in range(SLOW_PARTS - 1):

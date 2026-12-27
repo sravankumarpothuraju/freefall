@@ -862,3 +862,29 @@ def test_typing_after_a_press_fills_that_field_in_anew(value, role, n):
     mac.state = {**mac.state, "elements": [{"n": 1, "role": role, "name": "City", "value": value}]}
     run(core(mac, [['press #1 "City"\ntype "Vizag"\n'], ["done\n"], ["done\n"]]), "change the city to Vizag")
     assert mac.got[1][0]["verb"] == "type" and mac.got[1][0].get("n") == n
+
+
+ONE = {"error": "one command at a time in a terminal"}
+
+
+@pytest.mark.parametrize("yes, sent", [(True, ["ls\n", "ls", None, None]), (False, ["ls\n", "ls", None])])
+def test_a_command_with_its_return_is_typed_and_run_with_one_question(yes, sent):
+    """Dec 27, Terminal: "Type rm words.txt?" and then "Run rm words.txt?"."""
+    mac = Mac(ONE, {"window": "typed"}, {"ask": 'Run "ls" in Terminal'}, {"window": "ran"})
+    c = core(mac, [['type "ls\\n" risky\n'], ["done\n"], ["done\n"]], yes=yes)
+    out = run(c, "list the files")
+    assert [g[0].get("text") for g in mac.got] == sent and c.asked == ['Run "ls" in Terminal']
+    assert out.status == ("done" if yes else "refused")
+
+
+def test_typing_alone_asks_nothing_and_what_runs_it_does():
+    mac = Mac({"window": "typed"}, {"ask": 'Run "rm a.txt" in Terminal'}, {"window": "ran"})
+    c = core(mac, [['type "rm a.txt" risky\nkeys "return" risky\n'], ["done\n"], ["done\n"]])
+    run(c, "delete a.txt")
+    assert "risky" not in mac.got[0][0] and mac.got[1][0]["risky"] and c.asked == ['Run "rm a.txt" in Terminal']
+
+
+def test_two_commands_at_once_stay_refused():
+    mac = Mac(ONE)
+    run(core(mac, [['type "ls\\nrm a.txt\\n"\n'], ["cant\n"]]), "x")
+    assert len(mac.got) == 1

@@ -60,3 +60,7 @@ its rows on the way is turned page by page, for 12 seconds at most.
 `scripts/core_check.py` asks a real model for its first step on 38 saved
 practice screens (tests/core_check). Run it after every change of the prompt
 or of what the state shows. Dec 27: Haiku 38 of 38, gemma4:12b 26 of 38.
+
+Typing alone never asks, also when the model marks it as risky: it sends and
+runs nothing. The Return or the button after it asks by itself. A command
+written with its line break is typed, and then Return is a step of its own.
