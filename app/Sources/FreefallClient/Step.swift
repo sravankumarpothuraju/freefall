@@ -635,7 +635,8 @@ final class CoreStepper {
                 let on = Edges.flat(kids.prefix(2).compactMap(\.frame), kids.suffix(2).compactMap(\.frame), in: f, window: bounds)
                 if !on.isEmpty { panes.append((f, on)) }
             }
-            if kids.count > 60 {
+            // An Open window has several lists side by side, each with a folder in it.
+            if kids.count > (bounds == nil && state.layer != "menu" ? 20 : 60) {
                 for a in ["AXVisibleRows", "AXVisibleChildren"] {
                     if let v = n.attr(a) as? [AXUIElement], !v.isEmpty { kids = v.map(AXNode.init); break }
                 }
@@ -1171,9 +1172,14 @@ final class CoreStepper {
                 // "Selected" is only proof when it was not so before: Java apps say it of every row.
                 let before = node.row?.attr(kAXSelectedAttribute) as? Bool ?? false
                 do { try click(node, root, pid); return true } catch let e as Refused {
-                    guard case .failed = e, !before, let row = node.row, row.set(kAXSelectedAttribute, kCFBooleanTrue),
-                          row.attr(kAXSelectedAttribute) as? Bool == true else { throw e }
-                    return true
+                    guard case .failed = e, !before, let row = node.row, row.set(kAXSelectedAttribute, kCFBooleanTrue) else { throw e }
+                    // A folder that opens its contents beside it says so a moment later.
+                    // Its column can be drawn anew for that, and the old row is no more.
+                    for _ in 0..<12 {
+                        if row.attr(kAXSelectedAttribute) as? Bool == true || row.role.isEmpty { return true }
+                        try pause(0.04)
+                    }
+                    throw e
                 }
             }
             // Icons in a list have a press too, but only a real double click opens them.
@@ -1595,8 +1601,19 @@ final class CoreStepper {
 
     /// A point of it that nothing covers.
     private func free(_ node: AXNode, _ root: AXNode, _ pid: pid_t) throws -> CGPoint {
-        guard let f = node.frame, f.width > 0, f.height > 0 else { throw Refused.failed("it has no place on the screen") }
-        let seen = node.shown(f)
+        guard var f = node.frame, f.width > 0, f.height > 0 else { throw Refused.failed("it has no place on the screen") }
+        var seen = node.shown(f)
+        if seen.width <= 1 || seen.height <= 1 {
+            // Scrolled away in its list or column: a hand brings it into sight first.
+            reveal(node)
+            if node.shown(node.frame ?? f).height <= 1 { _ = [node, node.handle, node.row].compactMap { $0 }.first { $0.perform("AXScrollToVisible") } }
+            for _ in 0..<12 where seen.width <= 1 || seen.height <= 1 {
+                try pause(0.04)
+                f = node.frame ?? f; seen = node.shown(f)
+            }
+            try pause(0.08)
+            f = node.frame ?? f; seen = node.shown(f)
+        }
         guard seen.width > 1, seen.height > 1 else { throw Refused.failed("it is scrolled out of sight; scroll to it first") }
         // A row can be wider than its panel, and something small can lie on its
         // middle: any point of it that is free will do, as for a person.
