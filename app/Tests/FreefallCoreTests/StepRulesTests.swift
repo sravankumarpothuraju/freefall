@@ -245,3 +245,35 @@ import Testing
     #expect(t.find("INT  b;") == [2] && t.find("int bb") == [4] && t.find("int a; // first") == [1])
     #expect(t.find("int") == [1, 2, 3, 4] && t.find("int z;") == [] && t.find("  ") == [])
 }
+
+/// Dec 27: a chat box of a web page showed its breaks and did not count them.
+/// "Change the second line" took a letter too few before and one too many after.
+@Test func aBoxThatDoesNotCountBreaksIsTranslated() throws {
+    let text = "one\ntwo\n\nfour"
+    let p = try #require(TextPlaces(text: text, box: "onetwofour"))
+    #expect(!p.same && p.inBox(NSRange(location: 4, length: 3)) == NSRange(location: 3, length: 3))
+    #expect(p.inText(NSRange(location: 3, length: 3)) == NSRange(location: 4, length: 3))
+    #expect(p.inText(NSRange(location: 10, length: 0)) == NSRange(location: 13, length: 0))
+    #expect(p.inText(NSRange(location: 11, length: 0)) == nil && p.inBox(NSRange(location: 9, length: 9)) == nil)
+    #expect(TextPlaces(text: text, box: text)?.same == true && TextPlaces(text: text, box: "onetw") == nil && TextPlaces(text: "a\nb", box: "axb") == nil)
+    let half = try #require(TextPlaces(text: "a\nb\nc", box: "a\nbc"))  // only some breaks count
+    #expect(half.inBox(NSRange(location: 4, length: 1)) == NSRange(location: 3, length: 1))
+}
+
+@Test func anEditOverWholeLinesGivesTheSameText() throws {
+    for text in ["one\ntwo\nthree\nfour", "one\n\nthree\n", "\none\n\n\ntwo", "one"] {
+        let l = StepLines(text)
+        for from in 1...l.count + 1 {
+            for to in (from - 1)...l.count {
+                for new in ["", "new", "x\ny"] where !(new.isEmpty && to < from) {
+                    guard let e = l.edit(from: from, to: to, new: new) else { continue }
+                    let w = l.whole(e)
+                    #expect(l.applying(w) == l.applying(e), "\(text.debugDescription) \(from)-\(to) \(new)")
+                }
+            }
+        }
+    }
+    let l = StepLines("one\ntwo\nthree")
+    #expect(l.whole(l.edit(from: 2, to: 2, new: "")!) == .init(range: NSRange(location: 4, length: 9), text: "three"))
+    #expect(l.whole(l.edit(from: 2, to: 1, new: "new")!) == .init(range: NSRange(location: 4, length: 3), text: "new\ntwo"))
+}

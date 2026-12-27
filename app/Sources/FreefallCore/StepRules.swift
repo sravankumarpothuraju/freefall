@@ -474,6 +474,44 @@ public enum StepNames {
 }
 
 /// The lines of a text, in UTF-16 units as Accessibility counts them.
+/// Some boxes of web pages (mail, chats) show line breaks in their text and
+/// leave them out where they count characters. This turns one count into the
+/// other. nil: the two texts differ in more than breaks.
+public struct TextPlaces: Equatable, Sendable {
+    private let box: [Int]  // for each place in the text, the box's own
+    private let first: [Int], last: [Int]  // for each place of the box, those of the text
+    public let same: Bool
+
+    public init?(text: String, box counted: String) {
+        let a = Array(text.utf16), b = Array(counted.utf16)
+        var box: [Int] = [], j = 0
+        for u in a {
+            box.append(j)
+            if j < b.count, b[j] == u { j += 1 } else if u != 10 { return nil }
+        }
+        guard j == b.count else { return nil }
+        box.append(j)
+        var first = [Int](repeating: 0, count: j + 1), last = first
+        for (i, p) in box.enumerated().reversed() { first[p] = i }
+        for (i, p) in box.enumerated() { last[p] = i }
+        self.box = box; self.first = first; self.last = last
+        same = a.count == b.count
+    }
+
+    public func inBox(_ r: NSRange) -> NSRange? {
+        guard r.location >= 0, NSMaxRange(r) < box.count else { return nil }
+        return NSRange(location: box[r.location], length: box[NSMaxRange(r)] - box[r.location])
+    }
+
+    /// Before or after a break is one place in the box: a selection takes no
+    /// break at its ends, and a caret stands at the start of the lower line.
+    public func inText(_ r: NSRange) -> NSRange? {
+        guard r.location >= 0, NSMaxRange(r) < last.count else { return nil }
+        let from = last[r.location]
+        return NSRange(location: from, length: r.length == 0 ? 0 : max(0, first[NSMaxRange(r)] - from))
+    }
+}
+
 public struct StepLines: Equatable, Sendable {
     public let text: String
     public let starts: [Int]  // offset of each line
@@ -528,6 +566,20 @@ public struct StepLines: Equatable, Sendable {
     public struct Edit: Equatable, Sendable {
         public var range: NSRange
         public var text: String
+    }
+
+    /// The same edit over whole lines that begin and end with words, for a box
+    /// that can not say "before the break" or "after it".
+    public func whole(_ e: Edit) -> Edit {
+        var from = number(at: e.range.location), to = number(at: NSMaxRange(e.range))
+        while from > 1, range(from).length == 0 { from -= 1 }
+        while to < count, range(to).length == 0 { to += 1 }
+        while to > from, range(to).length == 0 { to -= 1 }  // nothing below it: up to the last words
+        let start = starts[from - 1], end = max(NSMaxRange(range(to)), NSMaxRange(e.range))
+        let s = text as NSString
+        return Edit(range: NSRange(location: start, length: end - start),
+                    text: s.substring(with: NSRange(location: start, length: e.range.location - start)) + e.text
+                        + s.substring(with: NSRange(location: NSMaxRange(e.range), length: end - NSMaxRange(e.range))))
     }
 
     /// Lines `from`...`to` become `new`. Empty text takes the lines away

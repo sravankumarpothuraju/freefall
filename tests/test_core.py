@@ -1259,3 +1259,81 @@ def test_the_end_after_the_last_line_break_is_no_line():
     text = lambda *lines: show({**BASE, "text": {"first": 1, "total": len(lines), "caret": 1, "lines": list(lines)}})  # noqa: E731
     assert "2| b\n3| (the end of the text; its last line is 2)" in text("a", "b", "")
     assert "the end of the text" not in text("a", "", "b") and "the end of the text" not in text("")
+
+
+# ---- found with a practice page of common web widgets, Dec 27
+
+PAGE = {"page": "https://trip.test/", "window": "Trip"}
+
+
+def els(*names):
+    return [{"n": n, "role": r, "name": x} for n, (r, x) in enumerate(names, 1)]
+
+
+def test_what_the_page_answers_is_read_before_done():
+    """"Choose a place from the list" came after the press, and the end was written before it."""
+    mac = Mac({"elements": els(("button", "Find trips"), ("text", "Choose a place from the list"))})
+    mac.state.update(PAGE, elements=els(("button", "Find trips")))
+    c = core(mac, [['press #1 "Find trips"\ndone\n'], ['cant "it wants a place"\n']])
+    assert run(c, "find trips to Vizag").status == "cant"
+    assert "the page says now" in c.seen[1] and "Choose a place" in c.seen[1]
+
+
+@pytest.mark.parametrize("name", ["Sent: hello", "vizag trips found", "Searching: find trips to vizag found"])
+def test_our_own_words_and_short_ones_need_no_second_look(name):
+    mac = Mac({"elements": els(("button", "Find trips"), ("text", name))})
+    mac.state.update(PAGE, elements=els(("button", "Find trips")))
+    c = core(mac, [['press #1 "Find trips"\ndone\n']])
+    assert run(c, "find trips to Vizag, found").status == "done" and len(c.seen) == 1
+
+
+def combo(mac, late):
+    """A box whose list comes `late` looks after the typing."""
+    mac.state.update(PAGE, elements=els(("combo box", "To"), ("button", "Find")))
+    step, looks = mac.step, []
+
+    async def with_list(line, state_id):
+        got = await step(line, state_id)
+        if line and line["verb"] == "type":
+            mac.state["focus"] = {"role": "combo box", "name": "To"}
+        elif line is None and mac.got:
+            looks.append(1)
+            if len(looks) == late:
+                mac.state["elements"] = els(("combo box", "To"), ("text", "Vizag (VTZ)"), ("button", "Find"))
+        return {**got, "state": copy.deepcopy(mac.state)}
+
+    return with_list
+
+
+@pytest.mark.parametrize("rest", ['press #2 "Find"\ndone\n', "done\n", ""])
+def test_the_list_of_a_box_is_seen_before_the_next_line(rest):
+    mac = Mac({"window": "Trip"}, {"window": "Trip"})
+    c = core(mac, [['type "Vizag" #1\n' + rest], ["cant\n"], ["cant\n"], ["cant\n"]])
+    c.step = combo(mac, 2)
+    run(c)
+    assert [g[0]["verb"] for g in mac.got] == ["type"]
+    assert "Vizag (VTZ)" in c.seen[1] and "offers a list" in c.seen[1]
+
+
+def test_return_in_a_box_with_a_list_goes_at_once():
+    mac = Mac({"focus": {"role": "combo box", "name": "To"}}, {"window": "Results"})
+    mac.state.update(PAGE, elements=els(("combo box", "To")))
+    assert run(core(mac, [['type "rain" #1\nkeys "return"\ndone\n']])).status == "done"
+    assert len(mac.got) == 2
+
+
+def test_many_lines_that_change_nothing_in_the_end_are_looked_at_again():
+    """Search, words, Escape, done: it was not found, and nobody saw it."""
+    mac = Mac({"focus": {"role": "text field", "name": "Find"}}, {"elements": els(("text", "0 of 0"))}, {"focus": None, "elements": BASE["elements"]})
+    mac.state["focus"] = None
+    c = core(mac, [['keys "cmd+f"\ntype "pool"\nkeys "escape"\ndone\n'], ["cant\n"]])
+    assert run(c, "go to the pool review").status == "cant"
+    assert "just as it was before your lines" in c.seen[1]
+
+
+def test_not_finding_the_words_is_the_answer_to_a_question():
+    mac = Mac({"error": '"breakfast" is nowhere on this page, above or below'})
+    c = core(mac, [['scroll down to "breakfast"\n'], ['done "No, none mentions it."\n']])
+    assert run(c, "is there a review about breakfast").text == "No, none mentions it."
+    mac = Mac({"error": '"breakfast" is nowhere on this page, above or below'})
+    assert run(core(mac, [['scroll down to "breakfast"\n'], ["done\n"]]), "go to the breakfast review").status == "failed"

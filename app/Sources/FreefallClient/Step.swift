@@ -275,7 +275,7 @@ final class CoreStepper {
             state.focus = CoreElement(n: 0, role: secure && isText ? "password field" : Self.short(r.role, r.subrole),
                                       name: secure && isText ? "" : r.name)
             if isText, !secure, let v = focus.value, v.utf16.count < 4_000_000 {
-                let sel = focus.attr(kAXSelectedTextRangeAttribute).flatMap(Self.range) ?? NSRange(location: 0, length: 0)
+                let sel = Executor.AXTextField.ofPage(focus).field.readRange() ?? NSRange(location: 0, length: 0)
                 let l = StepLines(v)
                 lines = l
                 state.text = l.around(caret: sel.location + sel.length, selected: sel, visible: Self.visible(focus, l, near: sel.location))
@@ -950,6 +950,35 @@ final class CoreStepper {
         return out
     }
 
+    /// The whole page was searched, as it is loaded now.
+    private struct Nowhere: Error {}
+
+    /// A list that loads more when its end comes in sight: from end to end, until
+    /// the words are there or nothing more comes.
+    private func loadMore(to words: String, from: AXNode, in window: CGRect, pid: pid_t, go: () throws -> Void) throws -> Bool {
+        guard let list = scroller(around: from, in: window) else { return false }
+        func last() -> AXNode {
+            var n = list
+            for _ in 0..<40 { guard let k = n.children.last else { break }; n = k }
+            return n
+        }
+        let end = Date().addingTimeInterval(15)
+        var was = last()
+        while Date() < end {
+            try go()
+            guard was.perform("AXScrollToVisible") else { return false }
+            let wait = Date().addingTimeInterval(1.5)  // it asks its server first
+            var now = was
+            while Date() < wait, CFEqual(now.element, was.element) { try pause(0.05); now = last() }
+            guard !CFEqual(now.element, was.element) else { return false }
+            if !from.holding(words, until: Date().addingTimeInterval(1)).found.isEmpty {
+                do { return try jump(to: words, from: from, in: window, down: true, pid: pid) } catch is Nowhere {}
+            }
+            was = now
+        }
+        return false
+    }
+
     /// Straight to the words, when the app knows where they are.
     private func jump(to words: String, from: AXNode, in window: CGRect, down: Bool, pid: pid_t) throws -> Bool {
         var (all, whole) = from.holding(words, until: Date().addingTimeInterval(1))
@@ -964,7 +993,7 @@ final class CoreStepper {
                 }
             }
         }
-        if all.isEmpty, whole { throw Refused.failed("\"\(words)\" is nowhere on this page as it is loaded now, above or below; it may have another name, or come when you scroll down") }
+        if all.isEmpty, whole { throw Nowhere() }
         // A document is one element: its line is brought into sight.
         if let text = all.first(where: { $0.role == "AXTextArea" }), !text.isSecure, let value = text.value {
             let lines = StepLines(value), whole = value as NSString
@@ -1013,23 +1042,27 @@ final class CoreStepper {
         return nil
     }
 
-    /// How much of the part that scrolls is in sight. What holds something longer
-    /// than itself is that part; else it is the page or the window.
-    private func panel(from node: AXNode?, in window: CGRect, sideways: Bool) -> CGFloat {
+    /// The part that scrolls. What holds something longer than itself is that
+    /// part; else it is the page.
+    private func scroller(around node: AXNode?, in window: CGRect, sideways: Bool = false) -> AXNode? {
         func size(_ r: CGRect) -> CGFloat { sideways ? r.width : r.height }
         var at = node, inner: CGFloat = 0
         for _ in 0..<40 {
             guard let n = at, n.role != "AXWindow", let r = n.frame else { break }
             // Chrome cuts what sticks out: the children out of sight end at the edge.
             func out(_ k: AXNode?) -> Bool { k?.frame.map { size($0) <= 1 || !$0.intersects(r.insetBy(dx: 1, dy: 1)) } ?? false }
-            if n.role == "AXScrollArea" || n.role == "AXWebArea" || size(r) + 1 < inner || out(n.children.first) || out(n.children.last) {
-                let shown = size(r.intersection(window))
-                if shown > 1 { return shown }
-            }
+            if n.role == "AXScrollArea" || n.role == "AXWebArea" || size(r) + 1 < inner || out(n.children.first) || out(n.children.last),
+               size(r.intersection(window)) > 1 { return n }
             inner = max(inner, size(r))
             at = n.parent
         }
-        return size(window)
+        return nil
+    }
+
+    /// How much of it is in sight; of the window when nothing scrolls.
+    private func panel(from node: AXNode?, in window: CGRect, sideways: Bool) -> CGFloat {
+        let shown = scroller(around: node, in: window, sideways: sideways)?.frame?.intersection(window) ?? window
+        return sideways ? shown.width : shown.height
     }
 
     private func pause(_ seconds: Double) throws {
@@ -1113,6 +1146,11 @@ final class CoreStepper {
             if l.times == 2, !AXNode.pressRoles.contains(role), !item { try click(node, root, pid, times: 2); return true }
             if node.actions.contains(kAXPressAction), node.press() {
                 if item { try finish(node, root) }
+                // Twice on a button is two presses ("+" for one more). Never twice for what was asked about.
+                if l.times == 2, role == "AXButton", !risk, l.risky != true, l.approved == nil, !inDialog {
+                    Thread.sleep(forTimeInterval: 0.15)
+                    if alive() { _ = node.press() }
+                }
                 return true
             }
             try click(node, root, pid, times: 1)
@@ -1169,7 +1207,10 @@ final class CoreStepper {
             if let words = l.text, !words.isEmpty, slow == 0, !sideways {
                 let from = l.n == nil ? root.element(at: p) : try element(l.n, seen).0
                 try go()
-                if let from, try jump(to: words, from: from, in: f, down: sign < 0, pid: pid) { return true }
+                do { if let from, try jump(to: words, from: from, in: f, down: sign < 0, pid: pid) { return true } } catch is Nowhere {
+                    if sign < 0, let from, try loadMore(to: words, from: from, in: f, pid: pid, go: go) { return true }
+                    throw Refused.failed("\"\(words)\" is nowhere on this page, above or below\(sign < 0 ? ", also not after its end was loaded" : " as it is loaded now"); it may have another name")
+                }
                 try go()
             }
             // Points, not lines of the wheel: a line is 40 points in one app and 10 in
@@ -1583,7 +1624,7 @@ final class CoreStepper {
         let f = root.focused, r = f.flatMap(Read.init)
         let isText = r.map { AXNode.textRoles.contains($0.role) } ?? false
         // Deleting selected lines is deleting, not typing, with or without modifiers.
-        if key == "delete" || key == "forwarddelete", isText, let field = f.map({ Executor.AXTextField($0) }),
+        if key == "delete" || key == "forwarddelete", isText, let field = f.map({ Executor.AXTextField.ofPage($0).field }),
            let v = field.readValue(), let range = field.readRange(), NSMaxRange(range) <= (v as NSString).length {
             let sel = (v as NSString).substring(with: range)
             if sel.contains("\n"), !sel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1898,7 +1939,7 @@ final class CoreStepper {
         if !CFEqual(f.element, was.element) {
             guard f.isText, f.role == was.role, f.label == was.label, f.title == was.title else { throw Refused.failed("the focus moved to something else") }
         }
-        let field = Executor.AXTextField(f)
+        let (field, skewed) = Executor.AXTextField.ofPage(f)
         guard let value = field.readValue() else { throw Refused.failed("the text can not be read") }
         let now = StepLines(value)
         if let words = l.target {
@@ -1910,7 +1951,7 @@ final class CoreStepper {
             from = to < 0 ? at : at + 1
             to = from - 1
         }
-        guard let edit = now.edit(from: from, to: to, new: l.text ?? "x") else { throw Refused.failed("there are only \(now.count) lines") }
+        guard var edit = now.edit(from: from, to: to, new: l.text ?? "x") else { throw Refused.failed("there are only \(now.count) lines") }
         // The lines it was written for must still be there.
         let caret = l.text == nil && to < from
         guard !caret || from <= now.count else { throw Refused.failed("there are only \(now.count) lines") }
@@ -1933,7 +1974,16 @@ final class CoreStepper {
         }
         let want = now.applying(edit)
         if want == value { throw Refused.already }
+        let page = f.isInPage
+        if skewed { edit = now.whole(edit) }
         guard select(edit.range, field, now) else { throw Refused.failed("the lines could not be selected") }
+        // A box of a page can count in its own way: what is selected must be what is meant.
+        func checked() throws {
+            guard page, edit.range.length > 0, let on = f.string(kAXSelectedTextAttribute) else { return }
+            func plain(_ s: String) -> String { s.filter { !$0.isNewline } }
+            guard plain(on) == plain((value as NSString).substring(with: edit.range)) else { throw Refused.failed("this box selected other words than these lines; nothing was changed") }
+        }
+        try checked()
         try go()
         let expected = Executor.normalizeAXText(want)
         func done(_ tries: Int) -> Bool {
@@ -1944,11 +1994,24 @@ final class CoreStepper {
             }
             return false
         }
-        if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, edit.text), done(15) { return true }
+        if !skewed, field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, edit.text), done(15) { return true }
         try go()
         // Say it once more only when the first way changed nothing.
         guard field.readValue() == value else { return false }  // it came out different; the state shows how
+        if page { edit = now.whole(edit) }  // a caret at a break can be on either side of it
         guard field.readRange() == edit.range || select(edit.range, field, now) else { throw Refused.failed("the selection moved") }
+        if page, edit.range.length > 0, NSMaxRange(edit.range) < now.length {
+            // The end can stand behind the break after the last line, which would go too.
+            // One step back: when no letter leaves the selection, it was the break.
+            let on = f.string(kAXSelectedTextAttribute)?.filter { !$0.isNewline }
+            _ = executor.execute(.press(keys: ["shift", "left"]), mapping: nil, stillAimed: alive)
+            try pause(0.08)
+            if f.string(kAXSelectedTextAttribute)?.filter({ !$0.isNewline }) != on {
+                _ = executor.execute(.press(keys: ["shift", "right"]), mapping: nil, stillAimed: alive)
+                try pause(0.05)
+            }
+            try checked()
+        }
         if edit.text.isEmpty {
             try go()
             _ = executor.execute(.press(keys: ["delete"]), mapping: nil)

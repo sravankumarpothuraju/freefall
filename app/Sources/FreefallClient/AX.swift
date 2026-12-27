@@ -339,6 +339,28 @@ public struct AXNode: CustomStringConvertible {
         return out
     }
 
+    /// How this box of a web page counts its characters; nil outside of pages
+    /// and for a text of one line.
+    var places: TextPlaces? {
+        guard isInPage, let v = value, v.contains("\n"), v.utf16.count < 200_000 else { return nil }
+        func counted(_ n: Int) -> String? {
+            var r = CFRange(location: 0, length: n), out: AnyObject?
+            guard let range = AXValueCreate(.cfRange, &r),
+                  AXUIElementCopyParameterizedAttributeValue(element, kAXStringForRangeParameterizedAttribute as CFString, range, &out) == .success else { return nil }
+            return out as? String
+        }
+        // More than it has gives nothing: the longest that gives something is all of it.
+        let n = v.utf16.count
+        if let all = counted(n) { return TextPlaces(text: v, box: all) }
+        var low = n - v.utf16.filter { $0 == 10 }.count, high = n - 1
+        guard var best = counted(low) else { return nil }
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if let s = counted(mid) { best = s; low = mid } else { high = mid - 1 }
+        }
+        return TextPlaces(text: v, box: best)
+    }
+
     var isInPage: Bool {
         var at: AXNode? = self
         for _ in 0..<40 {

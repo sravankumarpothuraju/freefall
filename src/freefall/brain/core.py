@@ -727,6 +727,7 @@ class Core:
         batch = state  # #N and line numbers mean this state
         opened: dict | None = None  # the app that the last `open` brought, as it is now
         moved, why, ran, talk = False, "", 0, ""
+        offers: dict | None = None  # the screen before the last line typed into a box with a list
         cut: list[bool] = []
         reply = _alone(lines(self.think(SYSTEM, self.ask_text(request, state), images), cut), cut)
         try:
@@ -743,6 +744,13 @@ class Core:
                     self.failed = ""
                     self.steps.append(f"{raw[:120]} -> not run: {exc}{REST}")
                     return None, state, moved, why
+                if offers and line.verb in ("done", "done_if", "press", "type", "menu"):
+                    # Written before the list was there to choose from.
+                    state, came = await self.offered(offers, state)
+                    if came:
+                        self.steps.append(f"{line.raw[:120]} -> not run: the box offers a list for what you typed (see the STATE); what is only typed often does not count. Press the one they mean, then go on")
+                        return None, state, True, "I did not get to the end."
+                offers = None
                 if line.ends:
                     if talk and line.verb in ("done", "done_if") and not (self.talked and not ran):
                         # The talk may be of a step that was never done.
@@ -801,6 +809,8 @@ class Core:
                     if not self.failed:  # only a line written wrongly
                         self.problem, self.maybe = "", False
                     self.steps.append("read -> " + ("you have read all of it already: it is under READ BEFORE" if again else f"{'its first part' if got.get('more') else 'all of it'} is under READ BEFORE, {len(got['lines'])} lines"))
+                    if after.get("page") and after.get("below") and not again:
+                        self.steps[-1] += ", as it is loaded now. Some lists load more only when their end is in sight: before you say that something is not there, use scroll down #N to \"a word of it\""
                     return None, after, moved or not again, "I read it and did not get to an answer."
                 changed = self.changes(got.get("before") or state, after)
                 if line.verb == "drag" and changed and all(x in MOVED for x in changed):
@@ -834,6 +844,8 @@ class Core:
                     self.steps.append(f"{line.raw} -> failed: {error}" + (f"; and {'; '.join(changed)[:300]}" if changed else "") + REST)
                     return None, state, moved, _plain(error)
                 self.ok = True
+                if line.verb == "type" and (state.get("focus") or {}).get("role") == "combo box":
+                    offers = got.get("before") or self.states[-1] if self.states else batch
                 unseen = bool(got.get("unchecked")) and not changed
                 what = (line.verb, line.args.get("text"))
                 self.unchecked.discard(what)
@@ -878,6 +890,9 @@ class Core:
                         self.idle = IN_SIGHT + _flat(pressed.get("name") or "")[:150]
                     self.steps.append(f"{line.raw} -> nothing changed on the screen{end_}{REST}")
                     return None, state, moved, "Nothing changed on the screen."
+            if offers:  # its last line: what comes next is written with the list in sight
+                state, came = await self.offered(offers, state)
+                self.steps.append("a moment later: " + ("the box offers a list for what you typed" if came else "the box offers nothing for what you typed; another word for it may be in its list"))
         finally:
             with suppress(Exception):
                 await reply.aclose()
@@ -1027,6 +1042,33 @@ class Core:
         old = (" ".join(" ".join((s.get("text") or {}).get("lines") or []).casefold().split()) for s in self.states)
         return len(text.get("lines") or []) < text.get("total", 0) and any(want in o for o in old)
 
+    async def offered(self, before: dict, state: dict) -> tuple[dict, bool]:
+        """The state with the list a combo box shows for what was typed. It
+        often asks its server first, so it gets a moment."""
+        def names(s: dict) -> set:
+            return {(e["role"], e.get("name")) for e in s.get("elements") or [] if e.get("name") and "box" not in e["role"] and "field" not in e["role"]}
+
+        for wait in (0, 0.4, 0.5, 0.6):
+            if wait:
+                await asyncio.sleep(wait)
+                state = (await self._step(None, None) or {}).get("state") or state
+            if self.place(state) != self.place(before):
+                return state, False
+            if names(state) - names(before):
+                return state, True
+        return state, False
+
+    def said(self, state: dict, request: str) -> str:
+        """What the page itself answers to the last step: one or two sentences
+        that were not there. "Choose a place from the list" is no "done"."""
+        old = self.states[-1] if self.states else None
+        if not old or not state.get("page") or self.place(old) != self.place(state) or old.get("layer") or state.get("layer"):
+            return ""
+        texts = lambda s: [e["name"] for e in s.get("elements") or [] if e["role"] in ("text", "heading") and e.get("name")]  # noqa: E731
+        new = [x for x in texts(state) if x not in set(texts(old)) and len(_words(x)) > 2]
+        ours = set(_words(request + " " + " ".join(self.did)))
+        return " | ".join(new) if 0 < len(new) < 3 and any(2 * len(set(_words(x)) - ours) >= len(set(_words(x))) for x in new) else ""
+
     async def finish(self, line: Line, state: dict, batch: dict):
         if line.verb == "ask":
             return Outcome("asked", line.text or "What should I do?"), state
@@ -1053,9 +1095,12 @@ class Core:
         menu = state.get("layer") == "menu" and batch.get("layer") != "menu"
         # And when a job of several steps stumbled in the middle, if no new words prove the end.
         proof = line.verb == "done_if" and (line.gone or not has(batch, line.text))
-        if self.blind and (menu or self.winding >= WINDING or self.stumbled and not proof) and not (self.left or self.problem):
+        told = self.blind and not proof and self.said(state, self.request)
+        # Several lines, and the screen is as it was before them: a search that found nothing, for one.
+        back = self.blind and line.verb == "done" and len(self.did) > 2 and not diff(batch, state)
+        if self.blind and (menu or told or back or self.winding >= WINDING or self.stumbled and not proof) and not (self.left or self.problem):
             self.left = True
-            self.unseen = "you wrote done before you saw this STATE. Compare it with the request: done only if the request itself is done, not a step on the way; otherwise go on, or say cant with what is missing", "I could not see that it is done."
+            self.unseen = (f"the page says now: {_q(told[:200])}. " if told else "") + ("the screen is just as it was before your lines. " if back else "") + "you wrote done before you saw this STATE. Compare it with the request: done only if the request itself is done, not a step on the way; otherwise go on, or say cant with what is missing", "I could not see that it is done."
             return None, state
         cut = False
         # Words that were there before the lines ran prove nothing.
@@ -1080,6 +1125,8 @@ class Core:
                 self.unseen = "not so after 3 seconds", f"\"{line.text}\" " + ("is still there." if line.gone else "did not show.")
                 return None, state
         words = line.text if line.verb == "done" else ""
+        if words and self.failed == "scroll" and "is nowhere on this page" in self.problem:
+            self.problem = ""  # "is there a review about breakfast?": not finding it is the answer
         if self.problem and words:  # the answer to a question, and what went wrong on the way
             return Outcome("done", f"{words} But one step did not work: {self.problem[:300]}"), state
         if self.problem:

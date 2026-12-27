@@ -724,6 +724,17 @@ public final class Executor {
             }
         }
 
+        /// The same for a box of a web page that does not count line breaks:
+        /// places are given and come back as places in its text.
+        static func ofPage(_ node: AXNode) -> (field: AXTextField, skewed: Bool) {
+            var field = AXTextField(node)
+            guard let places = node.places, !places.same else { return (field, false) }
+            let read = field.readRange, set = field.setRange
+            field.readRange = { read().flatMap(places.inText) }
+            field.setRange = { r in places.inBox(r).map(set) ?? false }
+            return (field, true)
+        }
+
         init(isSecure: Bool = false, readValue: @escaping () -> String?, isSettable: @escaping (String) -> Bool,
              set: @escaping (String, String) -> Bool, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] })
         {
