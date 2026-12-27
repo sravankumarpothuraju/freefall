@@ -167,9 +167,11 @@ def voice_allowed(cmd, verdict, app="", receiver=None):
     return cmd.verb in {"click", "el_press"}
 
 
-_MIC_OFF = re.compile(
+_MIC_OFF_ONCE = (
     r"(?:(?:hey|ok|okay|fine|please|now|no|freefall|free fall) )*(?:stop listening(?: please)?|(?:stop|turn off|close|mute) (?:the |my )?(?:mic|mike|microphone)|(?:mic|mike) off)"
 )
+# Said again and again when it did not work the first time.
+_MIC_OFF = re.compile(rf"{_MIC_OFF_ONCE}(?: {_MIC_OFF_ONCE})*(?: (?:please|now))?")
 
 
 def too_late(words):

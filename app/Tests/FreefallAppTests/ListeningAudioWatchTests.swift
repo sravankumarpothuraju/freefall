@@ -1456,7 +1456,7 @@ private let quietPCM = Data(count: 1920)
     hear(quiet, 330)
     #expect(!mic.removesEcho, "that app plays nothing that can be heard here")
     let louder = [Int16](repeating: 2400, count: 960).withUnsafeBytes { Data($0) }
-    for _ in 0..<30 { hear(loud, 0.2); hear(louder, 0.2) }  // a song moves, a fan does not
+    for _ in 0..<100 { hear(loud, 0.2); hear(louder, 0.2) }  // longer than anybody talks without a pause
     #expect(mic.removesEcho, "now it does")
     s.stopListening(resumeWake: false)
 }

@@ -188,10 +188,12 @@ public struct EchoWatch {
     /// How loud the room is by itself, once it was heard without music.
     private var room = 0.0
     private var loudHere: Double { max(Self.loud, room + 0.1) }  // 5 dB over it
-    private var quietHere: Double { max(Self.quiet, room + 0.03) }
+    private var quietHere: Double { max(Self.quiet, room + 0.05) }
     /// Music moves by more than this within three seconds; a fan does not.
     static let steady = 0.06  // 3 dB
     static let loudestRoom = 0.35
+    /// Somebody who talks pauses for a tenth of the time; a song does not.
+    static let longerThanTalk: TimeInterval = 30
 
     public init() {}
 
@@ -203,7 +205,7 @@ public struct EchoWatch {
                                 playing: () -> Set<UInt32>) -> Bool? {
         if !on || hears {
             recent.append((now, level))
-            recent.removeFirst(recent.firstIndex { now - $0.at <= 8 } ?? 0)
+            recent.removeFirst(recent.firstIndex { now - $0.at <= Self.longerThanTalk } ?? 0)
         }
         guard now - asked >= 1 || now < asked else { return nil }
         asked = now
@@ -238,7 +240,8 @@ public struct EchoWatch {
         var open = unknown ?? apps
         open.formIntersection(apps)
         let still = learnRoom()
-        if apps.isEmpty, let l = low(8, share: 0.25) { room = min(l, Self.loudestRoom) }
+        // Between words the room is heard. Slowly up, so music does not become the room.
+        if !still, let l = low(8, share: 0.1) { room = room == 0 ? min(l, 0.15) : min(l, room + 0.002) }
         if still || (low(2, share: 0.5) ?? 1) < quietHere {
             silent.formUnion(open)
             open = []
@@ -246,9 +249,9 @@ public struct EchoWatch {
         unknown = open
         // Twice in a row, so a short sound of an app does not count.
         cause = apps.intersection(last).subtracting(silent).subtracting(open)
-        if cause.isEmpty, !apps.isEmpty, (low(2, share: 0.5) ?? 0) >= loudHere, !open.isEmpty { cause = open }
-        // Louder for longer than people talk: a silent app is not silent any more.
-        if cause.isEmpty, !apps.isEmpty, (low(8, share: 0.25) ?? 0) >= loudHere { cause = apps }
+        if cause.isEmpty, !apps.isEmpty, (low(4, share: 0.1) ?? 0) >= loudHere, !open.isEmpty { cause = open }
+        // Loud without a pause: a silent app is not silent any more.
+        if cause.isEmpty, !apps.isEmpty, (low(Self.longerThanTalk, share: 0.1) ?? 0) >= loudHere { cause = apps }
         guard !cause.isEmpty else { return nil }
         heard = (low(1, share: 0.25) ?? 0) >= Self.loud ? apps : []
         return true

@@ -41,6 +41,35 @@ private func hear(_ w: inout EchoWatch, from: Double, seconds: Double, level: Do
         #expect(on)
     }
 
+    /// Dec 27: a request of 11 seconds was taken for the music of a remote
+    /// desktop that plays nothing. Then "stop mic" was not heard for a minute.
+    @Test func aLongRequestIsNotMusic() {
+        var w = EchoWatch(), on = false
+        func talk(_ from: Double, _ seconds: Double) {
+            for i in 0..<Int(seconds * 25) {
+                let now = from + Double(i) * 0.04
+                // Words of 0.8 s with 0.2 s between them, in a room that is not quiet.
+                let word = now.truncatingRemainder(dividingBy: 1) < 0.8
+                let l = (word ? 0.55 : 0.07) + 0.02 * sin(now * 41)
+                if let next = w.change(level: l, now: now, on: on, idle: true, hears: true, playing: { [7] }) { on = next }
+                #expect(!on)
+            }
+        }
+        talk(0, 3)  // at once, when nothing is known about the room or the app
+        hear(&w, from: 3, seconds: 10, level: 0.07, moves: 0.03, on: &on, playing: [7])
+        talk(13, 25)
+        hear(&w, from: 38, seconds: 5, level: 0.07, moves: 0.03, on: &on, playing: [7])
+        #expect(!on)
+    }
+
+    @Test func anAppThatWasSilentCanStartToPlay() {
+        var w = EchoWatch(), on = false
+        hear(&w, from: 0, seconds: 20, level: 0.07, moves: 0.03, on: &on, playing: [7])
+        #expect(!on)
+        hear(&w, from: 20, seconds: 40, level: 0.45, moves: 0.15, on: &on, playing: [7])
+        #expect(on)
+    }
+
     @Test func aFanIsNotMusic() {
         var w = EchoWatch(), on = false
         hear(&w, from: 0, seconds: 8, level: 0.12, on: &on, playing: [7])

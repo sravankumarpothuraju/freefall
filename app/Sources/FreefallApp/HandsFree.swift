@@ -348,7 +348,12 @@ extension AppState {
         }
         if mic.removesEcho != (musicPlays && !byItself) { mic.removeEcho(musicPlays && !byItself) }
         // A task can still be stopped by voice.
-        if musicPlays && byItself && current == nil {
+        let deaf = musicPlays && byItself && current == nil
+        if handsFree && deaf != toldDeaf {  // never "Listening" when it is not
+            overlay.model.transcript(deaf ? "Music is playing. Type, or pause it." : "Listening. What should I do?")
+        }
+        toldDeaf = deaf && handsFree
+        if deaf {
             dropWake()
             return
         }

@@ -255,3 +255,13 @@ def test_a_checker_that_never_answers_is_said_once():
         assert "safety checker" in s.emit.await_args.kwargs["text"]
 
     asyncio.run(run())
+
+
+def test_mic_off_said_again_and_again():
+    """Dec 27: "I told stop mic multiple times but it did not stop"."""
+    from freefall.server.spoken import mic_off
+
+    assert mic_off("stop mic stop mic stop the mic")
+    assert mic_off("please stop mic now stop mic")
+    assert not mic_off("stop mic and open notes")
+    assert not mic_off("open notes stop mic")

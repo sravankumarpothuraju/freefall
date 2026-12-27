@@ -404,6 +404,8 @@ final class AppState: ObservableObject {
     var echoWatch = EchoWatch()
     /// Another app's music can be heard: only typed requests, or the user's own click or key.
     @Published var musicPlays = false
+    /// The pill says that nothing is heard because of it.
+    var toldDeaf = false
     var micSharedChecked = -Double.infinity
     var micByHand = false  // the mic button was clicked: the user wants to be heard, also in a call
     @Published var supportsWake = false
