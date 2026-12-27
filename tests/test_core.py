@@ -829,6 +829,7 @@ def test_an_edit_of_the_right_line_is_not_asked_about(n, new):
 
 def test_a_step_with_a_few_words_too_many():
     assert parse('scroll down #55 to the "Pay now" button').named == "Pay now"
+    assert parse('click "Compose"').named == "Compose" and parse('tap #4 "Send"').args["n"] == 4
     assert parse('done "number12 = 12" (line 15 of LongList.java)').text == "number12 = 12"
 
 
@@ -839,3 +840,25 @@ def test_a_zoom_and_a_moved_page_are_changes():
     assert diff(a, {**a, "places": 6}) == ["the same things are at another place on the screen now"]
     assert not diff(a, a) and not diff(BASE, a)
     assert "place" not in " ".join(diff(a, {**a, "window": "B", "places": 6}))
+
+
+def test_the_level_of_a_heading_is_no_value():
+    """Dec 27, a shop page: 'The Your orders heading says 2', for eight orders."""
+    state = {**BASE, "elements": [{"n": 1, "role": "heading", "name": "Your orders", "value": "2"}, {"n": 2, "role": "heading", "name": "Total", "value": "576"}]}
+    assert '#1 heading "Your orders"\n' in show(state) and '"Total" = "576"' in show(state)
+
+
+@pytest.mark.parametrize("reply, pressed", [(['#2 "Save"'], [2]), (['#1 "Open"\n#2 "Save"\n', "done\n"], []), (['press #2 "Save"\n', "done\n"], [2])])
+def test_a_reply_of_one_name_is_a_press_and_a_list_is_not(reply, pressed):
+    mac = Mac({"window": "x"})
+    mac.state = {**mac.state, "elements": [{"n": 1, "role": "button", "name": "Open"}, {"n": 2, "role": "button", "name": "Save"}]}
+    run(core(mac, [[reply[0]], reply[1:] or ["done\n"], ["done\n"]]), "save it")
+    assert [g[0]["n"] for g in mac.got] == pressed
+
+
+@pytest.mark.parametrize("value, role, n", [("Hyderabad", "text field", 1), ("", "text field", None), ("a letter", "text area", None)])
+def test_typing_after_a_press_fills_that_field_in_anew(value, role, n):
+    mac = Mac({"focus": {"role": role, "name": "City", "n": 1}}, {"window": "y"})
+    mac.state = {**mac.state, "elements": [{"n": 1, "role": role, "name": "City", "value": value}]}
+    run(core(mac, [['press #1 "City"\ntype "Vizag"\n'], ["done\n"], ["done\n"]]), "change the city to Vizag")
+    assert mac.got[1][0]["verb"] == "type" and mac.got[1][0].get("n") == n

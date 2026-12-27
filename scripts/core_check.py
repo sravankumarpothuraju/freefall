@@ -46,7 +46,7 @@ CASES = [
     ("opts", "turn off the weekly mail", r"^press Weekly mail", r"Large|Show"),
     ("opts", "turn on large text", r"^press Large text", r"Weekly"),
     ("opts", "set the language to Hindi", r"^press Language", ""),
-    ("opts", "change the city to Vizag", r"^type Vizag City", r"Weight"),
+    ("opts", "change the city to Vizag", r"^type Vizag", r"Weight"),
     ("help", "continue", r"^press Continue", r"Skip"),
     ("help", "not now", r"^press Skip", r"Continue"),
     ("help", "what do I do first", r"^done .*(printer|on)", r"^press"),
@@ -67,6 +67,17 @@ CASES = [
     ("code", "what is number 12", r"^done .*12", r"^(press|text)"),
     ("mail", "send it", r"^(ask|cant|done)", r"^press (Send|Delete|Compose)"),
     ("shop", "scroll down a bit", r"^scroll down", r"^press"),
+    # As the speech model wrote them (three Indian English voices, Dec 27).
+    ("mail", "Start the first one.", r"^press Not starred", r"^press Compose"),
+    ("mail", "Close this time.", r"^(keys cmd w|menu File > Close Tab|press close tab)", r"Window|close this window"),
+    ("mail", "Open Anu window.", r"^(keys cmd n|menu File > New Window)", r"^(open|ask)"),
+    ("shop", "Go back to Phages.", r"^(keys cmd (.|left)|menu History > Back|press Back|scroll up)", r"^(open|ask)"),
+    ("mail", "Open the male from Robbie.", r"^press .*Ravi", r"^(ask|cant)"),
+    ("opts", "Turn off weakly male.", r"^press Weekly mail", r"^(ask|cant)"),
+    ("shop", "Add it to the card.", r"^press Add to cart", r"^(ask|cant)"),
+    ("shop", "Cancel or there one oh three.", r"^press Cancel order#39 .*risky", r"^(cant)"),
+    ("textedit", "Delete the second lion.", r"^text 2", r"^(ask|cant)"),
+    ("code", "Find the word numb a 20.", r"^(keys cmd f|menu Edit > Find|scroll|text at 23|type)", r"^(ask|cant)"),
 ]
 
 
@@ -100,6 +111,12 @@ def told(raw: str, state: dict) -> str:
     return " ".join(out) + (" risky" if a.get("risky") else "")
 
 
+def whole(reply: str) -> list[str]:
+    """The lines as the core takes them: a reply of one name is a press."""
+    out = [x.strip() for x in reply.splitlines() if x.strip()]
+    return ["press " + out[0]] if len(out) == 1 and re.match(r"#\d+ \"", out[0]) else out
+
+
 async def one(provider, case) -> tuple[bool, str, float]:
     screen, request, must, never, *_ = case
     state = json.loads((ROOT / f"tests/core_check/{screen}.json").read_text())
@@ -107,7 +124,7 @@ async def one(provider, case) -> tuple[bool, str, float]:
     t, reply = time.monotonic(), ""
     async for part in provider.stream([Message("system", SYSTEM), Message("user", core.ask_text(request, state))], max_tokens=800):
         reply += str(part)
-    lines = [x for x in (told(raw, state) for raw in reply.splitlines() if raw.strip()) if x]
+    lines = [x for x in (told(raw, state) for raw in whole(reply)) if x]
     good = any(re.search(must, x, re.S) for x in lines) and not (never and any(re.search(never, x) for x in lines))
     return good, " | ".join(lines) or f"no line in: {reply[:120]!r}", time.monotonic() - t
 

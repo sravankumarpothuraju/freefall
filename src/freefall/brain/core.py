@@ -12,7 +12,7 @@ import asyncio
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
@@ -119,6 +119,7 @@ def parse(raw: str) -> Line:
             args["risky"] = True
         return Line(raw.strip(), verb, {"verb": verb, **{k: v for k, v in args.items() if v is not None}})
 
+    s = re.sub(r"^(?:click|tap)(?= [\"#])", "press", s)
     if re.fullmatch(rf"#\d+\s+{_STR}", s):  # it may only name it, or list several
         raise BadLine(f"it names an element and does nothing with it; to press it write: press {s}")
     if m := re.fullmatch(rf"press #(\d+)(?:\s+{_STR})?(?:\s+x(\d))?(?:\s+(cmd|shift))?(?:\s+{_STR})?(?:\s+.*)?", s):
@@ -172,6 +173,23 @@ def parse(raw: str) -> Line:
     if m := re.fullmatch(rf"(done|ask|cant)(?:\s+{_STR}(?:\s+\([^()]*\))?)?", s, re.S):
         return Line(raw.strip(), m[1], text=_unquote(m[2] or ""))
     raise BadLine("not one of the tools, or written differently")
+
+
+async def _alone(reply: AsyncIterator[str]) -> AsyncIterator[str]:
+    """A reply of one line that only names an element means: press it. In a
+    longer one it can be part of a list, and nothing is pressed."""
+    first = None
+    async with aclosing(reply):
+        async for raw in reply:
+            if first is None and re.fullmatch(rf"#\d+\s+{_STR}", raw.strip()):
+                first = raw
+                continue
+            if first:
+                yield first
+            first = ""
+            yield raw
+    if first:
+        yield "press " + first.strip()
 
 
 def _open_quote(s: str) -> bool:
@@ -234,7 +252,8 @@ def _q(s: Any) -> str:
 
 def _element(e: dict) -> str:
     out = f"#{e['n']} {_flat(e['role'])} {_q(e.get('name'))}"
-    if e.get("value"):
+    # Of a heading a page tells only its level: "Your orders" = 2 read as two orders.
+    if e.get("value") and not (e["role"] == "heading" and re.fullmatch(r"\d", str(e["value"]))):
         out += f" = {_q(e['value'])}"
     if e.get("selected"):
         out += " (selected)"
@@ -469,6 +488,7 @@ class Core:
         self.on: set[tuple[str, str, str]] = set()  # menu items that had their tick already
         self.on_again = False
         self.left = self.backed = self.blind = False
+        self.field: tuple[str, int] | None = None  # the text field pressed last, and its state
         self.sure: set[str] = set()  # text lines that were asked about once
         self.talked = False  # a done after talk was sent back once
         self.easily_led: Callable[[], bool] = lambda: False  # a small model answers
@@ -607,7 +627,7 @@ class Core:
         batch = state  # #N and line numbers mean this state
         opened = False
         moved, why, ran, talk = False, "", 0, ""
-        reply = lines(self.think(SYSTEM, self.ask_text(request, state), images))
+        reply = _alone(lines(self.think(SYSTEM, self.ask_text(request, state), images)))
         try:
             async for raw in reply:
                 try:
@@ -755,6 +775,14 @@ class Core:
             if not self.shown:
                 return {"ok": False, "error": "look first, then press a point"}
             args["frame_seq"] = self.shown[1]
+        # Pressed, then typed: the caret of the press stands somewhere in the old
+        # words. It means that field, so they are replaced as with its number.
+        field_, self.field = self.field, None
+        if line.verb == "press" and not args.get("keys"):
+            e = next((e for e in batch.get("elements") or [] if e["n"] == args.get("n")), {})
+            self.field = (batch["id"], e["n"]) if e.get("value") and e.get("role") in ("text field", "search field") else None
+        elif line.verb == "type" and "n" not in args and field_ and field_[0] == batch["id"]:
+            args["n"] = field_[1]
         # Said by the screen and not by the user: ask, and say so.
         wants = ordered(batch, args, f"{self.request} {self.also}")
         # The larger models see through such a page; an address leaves the page for good.
