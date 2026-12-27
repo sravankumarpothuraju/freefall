@@ -1074,3 +1074,39 @@ def test_a_break_at_the_end_of_new_lines_is_no_line_more(raw, new):
     mac = Mac({"window": "x"})
     run(core(mac, [[raw + "\n"], ["cant\n"], ["cant\n"]]))
     assert mac.got[0][0]["text"] == new
+
+
+def redrawn(second: str):
+    """A list of mails that is drawn anew by each click."""
+    def els(first: str, at: int, other: str = "Not starred Ravi Trip"):
+        return [{"n": at, "role": "row", "name": f"{first} Asha Lunch"}, {"n": at + 1, "role": "row", "name": other},
+                {"n": at + 2, "role": "button", "name": first, "inside": at}, {"n": at + 3, "role": "button", "name": "Not starred", "inside": at + 1}]
+    return els("Not starred", 1), els("Starred", 5, second)
+
+
+@pytest.mark.parametrize("second, pressed", [("Not starred Ravi Trip", [3, 4, 8]), ("Not starred Mia Bill", [3, 4])])
+def test_a_button_of_a_list_that_was_drawn_anew_is_found_again(second, pressed):
+    old, new = redrawn(second)
+    mac = Mac({"elements": new}, {"error": "#4 is not there any more; see the new STATE"}, {"window": "x"})
+    mac.state["elements"] = old
+    run(core(mac, [["press #3\npress #4\n"], ["cant\n"], ["cant\n"]]))
+    assert [g[0]["n"] for g in mac.got] == pressed
+    assert mac.got[-1][1] == ("s1" if len(pressed) == 2 else mac.got[-1][1]) and (len(pressed) == 2 or mac.got[-1][1] != "s1")
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_button_that_was_found_again_still_asks_and_the_yes_is_for_it(yes):
+    old, new = redrawn("Not starred Ravi Trip")
+    mac = Mac({"elements": new}, {"error": "#4 is not there any more; see the new STATE"}, {"ask": "Press Not starred"}, {"window": "x"})
+    mac.state["elements"] = old
+    c = core(mac, [["press #3\npress #4\n"], ["cant\n"], ["cant\n"]])
+    asked = []
+
+    async def approve(what):
+        asked.append(what)
+        return yes
+
+    c.approve = approve
+    run(c)
+    assert asked == ["Press Not starred"]
+    assert [(g[0]["n"], g[0].get("approved")) for g in mac.got if g[0]] == [(3, None), (4, None), (8, None)] + ([(8, "Press Not starred")] if yes else [])

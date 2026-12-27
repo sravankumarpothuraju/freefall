@@ -33,6 +33,7 @@ NOTED = "you noted: "
 PAGES_TIME = 12.0
 WHOLE_SIGNS = 15_000  # of a page that is read as a whole
 KEPT, KEPT_LINES, KEPT_SIGNS = 3, 150, 2500  # screens that were left, and what is told of each
+GONE = "is not there any more"
 ONE_LINE = re.compile("one line only fits here|one command at a time")  # what the app says of a line break
 PAGES = 40  # scroll to "words": then it says how far it got
 WINDING = 5  # rounds plus failed steps: from here on an unseen "done" gets a second look
@@ -922,6 +923,11 @@ class Core:
             before = ((await self._step(None, None)) or {}).get("state")
         # The app looks for the words itself, once; only then page after page.
         got = await self.send(line, {**args, "text": line.named} if line.verb == "scroll" and line.named else args, batch)
+        # Many pages draw their list anew after each click: the same button of the
+        # same row is another one then. Nothing was pressed yet.
+        if got and "n" in args and GONE in (got.get("error") or "") and got.get("state") and (n := same_one(batch, got["state"], args["n"])):
+            args, batch = {**args, "n": n}, got["state"]  # also for the yes, if it asks
+            got = await self.send(line, args, batch)
         typed = args.get("text") or ""
         if line.verb == "type" and got and not got.get("ok") and ONE_LINE.search(got.get("error") or "") and typed.rstrip("\n") and typed.find("\n") == len(typed) - 1:
             # It takes one line, and the end of it means Return: as a step of its own.
@@ -1140,6 +1146,23 @@ def elsewhere(text: dict, args: dict) -> int | None:
         if n != a and want & only[n] and len(want & ws) > len(want & own) and len(want & ws) * 2 > len(ws):
             return n
     return None
+
+
+def same_one(old: dict, new: dict, n: int) -> int | None:
+    """The number in `new` of what was #n in `old`, if only one can be it: the
+    same role and words, in a row with the same words."""
+
+    def sign(e: dict, all_: dict[int, dict]) -> tuple:
+        row = all_.get(e.get("inside") or 0, {})
+        return e["role"], e.get("name"), e.get("value"), row.get("role"), row.get("name")
+
+    was, now = ({e["n"]: e for e in s.get("elements") or []} for s in (old, new))
+    if n not in was or old["app"] != new["app"] or old.get("layer") != new.get("layer"):
+        return None
+    want = sign(was[n], was)
+    before = [k for k, e in was.items() if sign(e, was) == want]
+    hits = [k for k, e in now.items() if sign(e, now) == want]
+    return hits[0] if len(before) == len(hits) == 1 and any(want[1:3]) else None
 
 
 def numbered_as(lines_: list[str], text: dict | None) -> list[str]:
