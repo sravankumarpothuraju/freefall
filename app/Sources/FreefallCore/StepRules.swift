@@ -435,6 +435,14 @@ public enum StepNames {
         return parts.isEmpty ? "" : " for \"\(parts.joined(separator: ", ").prefix(60))\""
     }
 
+    /// A field in a row: what stands in it, and its name. An empty cell of a
+    /// sheet has only its address, which says nothing.
+    public static func cell(_ name: String, _ value: String) -> String {
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if v.isEmpty { return name.range(of: #"^[A-Z]{1,3}\d+$"#, options: .regularExpression) == nil ? name : "" }
+        return name.isEmpty || name == v ? v : "\(name): \(v)"
+    }
+
     /// Where a slider should go: "70", or "70%" of its way. A slider that runs
     /// from 0 to 1 means a part of it by a larger number too.
     public static func place(_ text: String, min low: Double?, max high: Double?) -> Double? {

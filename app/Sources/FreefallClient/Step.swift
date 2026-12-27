@@ -21,7 +21,7 @@ final class CoreStepper {
             a.flatMap { x in b.map { CFEqual(x, $0) } } ?? (a == nil && b == nil)
         }
     }
-    private var woken: Set<pid_t> = []
+    private var woken: Set<pid_t> = [], roused: Set<CFHashCode> = []
     private var menuCache: [pid_t: (at: Date, items: [MenuItem])] = [:]
     private var nameCache: [pid_t: (at: Date, window: String, menus: [CoreMenu])] = [:]
     private var alive: () -> Bool = { true }  // only during run, on the executor queue
@@ -152,6 +152,17 @@ final class CoreStepper {
         root.set("AXEnhancedUserInterface", kCFBooleanTrue)
     }
 
+    /// Some apps draw what is in a window themselves and tell of it only after
+    /// somebody asked what the words in the middle are. Once for each window.
+    private func rouse(_ window: AXNode, _ root: AXNode) {
+        guard let f = window.frame, f.width > 200, f.height > 200, roused.insert(CFHash(window.element)).inserted,
+              let n = root.element(at: CGPoint(x: f.midX, y: f.midY)), n.role == "AXUnknown" else { return }
+        let was = root.focused?.role
+        _ = n.title; _ = n.value
+        let end = Date().addingTimeInterval(0.6)
+        while alive(), Date() < end, root.focused?.role == was { Thread.sleep(forTimeInterval: 0.03) }
+    }
+
     static func short(_ role: String, _ subrole: String) -> String {
         if role == "AXTextField", subrole == "AXSearchField" { return "search field" }
         if role == "AXRadioButton", subrole == "AXTabButton" { return "tab" }
@@ -167,13 +178,14 @@ final class CoreStepper {
     private static let rows: Set<String> = ["AXRow", "AXCell"]
 
     /// The words inside a row, for a row without a name of its own.
-    private func words(in n: AXNode, read: Read? = nil, limit: Int = 24) -> String {
+    private func words(in n: AXNode, read: Read? = nil, limit: Int = 36) -> String {
         var out: [String] = [], stack = [n], seen = 0
         while let x = stack.popLast(), seen < limit, out.count < 10, alive() {
             seen += 1
             guard let r = (seen == 1 ? read : nil) ?? Read(x), !ElementContext.isSecure(role: r.role, subrole: r.subrole) else { continue }
             if AXNode.textRoles.contains(r.role), Executor.mayBeSecure(x) { continue }
-            let own = r.role == "AXStaticText" || r.role == "AXTextField" ? (x.value ?? r.name) : r.name
+            let own = r.role == "AXStaticText" || r.role == "AXTextField" ? (x.value ?? r.name)
+                : r.role == "AXTextArea" || (r.role == "AXCell" && r.children.isEmpty) ? StepNames.cell(r.name, x.value ?? "") : r.name
             if !own.isEmpty, !out.contains(own) { out.append(String(own.prefix(80))) }
             stack.append(contentsOf: r.children.reversed())
         }
@@ -192,16 +204,20 @@ final class CoreStepper {
             return (String(v.prefix(most)).components(separatedBy: "\n"), v.utf16.count > most && v.count > most)
         }
         // The largest page, else the largest panel that scrolls.
-        var pages: [(AXNode, CGFloat)] = [], panels = pages, search = [window], seen = 0
+        // A sheet has no panel around it.
+        var pages: [(AXNode, CGFloat)] = [], panels = pages, tables = pages, search = [window], seen = 0
+        let sight = window.frame ?? .infinite
         while let n = search.popLast(), seen < 700, Date() < end, alive() {
             seen += 1
             guard let r = Read(n) else { continue }
             let size = r.frame.map { $0.width * $0.height } ?? 0
             if r.role == "AXWebArea" { pages.append((n, size)); continue }
             if r.role == "AXScrollArea" { panels.append((n, size)) }
+            if r.role == "AXTable", let f = r.frame?.intersection(sight), !f.isNull { tables.append((n, f.width * f.height)) }
             if r.role != "AXRow" { search.append(contentsOf: r.children.prefix(80).reversed()) }
         }
-        guard let from = pages.max(by: { $0.1 < $1.1 })?.0 ?? panels.max(by: { $0.1 < $1.1 })?.0 else { return ([], false) }
+        if let s = root.focused?.sheet, let f = s.frame?.intersection(sight), !f.isNull { tables.append((s, f.width * f.height)) }
+        guard let from = pages.max(by: { $0.1 < $1.1 })?.0 ?? (panels + tables).max(by: { $0.1 < $1.1 })?.0 else { return ([], false) }
         var out: [String] = [], count = 0, last = -1, stack = [(from, 0)], groups = 0
         func add(_ s: String, _ group: Int) {
             let t = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -266,6 +282,7 @@ final class CoreStepper {
             return (state, nil)
         }
         wake(root, pid)
+        if let window { rouse(window, root) }
 
         let focus = root.focused
         var lines: StepLines?
@@ -274,6 +291,7 @@ final class CoreStepper {
             let isText = AXNode.textRoles.contains(r.role)
             state.focus = CoreElement(n: 0, role: secure && isText ? "password field" : Self.short(r.role, r.subrole),
                                       name: secure && isText ? "" : r.name)
+            if let cell = focus.cell { state.focus = CoreElement(n: 0, role: "cell", name: words(in: cell)) }
             if isText, !secure, let v = focus.value, v.utf16.count < 4_000_000 {
                 let sel = Executor.AXTextField.ofPage(focus).field.readRange() ?? NSRange(location: 0, length: 0)
                 let l = StepLines(v)
@@ -298,6 +316,10 @@ final class CoreStepper {
             walk(top.node, bounds: nil, dialog: top.layer != "menu", focus: focus, into: &state, nodes: &nodes)
         } else if let window {
             walk(window, bounds: window.frame, dialog: false, focus: focus, into: &state, nodes: &nodes)
+            // The sheet in use can hang from its cell before the window tells of it.
+            if let sheet = focus?.sheet, !nodes.values.contains(where: { Self.rows.contains($0.role) }) {
+                walk(sheet, bounds: window.frame, dialog: false, focus: focus, into: &state, nodes: &nodes)
+            }
         }
         if state.elements.count < 4, state.text == nil, state.layer == nil { state.thin = true }
         if let s = window?.attr(kAXDocumentAttribute) as? String, s.hasPrefix("http") { state.page = s }
@@ -1887,6 +1909,28 @@ final class CoreStepper {
 
     // MARK: typing and text
 
+    /// Cells side by side and rows below each other, as a hand fills them.
+    private func fill(_ text: String, root: AXNode, app: String, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
+        let rows = text.trimmingCharacters(in: .newlines).components(separatedBy: "\n").map { $0.components(separatedBy: "\t") }
+        guard rows.reduce(0, { $0 + $1.count }) <= 200 else { throw Refused.failed("at most 200 cells at once") }
+        try gate("Type \"\(text.prefix(60))\" in \(app)", false)
+        try go()
+        for row in rows {
+            for (i, part) in row.enumerated() {
+                guard alive(), let at = root.focused, at.cell != nil || at.role == "AXCell" else { throw Refused.failed("the focus left the cells; look at what is filled in") }
+                if !part.isEmpty {
+                    let out = executor.execute(.type(text: part), mapping: nil, stillAimed: alive)
+                    guard out.ok else { throw Refused.failed(out.error ?? "typing failed") }
+                    try pause(0.03)
+                }
+                // Return goes back under the cell where the row began.
+                _ = executor.execute(.press(keys: [i < row.count - 1 ? "tab" : "return"]), mapping: nil, stillAimed: alive)
+                try pause(0.06)
+            }
+        }
+        return true
+    }
+
     private func type(_ text: String, root: AXNode, pid: pid_t, risky: CoreLine, app: String, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {
         guard let f = root.focused, let r = Read(f) else {
             throw Refused.failed("nothing has focus, so nothing was typed")
@@ -1894,10 +1938,13 @@ final class CoreStepper {
         let isText = AXNode.textRoles.contains(r.role)
         // Lists and popups filter as you type. A bare page or button would run shortcuts.
         let filters: Set<String> = ["AXList", "AXTable", "AXOutline", "AXMenu", "AXBrowser", "AXRow", "AXCell", "AXTree"]
-        guard isText || filters.contains(r.role) || (f.isSettable(kAXSelectedTextAttribute)) else {
+        guard isText || filters.contains(r.role) || f.cell != nil || (f.isSettable(kAXSelectedTextAttribute)) else {
             throw Refused.failed("the focus is on a \(Self.short(r.role, r.subrole)), not a text field, so nothing was typed")
         }
         if f.isSecure, isText { throw Refused.failed("that is a password field; the user must type it") }
+        if !isText, r.role == "AXCell" || f.cell != nil, text.contains(where: { "\t\n".contains($0) }) {
+            return try fill(text, root: root, app: app, gate: gate, go: go)
+        }
         let many = text.contains("\n")
         if many, r.role != "AXTextArea" { throw Refused.failed("one line only fits here; use keys \"return\" after it") }
         if many, StepRisk.isTerminal(app: app, focus: r.name) { throw Refused.failed("one command at a time in a terminal") }

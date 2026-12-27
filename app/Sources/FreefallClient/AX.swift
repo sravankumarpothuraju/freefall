@@ -131,6 +131,20 @@ public struct AXNode: CustomStringConvertible {
         return nil
     }
 
+    /// The cell of a sheet this is the inside of.
+    var cell: AXNode? {
+        guard role == "AXGroup", let p = parent, p.role == "AXCell" else { return nil }
+        return p
+    }
+
+    /// The sheet or table this is a cell of.
+    var sheet: AXNode? {
+        guard role == "AXCell" || cell != nil else { return nil }
+        var at = parent
+        for _ in 0..<6 { guard let n = at else { return nil }; if n.role == "AXTable" { return n }; at = n.parent }
+        return nil
+    }
+
     /// The list row this is, or is in.
     var row: AXNode? {
         var at: AXNode? = self

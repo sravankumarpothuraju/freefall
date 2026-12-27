@@ -289,3 +289,8 @@ import Testing
     #expect(StepNames.whose(["Select Hema", "Hema", "Viewer", "40", "✎", "🗑"], besides: "🗑") == " for \"Hema, Viewer\"")
     #expect(StepNames.whose(["Delete"], besides: "Delete") == "" && StepNames.whose(["Buy milk", "Delete"], besides: "Delete") == " for \"Buy milk\"")
 }
+
+@Test func aCellOfASheetShowsItsContent() {
+    #expect(StepNames.cell("A3", "Food") == "A3: Food" && StepNames.cell("B12", "") == "" && StepNames.cell("Notes", " ") == "Notes")
+    #expect(StepNames.cell("", "430") == "430")
+}
