@@ -218,6 +218,9 @@ public struct AXNode: CustomStringConvertible {
         return nil
     }
 
+    /// What a scroll area shows, for one that lists no children.
+    var contents: [AXNode] { (attr(kAXContentsAttribute) as? [AXUIElement] ?? []).map(AXNode.init) }
+
     /// The tree, table or list this is in.
     var list: AXNode? {
         var at = parent

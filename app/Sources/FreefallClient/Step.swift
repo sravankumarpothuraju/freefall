@@ -105,6 +105,11 @@ final class CoreStepper {
             selected = (v[7] as? Bool) ?? false
             frame = CoreStepper.frame(v[8], v[9])
             children = ((v[10] as? [AXUIElement]) ?? []).map(AXNode.init)
+            // The columns of an Open or Save window call themselves empty and
+            // name what they hold elsewhere.
+            if role == "AXScrollArea", children.isEmpty { children = n.contents }
+            // The choices of a list in a web page have their words only as a value.
+            if role == "AXMenuItem", name.isEmpty { title = n.value ?? "" }
         }
 
         var name: String {
@@ -253,6 +258,44 @@ final class CoreStepper {
         return (state, nil)
     }
 
+    /// A line in a column that is scrolled away: moves the columns until it shows.
+    private func reveal(_ line: AXNode) {
+        var at = line.parent, column: AXNode?
+        for _ in 0..<4 { if at?.role == "AXScrollArea" { column = at; break }; at = at?.parent }
+        guard let column, let c = column.frame, let view = column.parent, view.role == "AXScrollArea", let v = view.frame,
+              c.minX < v.minX - 2 || c.maxX > v.maxX + 2, let bar = view.node(kAXHorizontalScrollBarAttribute) else { return }
+        let places = view.children.filter { $0.role == "AXScrollArea" }.compactMap(\.frame)
+        guard let from = places.map(\.minX).min(), let to = places.map(\.maxX).max(), to - from > v.width else { return }
+        let want = min(max((c.midX - from - v.width / 2) / (to - from - v.width), 0), 1)
+        guard bar.set(kAXValueAttribute, NSNumber(value: Double(want))) else { return }
+        let end = Date().addingTimeInterval(0.5)
+        while alive(), Date() < end, let now = column.frame, now.minX < v.minX - 2 || now.maxX > v.maxX + 2 { Thread.sleep(forTimeInterval: 0.02) }
+    }
+
+    /// The lists of a web page take the choice when it is pressed, but stay
+    /// open. Escape closes them and keeps it; Return would take the line that
+    /// is lit on the screen, which can be another one. The field then says
+    /// what it holds, and only that counts.
+    private func finish(_ item: AXNode, _ root: AXNode) throws {
+        guard let field = item.parent?.parent, field.role == "AXPopUpButton", let want = Read(item)?.name, !want.isEmpty else { return }
+        func open() -> Bool { root.focused?.role == "AXMenuItem" }
+        func wait(_ s: Double, while busy: () -> Bool) {
+            let end = Date().addingTimeInterval(s)
+            while alive(), busy(), Date() < end { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        wait(0.15, while: open)
+        guard alive(), open() else { return }  // most lists close by themselves
+        for _ in 0..<3 where alive() && open() {
+            let out = executor.execute(.press(keys: ["escape"]), mapping: nil, confirmed: false, stillAimed: { [self] in alive() && open() })
+            if !out.ok, open() { throw Refused.failed(out.error ?? "the list stays open") }
+            wait(0.4, while: open)
+        }
+        func plain(_ s: String?) -> String { (s ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        wait(0.5) { !plain(field.value).hasPrefix(want) }
+        let now = plain(field.value)
+        if alive(), !now.isEmpty, !now.hasPrefix(want) { throw Refused.failed("the list shows \"\(now.prefix(80))\" now, not \"\(want)\"") }
+    }
+
     /// The open submenu of an open menu, as deep as it goes.
     private static func innermost(_ menu: AXNode) -> AXNode {
         var m = menu
@@ -294,17 +337,48 @@ final class CoreStepper {
         }
     }
 
+    private func goesOn(_ places: [(k: Int, frame: CGRect)], _ panes: [(frame: CGRect, up: Bool, down: Bool)], _ page: (up: Bool, down: Bool), _ state: inout CoreState) {
+        var up: [Int] = [], down: [Int] = []
+        for p in panes where p.up || p.down {
+            let mine = places.filter { p.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+                // A list inside this pane has its own bar.
+                .filter { e in !panes.contains { $0.frame != p.frame && p.frame.contains($0.frame) && $0.frame.contains(CGPoint(x: e.frame.midX, y: e.frame.midY)) } }
+            if p.up, let k = mine.min(by: { $0.frame.minY < $1.frame.minY })?.k { up.append(k) }
+            if p.down, let k = mine.max(by: { $0.frame.maxY < $1.frame.maxY })?.k { down.append(k) }
+        }
+        if panes.allSatisfy({ !$0.up && !$0.down }) {  // a page without a bar of its own
+            if page.up { up.append(0) }
+            if page.down { down.append(0) }
+        }
+        state.above = up.isEmpty ? nil : up
+        state.below = down.isEmpty ? nil : down
+    }
+
     private func walk(_ start: AXNode, bounds: CGRect?, dialog: Bool, focus: AXNode?, into state: inout CoreState,
                       nodes: inout [Int: (node: AXNode, role: String, name: String, inDialog: Bool)]) {
         var stack: [(AXNode, String, Bool)] = [(start, "", dialog)]
         var seen = 0
         let deadline = Date().addingTimeInterval(0.7)
+        // Where a list or the page goes on out of sight: nobody can ask for what they do not know of.
+        var places: [(k: Int, frame: CGRect)] = [], panes: [(frame: CGRect, up: Bool, down: Bool)] = [], page = (up: false, down: false)
+        defer { goesOn(places, panes, page, &state) }
         while let (n, near, inDialog) = stack.popLast() {
             guard alive() else { return }
-            if seen >= 3000 || state.elements.count >= 170 || Date() > deadline { state.more = true; break }
+            // A list of countries is longer than a screen, and every choice counts.
+            if seen >= 3000 || state.elements.count >= (state.layer == "menu" ? 400 : 170) || Date() > deadline { state.more = true; break }
             seen += 1
             guard let r = Read(n), !r.role.isEmpty else { continue }
-            if let f = r.frame, let b = bounds, f.width > 0, f.height > 0, !f.intersects(b) { continue }
+            if let f = r.frame, let b = bounds, f.width > 0, f.height > 0, !f.intersects(b) {
+                if f.height > 4, f.width > 4, f.minX < b.maxX, f.maxX > b.minX {
+                    if f.minY >= b.maxY { page.down = true } else if f.maxY <= b.minY { page.up = true }
+                }
+                continue
+            }
+            if r.role == "AXScrollArea", let f = r.frame, f.height > 90, panes.count < 12, let v = (n.node(kAXVerticalScrollBarAttribute)?.attr(kAXValueAttribute) as? NSNumber)?.doubleValue {
+                panes.append((f, v > 0.01, v < 0.99))
+            }
+            let first = state.elements.count
+            defer { if state.elements.count > first, let f = r.frame { places.append((first + 1, f)) } }
             if ElementContext.isSecure(role: r.role, subrole: r.subrole) {
                 let k = state.elements.count + 1
                 state.elements.append(CoreElement(n: k, role: "password field", name: ""))
@@ -328,6 +402,13 @@ final class CoreStepper {
                     down = r.role == "AXHeading" && name.isEmpty
                 case "AXRow", "AXCell":
                     if name.isEmpty { name = words(in: n, read: r) }
+                case "AXTextField" where focus.map({ CFEqual($0.element, n.element) }) != true && n.actions.contains("AXOpen"):
+                    // The name of a file or folder in columns or icons: a thing to choose, not a place to write in.
+                    guard let v = n.value, !v.isEmpty, let whole = n.parent, whole.role == "AXGroup" else { break }
+                    let k = state.elements.count + 1
+                    state.elements.append(CoreElement(n: k, role: "row", name: String(v.prefix(120)), selected: r.selected ? true : nil))
+                    nodes[k] = (whole, "AXGroup", v, nowDialog)
+                    continue
                 case _ where AXNode.textRoles.contains(r.role):
                     // The focused text is in `text`, with its lines.
                     if focus.map({ CFEqual($0.element, n.element) }) != true, !Executor.mayBeSecure(n), let v = n.value, !v.isEmpty {
@@ -336,7 +417,8 @@ final class CoreStepper {
                     down = false
                 case "AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXSlider", "AXPopUpButton", "AXIncrementor":
                     value = n.value.map { String($0.prefix(60)) }
-                    if value == "1", r.role != "AXSlider", r.role != "AXIncrementor" { value = "on" } else if value == "0", r.role != "AXSlider", r.role != "AXIncrementor" { value = nil }
+                    // On and off, but a list that shows "1" shows a 1.
+                    if !["AXSlider", "AXIncrementor", "AXPopUpButton"].contains(r.role) { value = value == "1" ? "on" : value == "0" ? nil : value }
                 default: break
                 }
                 if r.subrole == "AXCloseButton" { name = "close this window" }
@@ -358,6 +440,14 @@ final class CoreStepper {
             if kids.count > 60 {
                 for a in ["AXVisibleRows", "AXVisibleChildren"] {
                     if let v = n.attr(a) as? [AXUIElement], !v.isEmpty { kids = v.map(AXNode.init); break }
+                }
+            }
+            // In a view with columns: those that show, and the last one. It is
+            // the folder they are in, wherever the view is scrolled to.
+            if r.role == "AXScrollArea", let f = r.frame, kids.count < 40, kids.contains(where: { $0.role == "AXScrollArea" }) {
+                let last = kids.last { $0.role == "AXScrollArea" && !($0.contents.first?.children.isEmpty ?? true) }
+                kids = kids.filter { k in
+                    k.role != "AXScrollArea" || k.frame.map { $0.intersection(f).width > 20 } ?? true || last.map { CFEqual($0.element, k.element) } == true
                 }
             }
             let inner = r.role == "AXWindow" || own.isEmpty ? near : own
@@ -700,7 +790,7 @@ final class CoreStepper {
                 if first(now) != first(own) { throw Refused.failed("#\(l.n!) changed to \"\(now.prefix(80))\"") }
             }
             let around = inDialog ? Self.dialogText(node) : ""
-            let content = AXNode.textRoles.contains(role) || (Self.rows.contains(role) || r.subrole == "AXTabButton") && !inDialog
+            let content = AXNode.textRoles.contains(role) || role == "AXGroup" || (Self.rows.contains(role) || r.subrole == "AXTabButton") && !inDialog
             let item = role == "AXMenuItem"
             // A web page's own words: a title with "delete" in it deletes nothing.
             let title = !inDialog && (["AXStaticText", "AXHeading"].contains(role) || role == "AXLink" && StepRisk.words(in: own).count > 4)
@@ -711,6 +801,7 @@ final class CoreStepper {
             try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,
                     clear: Self.isWayOut(own, around) || (item && StepRisk.harmless([own])) || ["done", "save", "hide", "show", "undo"].contains(StepNames.plain(own)))
             try go()
+            if role == "AXGroup" { reveal(node) }
             // With cmd or shift only a real click adds to what is selected.
             if let held = l.keys, !held.isEmpty { try click(node, root, pid, held: held); return true }
             if r.role.isEmpty == false, AXNode.textRoles.contains(r.role) {
@@ -729,7 +820,10 @@ final class CoreStepper {
             }
             // Icons in a list have a press too, but only a real double click opens them.
             if l.times == 2, !AXNode.pressRoles.contains(role), !item { try click(node, root, pid, times: 2); return true }
-            if node.actions.contains(kAXPressAction), node.press() { return true }
+            if node.actions.contains(kAXPressAction), node.press() {
+                if item { try finish(node, root) }
+                return true
+            }
             try click(node, root, pid, times: 1)
             return true
 
@@ -748,6 +842,11 @@ final class CoreStepper {
             // The pointer may rest on a list that is at its end, while they mean
             // the page beside it. Its scroll bar tells before anything moves.
             if p != middle, executor.ownWindowOnTop(at: middle, pid: pid), let under = root.elementOrDeepest(at: p), under.scrolls(up: sign > 0) == false { p = middle }
+            if let n = l.n {  // the list that holds this one
+                let node = try element(l.n, seen).0
+                guard let r = node.frame.map({ node.shown($0) }), r.height > 1, f.contains(CGPoint(x: r.midX, y: r.midY)) else { throw Refused.failed("#\(n) is not in sight") }
+                p = CGPoint(x: r.midX, y: r.midY)
+            }
             if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not scrolled: \(other) is at that point") }
             let steps = slow > 0 ? min(slow, 20) * 5 : 12
             for _ in 0..<steps {

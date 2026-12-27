@@ -120,6 +120,9 @@ public struct CoreState: Codable, Equatable, Sendable {
     public var layer_text: String?
     public var elements: [CoreElement]
     public var more: Bool?
+    /// A list goes on out of sight after (before) these elements; 0 is the page itself.
+    public var below: [Int]?
+    public var above: [Int]?
     public var menus: [CoreMenu]
     public var thin: Bool?
     /// The address of the page a browser has open, from the browser itself. For

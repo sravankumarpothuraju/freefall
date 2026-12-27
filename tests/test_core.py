@@ -367,7 +367,7 @@ def test_a_long_request_goes_on_while_it_gets_somewhere_and_a_circle_ends(pages,
 
     async def think(system, user, images):
         assert user.count("-> ") <= 41
-        yield "scroll down\n" + ("done\n" if at[0] == 29 and pages == 30 else "")
+        yield "done\n" if at[0] == 29 and pages == 30 else "scroll down\n"
 
     out = asyncio.run(Core(step, think, None).run("read it all"))
     assert out.status == status
@@ -459,7 +459,7 @@ def test_only_the_apps_a_request_may_mean_are_told():
 def test_a_press_moves_the_pointer_so_a_scroll_may_be_tried_again():
     """Dec 26, the chat window: the pointer was on a list, the model pressed the page, and its scroll was not sent."""
     mac = Mac({}, {}, {"window": "moved"})  # the press shows nothing either
-    c = core(mac, [["scroll down\n"], ["press #1\n"], ["scroll down\ndone"]])
+    c = core(mac, [["scroll down\n"], ["press #1\n"], ["scroll down\ndone"], ["done"]])
     assert run(c).status == "done" and [x[0]["verb"] for x in mac.got] == ["scroll", "press", "scroll"]
 
 
@@ -521,3 +521,45 @@ def test_keys_at_the_end_of_a_page_say_so():
     c = core(Mac({}), [['keys "cmd+up"\n'], ["done"]])
     run(c)
     assert "at that end already" in c.steps[0]
+
+
+def test_done_written_unseen_after_a_winding_way_is_looked_at_once():
+    """Dec 27: no country list on the page; the model typed "country" into the find bar and wrote done under it."""
+    way = [["scroll down\n"], ["press #1\n"], ["scroll up\n"], ["press #2\n"], ['keys "cmd+f"\ntype "country"\ndone']]
+    screens = [{"window": w} for w in "abcdef"]
+    c = core(Mac(*screens), [*way, ['cant "there is no country list here"']])
+    assert run(c).status == "cant" and "before you saw this STATE" in c.steps[-1]
+    c = core(Mac(*screens), [*way, ["done"]])
+    assert run(c).status == "done"  # asked once, never in a circle
+    c = core(Mac(*screens), [*way[:-1], ['keys "cmd+f"\ndone_if "f" appears'], ['cant "it is not here"']])
+    assert run(c).status == "cant"
+    # The usual way, also with one step that failed, costs no further call.
+    c = core(Mac({"error": "gone"}, {"window": "b"}), [["press #1\n"], ["press #2\ndone"]])
+    assert run(c).status == "done"
+
+
+def test_what_stood_behind_a_menu_is_not_new_when_it_closes():
+    """Dec 27, a list on a web page: the report named 61 buttons and cut the one field that had changed."""
+    page = {"id": "a", "app": "Web", "window": "Shop", "elements": [{"n": i, "role": "button", "name": f"b{i}"} for i in range(1, 40)] + [{"n": 40, "role": "popup", "name": "Country", "value": "Peru"}]}
+    menu = {**page, "layer": "menu", "elements": [{"n": 1, "role": "menu item", "name": "India"}]}
+    after = {**page, "elements": [*page["elements"][:-1], {"n": 40, "role": "popup", "name": "Country", "value": "India"}]}
+    assert not any("gone" in x for x in diff(page, menu)) and any("India" in x for x in diff(page, menu))
+    assert diff(menu, after, page) == ["the menu closed", '1 new: popup "Country" = India', '1 gone: popup "Country"']
+    assert diff(menu, page, page) == ["the menu closed"]
+    assert any("40 new" in x for x in diff(menu, {**after, "window": "Other"}, page))  # another page came
+
+
+def test_a_list_that_goes_on_says_so_and_can_be_scrolled_itself():
+    """Dec 27, System Settings: Keyboard was further down the list, and the model pressed what it could see."""
+    text = show({**BASE, "below": [2, 0], "above": [1]})
+    assert "OUT OF SIGHT below: more after #2 (scroll down #2), more of this page (scroll down)" in text
+    assert "OUT OF SIGHT above: more before #1 (scroll up #1)" in text
+    assert "OUT OF SIGHT" not in show(BASE)
+    assert parse("scroll down #2").args == {"verb": "scroll", "target": "down", "n": 2}
+    slow = parse("scroll down slowly #2").args
+    assert slow["n"] == 2 and slow["times"] and "n" not in parse("scroll up").args
+
+
+def test_a_menu_path_with_each_part_in_quotes():
+    assert parse('menu "View" > "Show Path Bar"').args["target"] == "View > Show Path Bar"
+    assert parse('menu "File > Save"').args["target"] == "File > Save"
