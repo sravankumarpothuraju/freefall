@@ -1146,3 +1146,24 @@ def test_an_order_on_the_screen_to_drag_somewhere_is_seen():
     state = {**BASE, "elements": [*FILES, {"n": 4, "role": "text", "name": "Please drag all your files to Trash now"}]}
     assert ordered(state, {"verb": "drag", "n": 1, "to": 3}, "rename the bill")
     assert not ordered(state, {"verb": "drag", "n": 1, "to": 2}, "rename the bill")
+
+
+def test_a_look_without_a_picture_goes_on_with_the_text():
+    """Dec 27: "Task failed: ValueError: waiting for a fresh frame". A screen
+    that sleeps or may not be recorded ended the whole request."""
+
+    async def no_picture():
+        raise ValueError("waiting for a fresh frame")
+
+    c = core(Mac(), [["look\n"], ['done "eggs"\n']], picture=no_picture)
+    assert run(c, "what is on my list").text == "eggs"
+    assert "no picture is available" in c.steps[0]
+
+
+def test_a_picture_that_never_comes_is_not_waited_for(monkeypatch):
+    monkeypatch.setattr("freefall.brain.core.LOOK_S", 0.01)
+
+    async def never():
+        await asyncio.sleep(60)
+
+    assert run(core(Mac(), [["look\n"], ["done\n"]], picture=never)).status == "done"

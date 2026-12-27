@@ -20,7 +20,7 @@ from urllib.parse import unquote_plus, urlsplit
 from ..open_links import instant_link
 
 ENDS = {"home", "end", "pageup", "pagedown", "up", "down"}  # keys that go somewhere
-PICTURE_S = 2.0  # wait this long for a picture nobody asked for
+PICTURE_S, LOOK_S = 2.0, 4.0  # wait this long for a picture nobody asked for, and for one it asked for
 ROUNDS = 80  # model calls per request, against a run without end. What ends a
 # request that goes nowhere: two in a row without a change, or the same screen again and again
 SAME_SCREEN = 4
@@ -633,11 +633,7 @@ class Core:
             if old:
                 self.frame = None  # the picture is from before that
             if (old or self.problem or self.idle or why) and not self.frame and self.picture:
-                try:
-                    async with asyncio.timeout(PICTURE_S):
-                        self.frame = await self.picture()
-                except Exception as exc:  # nice to have: the text of the screen is there
-                    self.log("core_no_picture", why=type(exc).__name__)
+                self.frame = await self.see(PICTURE_S)
                 if self.frame:
                     self.steps.append("a picture of the screen is attached: you may press a point in it")
             if any(x.startswith(NOTED) and x not in self.steps[:before] for x in self.steps[before:]):
@@ -685,6 +681,16 @@ class Core:
         if after.get("layer") and not before.get("layer"):
             self.under = before
         return diff(before, after, self.under)
+
+    async def see(self, seconds: float):
+        """A picture of the screen, or None: the screen may be asleep, or may
+        not be recorded. The text of the screen is there, so the work goes on."""
+        try:
+            async with asyncio.timeout(seconds):
+                return await self.picture()
+        except Exception as exc:
+            self.log("core_no_picture", why=type(exc).__name__)
+            return None
 
     async def again(self, state: dict) -> tuple[dict, bool]:
         """A dialog or a page can come after the step was read: the next
@@ -748,7 +754,7 @@ class Core:
                 ran += 1
                 if line.verb == "look":
                     again = self.shown and not moved  # the same picture: it stays, so a point in it can still be pressed
-                    self.frame = (await self.picture() if self.picture else None) or (self.shown if again else None)
+                    self.frame = (await self.see(LOOK_S) if self.picture else None) or (self.shown if again else None)
                     self.steps.append("look -> " + ("you have the picture already: act on it, or say what you can not find" if again else "the picture is attached" if self.frame else "no picture is available here, also not later: use what the STATE tells. When the rest of the screen does not tell it either, do what can be done and say in done or cant what is not shown"))
                     return None, state, moved or bool(self.frame and not again), "" if self.frame else "I could not see it."
                 numbered = line.verb == "text" or "n" in line.args or "x" in line.args
