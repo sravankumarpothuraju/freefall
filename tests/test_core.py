@@ -618,7 +618,7 @@ KEYS = {**BASE, "elements": [
     [
         (2, "2", 2), (2, "1", 1), (1, "12", None),  # a calculator: the key beside the one it meant
         (3, "gear", 3), (4, "Save button", 4), (8, "budget.txt", 8), (9, "blue", 9), (5, "save as", 5),
-        (5, "Save", None), (1, "Edit", None), (99, "Save", 99), (4, "", 4),
+        (5, "Save", None), (1, "Edit", None), (99, "Save", 4), (99, "Sa", None), (4, "", 4),
     ],
 )
 def test_a_press_is_for_the_name_it_carries(n, name, is_):
@@ -746,6 +746,7 @@ def test_a_press_without_a_number_is_looked_up():
     state = {**BASE, "elements": rows}
     line = parse('press "Save" x2')
     assert line.args["n"] == 0 and line.args["times"] == 2 and meant(state, 0, line.named) == (2, "")
+    assert meant(state, 118, "Save") == (2, "") and parse('#2 "Save"').args["n"] == 2 and parse('#2 "Save"').named == "Save"
     assert meant(state, 0, "Ravi") == (1, "") and "#3, #4" in meant(state, 0, "Edit")[1] and "nothing" in meant(state, 0, "Sa")[1]
 
 

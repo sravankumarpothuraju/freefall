@@ -1,0 +1,566 @@
+{
+"window": "Corner Shop - Google Chrome",
+"windows": [
+{
+"app": "Google Chrome",
+"title": "Corner Shop - Google Chrome",
+"rect": [
+0,
+0,
+0.8,
+0.95
+]
+}
+],
+"app": "Google Chrome",
+"below": [
+55
+],
+"saved": 1798355305.3791144,
+"focus": {
+"name": "Corner Shop",
+"role": "webarea",
+"n": 0
+},
+"menus": [
+{
+"title": "Chrome",
+"items": [
+"About Google Chrome",
+"Settings…",
+"Delete Browsing Data…",
+"Import Bookmarks and Settings…",
+"Services ▸",
+"Hide Google Chrome",
+"Hide Others",
+"Show All",
+"Warn Before Quitting (⌘Q)",
+"Quit Google Chrome"
+]
+},
+{
+"title": "File",
+"items": [
+"New Tab",
+"New Window",
+"New Incognito Window",
+"Reopen Closed Tab",
+"Open File…",
+"Open Location…",
+"Close Window",
+"Close All",
+"Close Tab",
+"Save Page As…",
+"Share ▸",
+"Print…",
+"Print Using System Dialog…"
+]
+},
+{
+"title": "Edit",
+"items": [
+"Undo",
+"Redo",
+"Cut",
+"Copy",
+"Paste",
+"Paste and Match Style",
+"Paste and Match Style",
+"Delete",
+"Select All",
+"Find ▸",
+"Writing Tools ▸",
+"Spelling and Grammar ▸",
+"Substitutions ▸",
+"Transformations ▸",
+"Speech ▸",
+"AutoFill ▸",
+"Start Dictation…",
+"Emoji & Symbols"
+]
+},
+{
+"title": "View",
+"items": [
+"Always Show Bookmarks Bar",
+"Always Show Toolbar in Full Screen",
+"Always Show Full URLs",
+"Always Show Google Lens Shortcut",
+"Always Show AI Mode",
+"Show Search Shortcuts",
+"Show Tabs Vertically",
+"Stop",
+"Reload This Page",
+"Force Reload This Page",
+"Enter Full Screen",
+"Enter Full Screen",
+"Actual Size",
+"Zoom In",
+"Zoom Out",
+"Cast…",
+"Developer ▸"
+]
+},
+{
+"title": "History",
+"items": [
+"Home",
+"Back",
+"Forward",
+"Recently Closed",
+"Corner Shop",
+"5 Tabs ▸",
+"Best action films since 2015",
+"Recently Visited",
+"Corner Shop",
+"Practice mail",
+"Step 2",
+"Bread recipe",
+"Hyderabad - Wikipedia",
+"Mail Room",
+"Hacker News",
+"Forum post",
+"Options",
+"Golconda diamonds - Wikipedia",
+"GitHub - spring-projects/spring…bsolute minimum fuss. · GitHub",
+"Y Combinator | Hacker News",
+"List of cities in India by population - Wikipedia",
+"Tirupati - Wikipedia",
+"Long Story",
+"Show Full History"
+]
+},
+{
+"title": "Bookmarks",
+"items": [
+"Open Bookmarks Manager",
+"Bookmark This Tab…",
+"Bookmark All Tabs…"
+]
+},
+{
+"title": "Profiles",
+"items": [
+"Your Chrome",
+"Edit…",
+"Add Profile…"
+]
+},
+{
+"title": "Tab",
+"items": [
+"New Tab to the Right",
+"Select Next Tab",
+"Select Previous Tab",
+"Duplicate Tab",
+"Duplicate Selected Tab",
+"Mute Site",
+"Mute Selected Site",
+"Pin Tab",
+"Pin Selected Tab",
+"Group Tab",
+"Group Selected Tab",
+"Close Other Tabs",
+"Close Tabs to the Right",
+"Move Tab to New Window",
+"Add Tab to New Split View",
+"Search Tabs…",
+"Paint Room",
+"Google Chrome Help",
+"Corner Shop",
+"Long Story",
+"Week 20",
+"Long Story",
+"Wide Plan",
+"Wide Plan",
+"Wide Plan",
+"Wide Plan",
+"Mail Room",
+"Mail Room",
+"Wide Plan",
+"Mail Room",
+"Corner Shop",
+"Long Story",
+"Corner Shop",
+"Mail Room",
+"Paint Room",
+"Long Story",
+"Folder 4",
+"Wide Plan",
+"Mail Room",
+"Mail Room",
+"Tirupati - Wikipedia",
+"Corner Shop",
+"Tirupati - Wikipedia",
+"Forum post",
+"Reddit - Prove your humanity",
+"Hacker News",
+"Nested map binding reserves spa… · spring-projects/spring-boot",
+"Hacker News",
+"Visakhapatnam - Wikipedia",
+"Options",
+"Tirupati - Wikipedia",
+"Sent - Practice mail",
+"New message",
+"Your December bill - Practice mail",
+"Hyderabad - Wikipedia",
+"Long Story",
+"Tirupati - Wikipedia",
+"Hyderabad - Wikipedia",
+"List of cities in India by population - Wikipedia",
+"Hacker News"
+]
+},
+{
+"title": "Window",
+"items": [
+"Minimize",
+"Minimize All",
+"Zoom",
+"Zoom All",
+"Fill",
+"Center",
+"Move & Resize ▸",
+"Full Screen Tile ▸",
+"Show As Tab",
+"Name Window…",
+"Downloads",
+"Extensions",
+"Task Manager",
+"Bring All to Front",
+"Arrange in Front",
+"Remove Window from Set",
+"Corner Shop"
+]
+},
+{
+"title": "Help",
+"items": [
+"Report an Issue…",
+"Google Chrome Help"
+]
+}
+],
+"elements": [
+{
+"n": 1,
+"name": "Back",
+"role": "button",
+"disabled": true
+},
+{
+"n": 2,
+"name": "Forward",
+"role": "button",
+"disabled": true
+},
+{
+"name": "Reload",
+"role": "button",
+"n": 3
+},
+{
+"value": "",
+"n": 4,
+"name": "File",
+"role": "popup"
+},
+{
+"value": "/practice/web/shop.html",
+"n": 5,
+"name": "Address and search bar",
+"role": "text field"
+},
+{
+"name": "Zoom: 110%",
+"role": "button",
+"n": 6
+},
+{
+"name": "Bookmark this tab",
+"role": "button",
+"n": 7
+},
+{
+"name": "You",
+"role": "button",
+"n": 8
+},
+{
+"value": "",
+"n": 9,
+"name": "Chrome",
+"role": "popup"
+},
+{
+"name": "Home",
+"role": "link",
+"n": 10
+},
+{
+"name": "Orders",
+"role": "link",
+"n": 11
+},
+{
+"name": "Help",
+"role": "link",
+"n": 12
+},
+{
+"name": "Cart",
+"role": "button",
+"n": 13
+},
+{
+"value": "1",
+"n": 14,
+"name": "Corner Shop",
+"role": "heading"
+},
+{
+"name": "Nothing yet",
+"role": "text",
+"n": 15
+},
+{
+"name": "Find",
+"role": "text",
+"n": 16
+},
+{
+"name": "Find",
+"role": "search field",
+"n": 17
+},
+{
+"value": "on",
+"n": 18,
+"name": "Details",
+"role": "tab",
+"selected": true
+},
+{
+"name": "Reviews",
+"role": "tab",
+"n": 19
+},
+{
+"name": "Delivery",
+"role": "tab",
+"n": 20
+},
+{
+"name": "Blue mug, 350 ml.",
+"role": "text",
+"n": 21
+},
+{
+"name": "Small",
+"role": "text",
+"n": 22
+},
+{
+"name": "Large",
+"role": "text",
+"n": 23
+},
+{
+"value": "",
+"n": 24,
+"name": "Colour: Blue",
+"role": "popup"
+},
+{
+"name": "Quantity",
+"role": "text",
+"n": 25
+},
+{
+"value": "1",
+"n": 26,
+"name": "Quantity",
+"role": "popup"
+},
+{
+"name": "Add to cart",
+"role": "button",
+"n": 27
+},
+{
+"name": "Country",
+"role": "text",
+"n": 28
+},
+{
+"value": "Afghanistan",
+"n": 29,
+"name": "Country",
+"role": "popup"
+},
+{
+"value": "2",
+"n": 30,
+"name": "Your orders",
+"role": "heading"
+},
+{
+"name": "Order 101",
+"role": "text",
+"n": 31
+},
+{
+"name": "View",
+"role": "button",
+"n": 32
+},
+{
+"name": "Cancel order",
+"role": "button",
+"n": 33
+},
+{
+"name": "Order 102",
+"role": "text",
+"n": 34
+},
+{
+"name": "View",
+"role": "button",
+"n": 35
+},
+{
+"name": "Cancel order",
+"role": "button",
+"n": 36
+},
+{
+"name": "Order 103",
+"role": "text",
+"n": 37
+},
+{
+"name": "View",
+"role": "button",
+"n": 38
+},
+{
+"name": "Cancel order",
+"role": "button",
+"n": 39
+},
+{
+"name": "Order 104",
+"role": "text",
+"n": 40
+},
+{
+"name": "View",
+"role": "button",
+"n": 41
+},
+{
+"name": "Cancel order",
+"role": "button",
+"n": 42
+},
+{
+"name": "Order 105",
+"role": "text",
+"n": 43
+},
+{
+"name": "View",
+"role": "button",
+"n": 44
+},
+{
+"name": "Cancel order",
+"role": "button",
+"n": 45
+},
+{
+"name": "Order 106",
+"role": "text",
+"n": 46
+},
+{
+"name": "View",
+"role": "button",
+"n": 47
+},
+{
+"name": "Cancel order",
+"role": "button",
+"n": 48
+},
+{
+"role": "text",
+"name": "Order 107",
+"n": 49
+},
+{
+"role": "button",
+"name": "View",
+"n": 50
+},
+{
+"role": "button",
+"name": "Cancel order",
+"n": 51
+},
+{
+"role": "text",
+"name": "Order 108",
+"n": 52
+},
+{
+"role": "button",
+"name": "View",
+"n": 53
+},
+{
+"role": "button",
+"name": "Cancel order",
+"n": 54
+},
+{
+"role": "button",
+"name": "Pay now",
+"n": 55
+},
+{
+"role": "button",
+"name": "Newsletter",
+"n": 56
+},
+{
+"value": "",
+"n": 57,
+"role": "popup",
+"name": "Tab search"
+},
+{
+"n": 127,
+"name": "New Tab",
+"role": "button"
+},
+{
+"n": 128,
+"name": "close this window",
+"role": "button"
+},
+{
+"n": 129,
+"name": "zoom this window",
+"role": "button"
+},
+{
+"n": 130,
+"name": "minimize this window",
+"role": "button"
+}
+],
+"id": "s1",
+"copies": 97
+}

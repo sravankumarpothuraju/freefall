@@ -1,0 +1,230 @@
+{
+"focus": {
+"n": 0,
+"name": "Edit field",
+"role": "unknown"
+},
+"menus": [
+{
+"title": "Calculator",
+"items": [
+"About Calculator",
+"Services ▸",
+"Hide Calculator",
+"Hide Others",
+"Show All",
+"Quit Calculator"
+]
+},
+{
+"title": "Edit",
+"items": [
+"Undo",
+"Redo",
+"Cut",
+"Copy",
+"Paste",
+"Delete",
+"Select All",
+"Writing Tools ▸",
+"AutoFill ▸"
+]
+},
+{
+"title": "View",
+"items": [
+"Basic",
+"Scientific",
+"Programmer",
+"Math Notes",
+"Convert",
+"RPN Mode",
+"Hide Thousands Separator",
+"Decimal Places ▸",
+"Show History",
+"Enter Full Screen"
+]
+},
+{
+"title": "Window",
+"items": [
+"Close",
+"Close All",
+"Minimize",
+"Minimize All",
+"Zoom",
+"Zoom All",
+"Fill",
+"Center",
+"Move & Resize ▸",
+"Full Screen Tile",
+"Bring All to Front",
+"Arrange in Front",
+"Remove Window from Set",
+"Always on Top"
+]
+},
+{
+"title": "Help",
+"items": [
+"Calculator Help"
+]
+}
+],
+"elements": [
+{
+"value": "8 × 73",
+"role": "text",
+"n": 1,
+"name": "Last Expression"
+},
+{
+"value": "584",
+"role": "text",
+"n": 2,
+"name": "Edit field"
+},
+{
+"n": 3,
+"name": "Delete",
+"role": "button"
+},
+{
+"n": 4,
+"name": "All Clear",
+"role": "button"
+},
+{
+"n": 5,
+"name": "Percent",
+"role": "button"
+},
+{
+"n": 6,
+"name": "Divide",
+"role": "button"
+},
+{
+"n": 7,
+"name": "7",
+"role": "button"
+},
+{
+"n": 8,
+"name": "8",
+"role": "button"
+},
+{
+"n": 9,
+"name": "9",
+"role": "button"
+},
+{
+"n": 10,
+"name": "Multiply",
+"role": "button"
+},
+{
+"n": 11,
+"name": "4",
+"role": "button"
+},
+{
+"n": 12,
+"name": "5",
+"role": "button"
+},
+{
+"n": 13,
+"name": "6",
+"role": "button"
+},
+{
+"n": 14,
+"name": "Subtract",
+"role": "button"
+},
+{
+"n": 15,
+"name": "1",
+"role": "button"
+},
+{
+"n": 16,
+"name": "2",
+"role": "button"
+},
+{
+"n": 17,
+"name": "3",
+"role": "button"
+},
+{
+"n": 18,
+"name": "Add",
+"role": "button"
+},
+{
+"n": 19,
+"name": "Change Sign",
+"role": "button"
+},
+{
+"n": 20,
+"name": "0",
+"role": "button"
+},
+{
+"n": 21,
+"name": "Point",
+"role": "button"
+},
+{
+"n": 22,
+"name": "Equals",
+"role": "button"
+},
+{
+"n": 23,
+"name": "Show Sidebar",
+"role": "button"
+},
+{
+"n": 24,
+"name": "Mode",
+"role": "button"
+},
+{
+"n": 25,
+"name": "close this window",
+"role": "button"
+},
+{
+"disabled": true,
+"role": "button",
+"n": 26,
+"name": "zoom this window"
+},
+{
+"n": 27,
+"name": "minimize this window",
+"role": "button"
+}
+],
+"id": "s9",
+"window": "Calculator",
+"copies": 97,
+"app": "Calculator",
+"windows": [
+{
+"app": "Calculator",
+"title": "Calculator",
+"rect": [
+0,
+0,
+0.8,
+0.95
+]
+}
+]
+}

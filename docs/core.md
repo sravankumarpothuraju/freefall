@@ -56,3 +56,7 @@ Background, Dry-run, Guide, shared apps, History replays, MCP clients, Live's ow
 page or document, above and below, and goes there in one step. When it can
 tell that they are nowhere on the page it says so. Only a list that loads
 its rows on the way is turned page by page, for 12 seconds at most.
+
+`scripts/core_check.py` asks a real model for its first step on 38 saved
+practice screens (tests/core_check). Run it after every change of the prompt
+or of what the state shows. Dec 27: Haiku 38 of 38, gemma4:12b 26 of 38.

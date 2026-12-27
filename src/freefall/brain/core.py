@@ -58,6 +58,7 @@ cant "short reason"          it is not possible
 
 Rules:
 - Do exactly what they asked, all of it, and nothing more.
+- A question whose answer is in the state gets one line: done "the answer". Press nothing for it.
 - In quotes write \\n for a new line and \\" for a quote. Keep the exact indentation of the code around it.
 - Write several lines at once only when you know what each leads to, for example a menu that opens a dialog, then type, then keys "return". If you must see the result first, stop after that line: you get the new state.
 - Choose the shortest sure way: a menu item of the state, or a shortcut you are sure of, before pressing through lists. Names in the state are exact; do not invent any.
@@ -118,6 +119,8 @@ def parse(raw: str) -> Line:
             args["risky"] = True
         return Line(raw.strip(), verb, {"verb": verb, **{k: v for k, v in args.items() if v is not None}})
 
+    if re.fullmatch(rf"#\d+\s+{_STR}", s):  # an element and nothing to do with it: press it
+        s = "press " + s
     if m := re.fullmatch(rf"press #(\d+)(?:\s+{_STR})?(?:\s+x(\d))?(?:\s+(cmd|shift))?(?:\s+{_STR})?(?:\s+.*)?", s):
         out = line("press", n=int(m[1]), times=int(m[3]) if m[3] else None, keys=[m[4]] if m[4] else None)
         out.named = _unquote(m[2] or m[5] or "")
@@ -894,13 +897,16 @@ def meant(state: dict, n: int, name: str) -> tuple[int, str]:
         return " ".join(_flat(s).casefold().strip(" .\u2026").split())
 
     want, all_ = words(name), state.get("elements") or []
-    if n == 0:  # written without a number
-        for hits in ([e["n"] for e in all_ if words(e.get("name")) == want],
-                     [e["n"] for e in all_ if e["role"] == "row" and f" {want} " in f" {words(e.get('name'))} "]):
+    if n == 0 or (want and all(e["n"] != n for e in all_)):  # written without a number, or with one that is none
+        for hits in ([e for e in all_ if words(e.get("name")) == want],
+                     [e for e in all_ if e["role"] == "row" and f" {want} " in f" {words(e.get('name'))} "]):
             if len(hits) == 1:
-                return hits[0], ""
+                return hits[0]["n"], ""
             if hits:
-                return n, f"{len(hits)} elements are named {_q(name)}: " + ", ".join(f"#{k}" for k in hits[:8]) + "; write the number"
+                # What can be pressed first, with the row it stands in.
+                hits.sort(key=lambda e: e["role"] in ("cell", "text"))
+                where = ", ".join(f"#{e['n']}" + (f" in #{e['inside']}" if e.get("inside") else "") for e in hits[:8])
+                return n, f"{len(hits)} elements are named {_q(name)}: {where}; write the number"
         return n, f"nothing in the STATE is named {_q(name)}"
     own = next((e for e in all_ if e["n"] == n), None)
     if own is None or not want:

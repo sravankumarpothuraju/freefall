@@ -1,0 +1,567 @@
+{
+"focus": {
+"n": 14,
+"name": "Editor for LongList.java",
+"role": "text area"
+},
+"below": [
+13
+],
+"elements": [
+{
+"n": 1,
+"name": "Project: prep, menu",
+"role": "button"
+},
+{
+"n": 2,
+"name": "Version Control, menu",
+"role": "button"
+},
+{
+"n": 3,
+"name": "Current File, Run / Debug Configurations",
+"role": "button"
+},
+{
+"disabled": true,
+"role": "button",
+"n": 4,
+"name": "The file in the editor is not runnable"
+},
+{
+"disabled": true,
+"role": "button",
+"n": 5,
+"name": "The file in the editor is not runnable"
+},
+{
+"n": 6,
+"name": "More Actions",
+"role": "button"
+},
+{
+"disabled": true,
+"role": "button",
+"n": 7,
+"name": "(no name, in Main Toolbar ⌥⇞)"
+},
+{
+"n": 8,
+"name": "New Codex Session",
+"role": "button"
+},
+{
+"n": 9,
+"name": "Claude Code",
+"role": "button"
+},
+{
+"n": 10,
+"name": "Search Everywhere",
+"role": "button"
+},
+{
+"n": 11,
+"name": "IDE and Project Settings",
+"role": "button"
+},
+{
+"n": 12,
+"name": "Start Free Trial",
+"role": "button"
+},
+{
+"n": 13,
+"name": "OFF",
+"role": "text"
+},
+{
+"n": 14,
+"name": "Editor for LongList.java",
+"role": "text area"
+},
+{
+"n": 15,
+"name": "Safe mode, limited functionality. Trust the project to access full IDE functionality.",
+"role": "text"
+},
+{
+"n": 16,
+"name": "Trust project…",
+"role": "link"
+},
+{
+"n": 17,
+"name": "Read more",
+"role": "link"
+},
+{
+"n": 18,
+"name": "Project",
+"role": "button"
+},
+{
+"n": 19,
+"name": "New File or Directory…",
+"role": "button"
+},
+{
+"n": 20,
+"name": "Select Opened File (⌥F1, 1)",
+"role": "button"
+},
+{
+"n": 21,
+"name": "Expand Selected",
+"role": "button"
+},
+{
+"n": 22,
+"name": "Collapse All",
+"role": "button"
+},
+{
+"n": 23,
+"name": "Options",
+"role": "button"
+},
+{
+"n": 24,
+"name": "Hide",
+"role": "button"
+},
+{
+"n": 25,
+"name": "Project",
+"role": "button"
+},
+{
+"n": 26,
+"name": "Structure",
+"role": "button"
+},
+{
+"n": 27,
+"name": "Agent Sessions",
+"role": "button"
+},
+{
+"n": 28,
+"name": "More",
+"role": "button"
+},
+{
+"n": 29,
+"name": "Problems",
+"role": "button"
+},
+{
+"n": 30,
+"name": "Terminal",
+"role": "button"
+},
+{
+"n": 31,
+"name": "Services",
+"role": "button"
+},
+{
+"n": 32,
+"name": "Notifications",
+"role": "button"
+},
+{
+"n": 33,
+"name": "prep",
+"role": "button"
+},
+{
+"n": 34,
+"name": "src",
+"role": "button"
+},
+{
+"n": 35,
+"name": "coding",
+"role": "button"
+},
+{
+"n": 36,
+"name": "day007",
+"role": "button"
+},
+{
+"n": 37,
+"name": "LongList",
+"role": "button"
+},
+{
+"n": 38,
+"name": "number17, field",
+"role": "button"
+},
+{
+"n": 39,
+"name": "20:23 (22 chars)",
+"role": "button"
+},
+{
+"n": 40,
+"name": "LF",
+"role": "button"
+},
+{
+"n": 41,
+"name": "UTF-8",
+"role": "button"
+},
+{
+"n": 42,
+"name": "4 spaces",
+"role": "button"
+},
+{
+"n": 43,
+"name": "MCP Server (Disabled)",
+"role": "button"
+},
+{
+"n": 44,
+"name": "Make file read-only",
+"role": "button"
+},
+{
+"n": 45,
+"name": "interview-prep – /practice",
+"role": "tab"
+},
+{
+"n": 46,
+"name": "(no name, in tab bar)",
+"role": "tab"
+},
+{
+"value": "on",
+"role": "tab",
+"n": 47,
+"name": "prep [/practice/prep] – /practice"
+},
+{
+"n": 48,
+"name": "close this window",
+"role": "button"
+},
+{
+"name": "zoom this window",
+"role": "button",
+"n": 49
+},
+{
+"name": "minimize this window",
+"role": "button",
+"n": 50
+}
+],
+"menus": [
+{
+"title": "IntelliJ IDEA",
+"items": [
+"About IntelliJ IDEA",
+"Check for Updates…",
+"Settings…",
+"Services ▸",
+"Hide IntelliJ IDEA",
+"Hide Others",
+"Show All",
+"Quit IntelliJ IDEA",
+"Quit and Keep Windows"
+]
+},
+{
+"title": "File",
+"items": [
+"New ▸",
+"Open…",
+"Recent Projects ▸",
+"Close Project",
+"Close All Projects",
+"Close Other Projects",
+"Project Structure…",
+"Plugins…",
+"File Properties ▸",
+"Local History ▸",
+"Save All",
+"Reload All from Disk",
+"Repair IDE",
+"Invalidate Caches…",
+"Manage IDE Settings ▸",
+"New Projects Setup ▸",
+"Save File as Template…",
+"Export ▸",
+"Print…",
+"Power Save Mode"
+]
+},
+{
+"title": "Edit",
+"items": [
+"Undo",
+"Redo",
+"Cut",
+"Copy",
+"Copy as Plain Text",
+"Copy Path/Reference…",
+"Paste ▸",
+"Delete",
+"Search In Selection",
+"Find ▸",
+"Find Usages ▸",
+"Column Selection Mode",
+"Select All",
+"Add Carets to Ends of Selected Lines",
+"Extend Selection",
+"Shrink Selection",
+"Toggle Case",
+"Join Lines",
+"Duplicate Selection",
+"Fill Paragraph",
+"Sort Lines",
+"Reverse Lines",
+"Transpose",
+"Indent Selection",
+"Unindent Line or Selection",
+"Convert Indents ▸",
+"Macros ▸",
+"Bookmarks ▸",
+"Emoji & Symbols",
+"Encode XML/HTML Special Characters"
+]
+},
+{
+"title": "View",
+"items": [
+"Tool Windows ▸",
+"Appearance ▸",
+"Quick Definition",
+"Show Siblings",
+"Quick Type Definition",
+"Show Bytecode",
+"Parameter Info",
+"Type Info",
+"Context Info",
+"Recent Locations",
+"Recent Files",
+"Recently Changed Files",
+"Recent Changes",
+"Compare With…",
+"Compare with Clipboard",
+"Quick Switch Scheme…",
+"Active Editor ▸",
+"Increase Font Size in All Editors",
+"Decrease Font Size in All Editors",
+"Reset Font Size in All Editors",
+"Bidi Text Base Direction ▸"
+]
+},
+{
+"title": "Navigate",
+"items": [
+"Back",
+"Forward",
+"Search Everywhere",
+"Class...",
+"File…",
+"Symbol…",
+"Text…",
+"Line:Column…",
+"Endpoint…",
+"Next Highlighted Error",
+"Previous Highlighted Error",
+"Last Edit Location",
+"Next Edit Location",
+"Navigate in File ▸",
+"Select In…",
+"Jump to Navigation Bar",
+"Declaration or Usages",
+"Implementation(s)",
+"Type Declaration",
+"Super Class or Interface",
+"Test",
+"Related Symbol…",
+"File Structure",
+"File Path",
+"Type Hierarchy",
+"Method Hierarchy",
+"Call Hierarchy"
+]
+},
+{
+"title": "Code",
+"items": [
+"Override Methods…",
+"Implement Methods…",
+"Delegate Methods…",
+"Generate…",
+"Code Completion ▸",
+"Inspect Code…",
+"Code Cleanup…",
+"Analyze Code ▸",
+"Analyze Stack Trace or Thread Dump…",
+"Insert Live Template…",
+"Save as Live Template…",
+"Surround With…",
+"Unwrap/Remove…",
+"Folding ▸",
+"Comment with Line Comment",
+"Comment with Block Comment",
+"Reformat Code",
+"Reformat File…",
+"Auto-Indent Lines",
+"Optimize Imports",
+"Rearrange Code",
+"Move Statement Down",
+"Move Statement Up",
+"Move Element Left",
+"Move Element Right",
+"Move Line Down",
+"Move Line Up",
+"Generate module-info Descriptors",
+"Update Copyright…"
+]
+},
+{
+"title": "Refactor",
+"items": [
+"Refactor This…",
+"Rename…",
+"Rename File…",
+"Copy File…",
+"Migrate Packages and Classes ▸",
+"Internationalize…"
+]
+},
+{
+"title": "Build",
+"items": [
+" "
+]
+},
+{
+"title": "Run",
+"items": [
+" "
+]
+},
+{
+"title": "Tools",
+"items": [
+" "
+]
+},
+{
+"title": "Window",
+"items": [
+" "
+]
+},
+{
+"title": "Help",
+"items": [
+"Find Action…",
+"Help",
+"Learn IDE Features",
+"What's New in IntelliJ IDEA",
+"Getting Started",
+"IntelliJ IDEA on YouTube",
+"Keyboard Shortcuts PDF",
+"Contact Support…",
+"Submit a Bug Report…",
+"Submit Feedback…",
+"Show Log in Finder",
+"Collect Logs and Diagnostic Data",
+"Start CPU Usage Profiling",
+"Capture Memory Snapshot",
+"Diagnostic Tools ▸",
+"Change Memory Settings",
+"Edit Custom Properties…",
+"Edit Custom VM Options…",
+"Delete Leftover IDE Directories…",
+"Manage Subscriptions…"
+]
+}
+],
+"id": "s10",
+"window": "prep [/practice/prep] – /practice/prep/src/coding/day007/LongL",
+"copies": 97,
+"app": "IntelliJ IDEA",
+"text": {
+"total": 205,
+"selected": [
+20,
+20
+],
+"lines": [
+"package coding.day007;",
+"",
+"public class LongList {",
+"    int number1 = 1;",
+"    int number2 = 2;",
+"    int number3 = 3;",
+"    int number4 = 4;",
+"    int number5 = 5;",
+"    int number6 = 6;",
+"    int number7 = 7;",
+"    int number8 = 8;",
+"    int number9 = 9;",
+"    int number10 = 10;",
+"    int number11 = 11;",
+"    int number12 = 12;",
+"    int number13 = 13;",
+"    int number14 = 14;",
+"    int number15 = 15;",
+"    int number16 = 16;",
+"    int number17 = 17;",
+"    int number18 = 18;",
+"    int number19 = 19;",
+"    int number20 = 20;",
+"    int number21 = 21;",
+"    int number22 = 22;",
+"    int number23 = 23;",
+"    int number24 = 24;",
+"    int number25 = 25;",
+"    int number26 = 26;",
+"    int number27 = 27;",
+"    int number28 = 28;",
+"    int number29 = 29;",
+"    int number30 = 30;",
+"    int number31 = 31;",
+"    int number32 = 32;",
+"    int number33 = 33;",
+"    int number34 = 34;",
+"    int number35 = 35;",
+"    int number36 = 36;",
+"    int number37 = 37;"
+],
+"seen": [
+1,
+36
+],
+"first": 1,
+"column": 23,
+"caret": 20,
+"selection": "    int number17 = 17;"
+},
+"windows": [
+{
+"app": "IntelliJ IDEA",
+"title": "prep [/practice/prep] – /practice/prep/src/coding/day007/LongL",
+"rect": [
+0,
+0,
+0.8,
+0.95
+]
+}
+]
+}

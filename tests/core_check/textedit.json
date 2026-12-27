@@ -1,0 +1,198 @@
+{
+"focus": {
+"n": 1,
+"name": "",
+"role": "text area"
+},
+"below": [
+1
+],
+"elements": [
+{
+"n": 1,
+"name": "",
+"role": "text area"
+},
+{
+"n": 2,
+"name": "close this window",
+"role": "button"
+},
+{
+"n": 3,
+"name": "zoom this window",
+"role": "button"
+},
+{
+"n": 4,
+"name": "minimize this window",
+"role": "button"
+},
+{
+"disabled": true,
+"role": "menu button",
+"n": 5,
+"name": "document actions"
+},
+{
+"n": 6,
+"name": "budget.txt",
+"role": "image"
+},
+{
+"n": 7,
+"name": "budget.txt",
+"role": "text"
+}
+],
+"above": [
+1
+],
+"id": "s8",
+"menus": [
+{
+"title": "TextEdit",
+"items": [
+"About TextEdit",
+"Settings…",
+"Services ▸",
+"Hide TextEdit",
+"Hide Others",
+"Show All",
+"Quit TextEdit",
+"Quit and Keep Windows"
+]
+},
+{
+"title": "File",
+"items": [
+"New",
+"Open…",
+"Open Recent ▸",
+"Close",
+"Close All",
+"Save",
+"Save As…",
+"Duplicate",
+"Rename…",
+"Move To…",
+"Revert To ▸",
+"Export as PDF…",
+"Show Properties",
+"<<Import From Device - unlocalized>> ▸",
+"Share ▸",
+"Page Setup…",
+"Print…"
+]
+},
+{
+"title": "Edit",
+"items": [
+"Undo",
+"Redo",
+"Cut",
+"Copy",
+"Paste",
+"Paste and Match Style",
+"Delete",
+"Complete",
+"Select All",
+"Insert ▸",
+"Attach Files…",
+"Add Link…",
+"Find ▸",
+"Writing Tools ▸",
+"Spelling and Grammar ▸",
+"Substitutions ▸",
+"Transformations ▸",
+"Speech ▸",
+"AutoFill ▸",
+"Start Dictation…",
+"Emoji & Symbols"
+]
+},
+{
+"title": "Format",
+"items": [
+"Font ▸",
+"Text ▸",
+"Make Rich Text",
+"Prevent Editing",
+"Wrap to Page",
+"Allow Hyphenation",
+"Make Layout Vertical",
+"List…",
+"Table…"
+]
+},
+{
+"title": "View",
+"items": [
+"Show Tab Bar",
+"Show All Tabs",
+"Use Dark Background for Windows",
+"Actual Size",
+"Zoom In",
+"Zoom Out",
+"Enter Full Screen"
+]
+},
+{
+"title": "Window",
+"items": [
+"Minimize",
+"Minimize All",
+"Zoom",
+"Zoom All",
+"Fill",
+"Center",
+"Move & Resize ▸",
+"Full Screen Tile ▸",
+"Bring All to Front",
+"Arrange in Front",
+"Remove Window from Set",
+"Show Previous Tab",
+"Show Next Tab",
+"Move Tab to New Window",
+"Merge All Windows",
+"budget.txt",
+"lines.txt",
+"photo list.txt"
+]
+},
+{
+"title": "Help",
+"items": [
+"TextEdit Help"
+]
+}
+],
+"saved": 1798352178.2964063,
+"window": "budget.txt",
+"copies": 97,
+"app": "TextEdit",
+"text": {
+"total": 4,
+"first": 1,
+"column": 1,
+"lines": [
+"one",
+"two",
+"three",
+""
+],
+"caret": 4
+},
+"windows": [
+{
+"app": "TextEdit",
+"title": "budget.txt",
+"rect": [
+0,
+0,
+0.8,
+0.95
+]
+}
+]
+}
