@@ -79,6 +79,20 @@ def test_other_words_do_not_stop_a_task_or_start_another(said):
     asyncio.run(run())
 
 
+def test_a_request_during_a_task_is_answered_once():
+    """It was dropped without a word: the user waited for something that never came."""
+    async def run():
+        s = session()
+        await running(s)
+        for said in ("no", "yes please", "open Notes and write milk", "then open the calendar too"):
+            await s.listen(b"", transcript=said, continuous=True, busy=True)
+        assert [m["text"] for m in sent(s, "say")] == ["I am still working. Say stop, or ask again when I am done."]
+        s.start.assert_not_awaited()
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
 def test_a_stop_is_found_while_a_video_never_pauses():
     async def run():
         s = session()

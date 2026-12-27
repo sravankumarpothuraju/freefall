@@ -330,6 +330,7 @@ def test_a_point_says_what_stands_there_and_scroll_is_a_tool():
     assert parse('press 40 50 "Send button" shift').args == {"verb": "press", "x": 40, "y": 50, "target": "Send button", "keys": ["shift"]}
     assert parse("scroll down").args == {"verb": "scroll", "target": "down"}
     assert parse("scroll up slowly").args == {"verb": "scroll", "target": "up", "times": 15}
+    assert parse("scroll right #4").args == {"verb": "scroll", "target": "right", "n": 4}
     with pytest.raises(BadLine):
         parse("scroll sideways")
 
@@ -554,6 +555,7 @@ def test_a_list_that_goes_on_says_so_and_can_be_scrolled_itself():
     text = show({**BASE, "below": [2, 0], "above": [1]})
     assert "OUT OF SIGHT below: more after #2 (scroll down #2), more of this page (scroll down)" in text
     assert "OUT OF SIGHT above: more before #1 (scroll up #1)" in text
+    assert "OUT OF SIGHT right: more after #1 (scroll right #1)" in show({**BASE, "right": [1]})
     assert "OUT OF SIGHT" not in show(BASE)
     assert parse("scroll down #2").args == {"verb": "scroll", "target": "down", "n": 2}
     slow = parse("scroll down slowly #2").args
@@ -641,3 +643,51 @@ def test_the_name_stands_anywhere_in_a_press():
     for raw in ('press #4 "Save" x2 cmd risky', 'press #4 x2 cmd "Save" risky'):
         got = parse(raw)
         assert got.args == {"verb": "press", "n": 4, "times": 2, "keys": ["cmd"], "risky": True} and got.named == "Save"
+
+
+def test_a_scrolled_text_says_what_is_in_sight():
+    """Dec 27, TextEdit: a page down changed the screen, and the model was told that nothing did."""
+    a, b = copy.deepcopy(BASE), copy.deepcopy(BASE)
+    a["text"]["seen"], b["text"]["seen"] = [1, 40], [35, 74]
+    assert diff(a, b) == ["lines 35-74 are in sight"]
+    assert "in sight 35-74" in show(b) and "in sight" not in show(BASE)
+
+
+def test_a_changed_line_is_named_when_the_text_moved_along():
+    a, b = copy.deepcopy(BASE), copy.deepcopy(BASE)
+    a["text"] = {"first": 1, "total": 9, "caret": 1, "lines": ["a", "b", "c", "d"]}
+    b["text"] = {"first": 3, "total": 9, "caret": 4, "lines": ["c", "changed", "e", "f"]}
+    assert diff(a, b)[0] == "text changed on line 4"
+
+
+def folders(first):
+    return {"elements": [{"n": i + 1, "role": "button", "name": f"Folder {first + i}"} for i in range(5)], "below": [5] if first < 16 else None}
+
+
+def test_scroll_to_words_goes_on_by_itself():
+    """Dec 27: four model calls to get to a folder that was three pages down."""
+    mac = Mac(folders(6), folders(11), folders(16), {"window": "Folder 18"})
+    mac.state.update(folders(1))
+    c = core(mac, [['scroll down #5 to "Folder 18"\n'], ['press #3 "Folder 18"\ndone']])
+    out = run(c)
+    assert out.status == "done" and out.rounds == 2 and len(mac.got) == 4
+    assert parse('scroll down #5 to "Folder 18"').named == "Folder 18"
+    mac = Mac(folders(6), folders(11), folders(16))
+    mac.state.update(folders(1))
+    c = core(mac, [['scroll down #5 to "Letter 9"\n'], ['cant "no such letter"'], ['cant "no such letter"']])
+    assert run(c).status == "cant" and len(mac.got) == 3 and any("did not show up to the end" in x for x in c.steps)
+
+
+def test_pages_written_at_once_stop_where_the_name_shows():
+    mac = Mac(folders(6), folders(11), {"window": "Folder 12"})
+    mac.state.update(folders(1))
+    c = core(mac, [["scroll down #5\nscroll down #5\nscroll down #5\n"], ['press #2 "Folder 12"\ndone']])
+    out = asyncio.run(c.run("open folder 12"))
+    assert out.status == "done" and [g[0]["verb"] for g in mac.got] == ["scroll", "scroll", "press"]
+
+
+def test_a_done_after_talk_is_sent_back_only_once():
+    talk = ["Folder 4 is open already.\ndone"]
+    c = core(Mac({"window": "Folder 4"}), [["press #1\n"], list(talk), list(talk)])
+    out = run(c)
+    assert out.status == "done" and out.rounds == 3

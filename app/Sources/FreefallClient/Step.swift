@@ -224,7 +224,7 @@ final class CoreStepper {
                 let sel = focus.attr(kAXSelectedTextRangeAttribute).flatMap(Self.range) ?? NSRange(location: 0, length: 0)
                 let l = StepLines(v)
                 lines = l
-                state.text = l.around(caret: sel.location + sel.length, selected: sel)
+                state.text = l.around(caret: sel.location + sel.length, selected: sel, visible: Self.visible(focus, l, near: sel.location))
             }
         }
 
@@ -337,21 +337,25 @@ final class CoreStepper {
         }
     }
 
-    private func goesOn(_ places: [(k: Int, frame: CGRect)], _ panes: [(frame: CGRect, up: Bool, down: Bool)], _ page: (up: Bool, down: Bool), _ state: inout CoreState) {
-        var up: [Int] = [], down: [Int] = []
-        for p in panes where p.up || p.down {
+    private func goesOn(_ places: [(k: Int, frame: CGRect)], _ panes: [(frame: CGRect, on: Edges)], _ page: Edges, _ state: inout CoreState) {
+        var up: [Int] = [], down: [Int] = [], left: [Int] = [], right: [Int] = []
+        for p in panes where !p.on.isEmpty {
             let mine = places.filter { p.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
                 // A list inside this pane has its own bar.
                 .filter { e in !panes.contains { $0.frame != p.frame && p.frame.contains($0.frame) && $0.frame.contains(CGPoint(x: e.frame.midX, y: e.frame.midY)) } }
-            if p.up, let k = mine.min(by: { $0.frame.minY < $1.frame.minY })?.k { up.append(k) }
-            if p.down, let k = mine.max(by: { $0.frame.maxY < $1.frame.maxY })?.k { down.append(k) }
+            if p.on.contains(.up), let k = mine.min(by: { $0.frame.minY < $1.frame.minY })?.k { up.append(k) }
+            if p.on.contains(.down), let k = mine.max(by: { $0.frame.maxY < $1.frame.maxY })?.k { down.append(k) }
+            if p.on.contains(.left), let k = mine.min(by: { $0.frame.minX < $1.frame.minX })?.k { left.append(k) }
+            if p.on.contains(.right), let k = mine.max(by: { $0.frame.maxX < $1.frame.maxX })?.k { right.append(k) }
         }
-        if panes.allSatisfy({ !$0.up && !$0.down }) {  // a page without a bar of its own
-            if page.up { up.append(0) }
-            if page.down { down.append(0) }
+        if panes.allSatisfy({ $0.on.isDisjoint(with: [.up, .down]) }) {  // a page without a bar of its own
+            if page.contains(.up) { up.append(0) }
+            if page.contains(.down) { down.append(0) }
         }
         state.above = up.isEmpty ? nil : up
         state.below = down.isEmpty ? nil : down
+        state.left = left.isEmpty ? nil : left
+        state.right = right.isEmpty ? nil : right
     }
 
     private func walk(_ start: AXNode, bounds: CGRect?, dialog: Bool, focus: AXNode?, into state: inout CoreState,
@@ -360,7 +364,7 @@ final class CoreStepper {
         var seen = 0
         let deadline = Date().addingTimeInterval(0.7)
         // Where a list or the page goes on out of sight: nobody can ask for what they do not know of.
-        var places: [(k: Int, frame: CGRect)] = [], panes: [(frame: CGRect, up: Bool, down: Bool)] = [], page = (up: false, down: false)
+        var places: [(k: Int, frame: CGRect)] = [], panes: [(frame: CGRect, on: Edges)] = [], page: Edges = []
         defer { goesOn(places, panes, page, &state) }
         while let (n, near, inDialog) = stack.popLast() {
             guard alive() else { return }
@@ -370,12 +374,12 @@ final class CoreStepper {
             guard let r = Read(n), !r.role.isEmpty else { continue }
             if let f = r.frame, let b = bounds, f.width > 0, f.height > 0, !f.intersects(b) {
                 if f.height > 4, f.width > 4, f.minX < b.maxX, f.maxX > b.minX {
-                    if f.minY >= b.maxY { page.down = true } else if f.maxY <= b.minY { page.up = true }
+                    if f.minY >= b.maxY { page.insert(.down) } else if f.maxY <= b.minY { page.insert(.up) }
                 }
                 continue
             }
             if r.role == "AXScrollArea", let f = r.frame, f.height > 90, panes.count < 12, let v = (n.node(kAXVerticalScrollBarAttribute)?.attr(kAXValueAttribute) as? NSNumber)?.doubleValue {
-                panes.append((f, v > 0.01, v < 0.99))
+                panes.append((f, Edges(up: v > 0.01, down: v < 0.99)))
             }
             let first = state.elements.count
             defer { if state.elements.count > first, let f = r.frame { places.append((first + 1, f)) } }
@@ -437,6 +441,11 @@ final class CoreStepper {
             guard down else { continue }
             // Long lists: only what shows.
             var kids = r.children
+            // A part of a web page has no bar to ask. What is out of sight in it lies flat at its edge.
+            if kids.count > 1, r.role != "AXScrollArea", panes.count < 12, let f = r.frame, f.width > 90, f.height > 20 {
+                let on = Edges.flat(kids.prefix(2).compactMap(\.frame), kids.suffix(2).compactMap(\.frame), in: f, window: bounds)
+                if !on.isEmpty { panes.append((f, on)) }
+            }
             if kids.count > 60 {
                 for a in ["AXVisibleRows", "AXVisibleChildren"] {
                     if let v = n.attr(a) as? [AXUIElement], !v.isEmpty { kids = v.map(AXNode.init); break }
@@ -630,6 +639,18 @@ final class CoreStepper {
         return h.finalize()
     }
 
+    /// The part of a text in sight. Java does not name it, but tells where a sign stands.
+    private static func visible(_ text: AXNode, _ lines: StepLines, near caret: Int) -> NSRange? {
+        if let r = text.attr(kAXVisibleCharacterRangeAttribute).flatMap(range), r.length > 0 { return r }
+        guard lines.count > 1, let whole = text.frame, let box = text.bounds(at: min(caret, max(0, lines.length - 1))) else { return nil }
+        let window = text.shown(whole), here = lines.number(at: min(caret, lines.length))
+        guard window.height > box.height, window.height < whole.height else { return nil }
+        // Lines stand further apart than a sign is high.
+        let other = here > 1 ? 1 : min(lines.count, 40)
+        let gap = text.bounds(at: min(lines.starts[other - 1], lines.length - 1)).map { ($0.minY - box.minY) / Double(other - here) } ?? 0
+        return lines.inSight(top: window.minY, bottom: window.maxY, caretLine: here, at: box.minY, height: max(gap, box.height))
+    }
+
     static func range(_ raw: AnyObject) -> NSRange? {
         var r = CFRange()
         guard CFGetTypeID(raw) == AXValueGetTypeID(), AXValueGetValue(raw as! AXValue, .cfRange, &r) else { return nil }
@@ -731,6 +752,25 @@ final class CoreStepper {
         if s == nil { r.ok = false; r.error = r.error ?? why }
         r.ms = Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
         return r
+    }
+
+    /// How much of the part that scrolls is in sight. What holds something longer
+    /// than itself is that part; else it is the page or the window.
+    private func panel(from node: AXNode?, in window: CGRect, sideways: Bool) -> CGFloat {
+        func size(_ r: CGRect) -> CGFloat { sideways ? r.width : r.height }
+        var at = node, inner: CGFloat = 0
+        for _ in 0..<40 {
+            guard let n = at, n.role != "AXWindow", let r = n.frame else { break }
+            // Chrome cuts what sticks out: the children out of sight end at the edge.
+            func out(_ k: AXNode?) -> Bool { k?.frame.map { size($0) <= 1 || !$0.intersects(r.insetBy(dx: 1, dy: 1)) } ?? false }
+            if n.role == "AXScrollArea" || n.role == "AXWebArea" || size(r) + 1 < inner || out(n.children.first) || out(n.children.last) {
+                let shown = size(r.intersection(window))
+                if shown > 1 { return shown }
+            }
+            inner = max(inner, size(r))
+            at = n.parent
+        }
+        return size(window)
     }
 
     private func pause(_ seconds: Double) throws {
@@ -836,19 +876,23 @@ final class CoreStepper {
             guard let w = root.node(kAXFocusedWindowAttribute), let f = w.frame, f.width > 0 else { throw Refused.failed("no window to scroll") }
             // Where the pointer is, when that scrolls: a page beside a list. Not on a tab or a toolbar.
             let at = CGEvent(source: nil)?.location ?? .zero
-            let sign = l.target == "up" ? 1 : -1, slow = l.times ?? 0
+            let sideways = l.target == "left" || l.target == "right"
+            let sign = l.target == "up" || l.target == "left" ? 1 : -1, slow = l.times ?? 0
             let middle = CGPoint(x: f.midX, y: f.midY)
             var p = f.contains(at) && executor.ownWindowOnTop(at: at, pid: pid) && root.element(at: at)?.isInScroller == true ? at : middle
             // The pointer may rest on a list that is at its end, while they mean
             // the page beside it. Its scroll bar tells before anything moves.
-            if p != middle, executor.ownWindowOnTop(at: middle, pid: pid), let under = root.elementOrDeepest(at: p), under.scrolls(up: sign > 0) == false { p = middle }
+            if p != middle, executor.ownWindowOnTop(at: middle, pid: pid), let under = root.elementOrDeepest(at: p), under.scrolls(up: sign > 0, sideways: sideways) == false { p = middle }
             if let n = l.n {  // the list that holds this one
                 let node = try element(l.n, seen).0
                 guard let r = node.frame.map({ node.shown($0) }), r.height > 1, f.contains(CGPoint(x: r.midX, y: r.midY)) else { throw Refused.failed("#\(n) is not in sight") }
                 p = CGPoint(x: r.midX, y: r.midY)
             }
             if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not scrolled: \(other) is at that point") }
-            let steps = slow > 0 ? min(slow, 20) * 5 : 12
+            // Points, not lines of the wheel: a line is 40 points in one app and 10 in
+            // the next, and a "page" then passed over what was never in sight.
+            let room = slow > 0 ? 0 : panel(from: l.n == nil ? root.element(at: p) : try element(l.n, seen).0, in: f, sideways: sideways)
+            let parts = slow > 0 ? Array(repeating: 10, count: min(slow, 20) * 20) : StepScroll.page(room)
             // A page at its end stays where it is, and nothing else says so. What
             // moves along with the screen (a fixed bar) can look the same: the brain
             // compares the screens then and goes on.
@@ -859,16 +903,18 @@ final class CoreStepper {
                     return n.frame.map { (n, $0.origin) }
                 }
             }
-            var seen = slow > 0 ? marks() : [], still = 0
-            for step in 0..<steps {
+            var was = slow > 0 ? marks() : [], still = 0
+            for (i, part) in parts.enumerated() {
                 try go()
-                if slow > 0, step > 0, step % 5 == 0 {
-                    if !seen.isEmpty { still = seen.allSatisfy { $0.0.frame?.origin == $0.1 } ? still + 1 : 0 }
+                if slow > 0, i > 0, i % 20 == 0 {
+                    if !was.isEmpty { still = was.allSatisfy { $0.0.frame?.origin == $0.1 } ? still + 1 : 0 }
                     if still >= 2 { return true }
-                    seen = marks()
+                    was = marks()
                 }
-                let evs = [OSEvent(.scroll, x: p.x, y: p.y, dy: sign * (slow > 0 ? 1 : 4)), OSEvent(.sleep, ms: slow > 0 ? 200 : 15)]
-                do { try executor.postAll(evs, to: .system) } catch { throw Refused.failed("the scroll did not go out") }
+                let by = sign * part
+                var turn = OSEvent(.scroll, x: p.x, y: p.y, dx: sideways ? by : 0, dy: sideways ? 0 : by)
+                turn.points = true
+                do { try executor.postAll([turn, OSEvent(.sleep, ms: slow > 0 ? 50 : 15)], to: .system) } catch { throw Refused.failed("the scroll did not go out") }
             }
             return true
 
@@ -932,7 +978,9 @@ final class CoreStepper {
             return try type(text, root: root, pid: pid, risky: l, app: name, gate: gate, go: go)
 
         case "text":
-            return try editText(l, seen: seen, root: root, gate: gate, go: go)
+            let sure = try editText(l, seen: seen, root: root, gate: gate, go: go)
+            if let f = root.focused, let v = f.value { try bring(StepLines(v), line: l.from ?? 1, in: f, pid: pid) }
+            return sure
 
         case "window":
             return try place(l, front: app, go: go)
@@ -1455,6 +1503,27 @@ final class CoreStepper {
         let out = executor.execute(.press(keys: ["cmd", "v"]), mapping: nil)
         sent = out.ok
         guard out.ok else { throw Refused.failed(out.error ?? "paste failed") }
+    }
+
+    /// Scrolls a line of a text into view, as the user would to see what was done.
+    /// Many apps only follow the caret when a key moves it.
+    private func bring(_ lines: StepLines, line: Int, in text: AXNode, pid: pid_t) throws {
+        guard line >= 1, line <= lines.count, lines.length > 0 else { return }
+        let at = min(lines.starts[line - 1], lines.length - 1)
+        guard let seen = Self.visible(text, lines, near: at), !NSLocationInRange(at, seen),
+              let place = text.bounds(at: at), let whole = text.frame else { return }
+        let view = text.shown(whole)
+        let p = CGPoint(x: view.midX, y: view.midY)
+        guard view.height > 40, executor.windowInTheWay(at: p, pid: pid) == nil else { return }
+        var left = Int(p.y - place.midY)
+        while left != 0, alive() {
+            let part = max(-2000, min(2000, left))
+            var turn = OSEvent(.scroll, x: p.x, y: p.y, dy: part)
+            turn.points = true
+            guard (try? executor.postAll([turn, OSEvent(.sleep, ms: 10)], to: .system)) != nil else { return }
+            left -= part
+        }
+        try pause(0.05)
     }
 
     private func editText(_ l: CoreLine, seen: Seen?, root: AXNode, gate: (String, Bool) throws -> Void, go: () throws -> Void) throws -> Bool {

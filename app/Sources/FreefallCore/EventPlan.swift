@@ -19,6 +19,8 @@ public struct OSEvent: Equatable, Sendable {
     public var text: String?
     public var dx: Int = 0
     public var dy: Int = 0
+    /// dx and dy are points of the screen, not lines of a wheel.
+    public var points = false
     public var ms: Int = 0
 
     public init(_ kind: Kind, x: Double? = nil, y: Double? = nil, button: MouseButton = .left, clickState: Int = 1,

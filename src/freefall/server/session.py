@@ -524,6 +524,7 @@ class Session:
         self.voice_told = -math.inf  # when it last said why a voice cannot be checked
         self.voice_setup = None  # the voice profile being made
         self.spoken = False  # the request being started came from push to talk
+        self.told_busy = None  # the task that a request came during
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -1189,6 +1190,10 @@ class Session:
                 # A task can finish while its answer is being transcribed.
                 # Never queue a second task behind one still acting.
                 if running and self.turn_busy():
+                    # But say so, once per task: it was heard and is lost otherwise.
+                    if whose == "me" and self.told_busy is not self.job and len(text.split()) >= 3 and answer_verdict(text) == "unclear":
+                        self.told_busy = self.job
+                        await self.emit("say", text="I am still working. Say stop, or ask again when I am done.")
                     return
                 # Said while the last task was ending: do it now. A late "stop"
                 # or "yes" was about that task, which is over.

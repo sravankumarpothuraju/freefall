@@ -427,6 +427,7 @@
       "properties": {
         "first": {"type": "integer"}, "total": {"type": "integer"}, "caret": {"type": "integer"}, "column": {"type": ["integer", "null"]},
         "selected": {"type": ["array", "null"], "items": {"type": "integer"}}, "selection": {"type": ["string", "null"]},
+        "seen": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "first and last line in sight; missing when all are or the app does not say"},
         "lines": {"type": "array", "items": {"type": "string"}}
       },
       "examples": [{"first": 1, "total": 2, "caret": 2, "lines": ["one", "two"]}]
@@ -448,7 +449,9 @@
         "elements": {"type": "array", "items": {"$ref": "#/$defs/CoreElement"}},
         "more": {"type": ["boolean", "null"]},
         "below": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "a list goes on out of sight after these elements; 0 is the page itself"},
-        "above": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "the same before these elements"}, "menus": {"type": "array", "items": {"$ref": "#/$defs/CoreMenu"}},
+        "above": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "the same before these elements"},
+        "left": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "the same to the left of them"},
+        "right": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "the same to the right of them"}, "menus": {"type": "array", "items": {"$ref": "#/$defs/CoreMenu"}},
         "thin": {"type": ["boolean", "null"], "description": "the app shows too little as text; a picture is needed"},
         "page": {"type": ["string", "null"], "description": "address of the open page, from the browser itself; for the link check, not for the model"},
         "returns": {"type": ["string", "null"], "description": "the button Return presses here"},

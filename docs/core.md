@@ -17,7 +17,10 @@ There are nine tools. A new kind of request should not need a tenth.
 
 - A press carries the number and the name of the element: `press #12 "Save"`. When they do not agree, the only element
   with that name is meant; if that is not clear, nothing is pressed and the model is told what the number is.
-- The state says where a list goes on out of sight. `scroll down #12` scrolls the list that holds that element.
+- The state says where a list goes on out of sight, on all four sides, also inside a web page. `scroll down #12` scrolls
+  the list that holds that element, `scroll down #12 to "words"` goes on until they show. One page is what is in sight of
+  that list, measured in points, so nothing is passed over.
+- For a text the state says which lines are in sight. After a change the changed line is scrolled into view.
 - A sentence between the lines is no failed step. A `done` written after one, after a menu that opened, or after a
   winding way is not taken before the model has seen the screen.
 

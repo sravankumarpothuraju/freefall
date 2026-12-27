@@ -203,14 +203,25 @@ public struct AXNode: CustomStringConvertible {
         return out.isNull ? .zero : out
     }
 
+    /// Where a sign of the text stands on the screen.
+    func bounds(at offset: Int) -> CGRect? {
+        var r = CFRange(location: offset, length: 1)
+        guard let v = AXValueCreate(.cfRange, &r) else { return nil }
+        var out: AnyObject?
+        guard AXUIElementCopyParameterizedAttributeValue(element, kAXBoundsForRangeParameterizedAttribute as CFString, v, &out) == .success,
+              let out, CFGetTypeID(out) == AXValueGetTypeID() else { return nil }
+        var box = CGRect.zero
+        return AXValueGetValue(out as! AXValue, .cgRect, &box) && box.height > 1 ? box : nil
+    }
+
     /// Whether the panel around it can still scroll that way; nil when it does not say.
-    func scrolls(up: Bool) -> Bool? {
+    func scrolls(up: Bool, sideways: Bool = false) -> Bool? {
         var at: AXNode? = self
         for _ in 0..<40 {
             guard let n = at else { return nil }
             if n.role == "AXWebArea" { return nil }  // a page passes it on by itself
             if n.role == "AXScrollArea" {
-                guard let bar = n.node(kAXVerticalScrollBarAttribute), let v = (bar.attr(kAXValueAttribute) as? NSNumber)?.doubleValue else { return nil }
+                guard let bar = n.node(sideways ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute), let v = (bar.attr(kAXValueAttribute) as? NSNumber)?.doubleValue else { return nil }
                 return up ? v > 0.001 : v < 0.999
             }
             at = n.parent

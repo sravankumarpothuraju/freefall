@@ -28,6 +28,7 @@ STEPS_SHOWN = 40
 MAX_LINES = 8  # per reply
 SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
+PAGES = 40  # scroll to "words": then it says how far it got
 WINDING = 5  # rounds plus failed steps: from here on an unseen "done" gets a second look
 REST = "; any lines after it were not run"
 NOTHING = "I did it, but nothing changed on screen, so I can't confirm it."
@@ -43,7 +44,7 @@ type "text"                  into the focused field, at the caret, replacing the
 text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
 open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward. When an app on this Mac has the name they said, it is the app, not its website
-scroll down                  or up: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. When they name something the state does not list and it says OUT OF SIGHT, scroll there first
+scroll down                  or up, left, right: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. scroll down #N to "words" goes on until these words show: use it when they name something the state does not list and it says OUT OF SIGHT
 look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end
 End with one of these:
 done                         the lines above do everything asked. When they asked a question, the answer goes with it, short: done "816". If your lines first have to bring the answer on the screen, stop after them and write it when you see it
@@ -79,7 +80,7 @@ class Line:
     args: dict[str, Any] = field(default_factory=dict)
     text: str = ""  # done, ask, cant, done_if
     gone: bool = False
-    named: str = ""  # press: the name the model gives #N
+    named: str = ""  # press: the name the model gives #N; scroll: the words to scroll to
 
     @property
     def ends(self) -> bool:
@@ -118,8 +119,12 @@ def parse(raw: str) -> Line:
         return out
     if m := re.fullmatch(rf"press (\d+)[ ,]+(\d+)(?:\s+{_STR})?(?:\s+(cmd|shift))?", s):
         return line("press", x=int(m[1]), y=int(m[2]), target=_unquote(m[3])[:80] if m[3] else None, keys=[m[4]] if m[4] else None)
-    if m := re.fullmatch(r"scroll (up|down)(?:\s+(slowly))?(?:\s+#(\d+))?(?:\s+(slowly))?", s):
+    if m := re.fullmatch(r"scroll (up|down|left|right)(?:\s+(slowly))?(?:\s+#(\d+))?(?:\s+(slowly))?", s):
         return line("scroll", target=m[1], n=int(m[3]) if m[3] else None, times=SLOW_S if m[2] or m[4] else None)
+    if m := re.fullmatch(rf"scroll (up|down|left|right)(?:\s+#(\d+))?\s+(?:to|until)\s+{_STR}", s):
+        out = line("scroll", target=m[1], n=int(m[2]) if m[2] else None)
+        out.named = _unquote(m[3])
+        return out
     if re.fullmatch(rf"menu {_STR}(?:\s*>\s*{_STR})+", s):  # each part in quotes means the same
         return line("menu", target=" > ".join(_unquote(p[1]) for p in re.finditer(_STR, s)))
     if m := re.fullmatch(rf"menu {_STR}", s):
@@ -238,6 +243,8 @@ def show(state: dict) -> str:
         head = f"TEXT in focus, lines {t['first']}-{last} of {t['total']}, caret on line {t['caret']}" + (f", column {t['column']}" if t.get("column") else "")
         if sel := t.get("selected"):
             head += f", selected {sel[0]}-{sel[1]}: {t.get('selection', '')!r}"
+        if t.get("seen"):
+            head += f", in sight {t['seen'][0]}-{t['seen'][1]}"
         out.append(head + ":")
         out += [f"{t['first'] + i}| {_flat(line)}" for i, line in enumerate(t["lines"])]
     if state.get("layer"):
@@ -247,9 +254,9 @@ def show(state: dict) -> str:
         out += [_element(e) for e in els]
         if state.get("more"):
             out.append("(more are not listed)")
-        for way, key in (("down", "below"), ("up", "above")):
+        for way, key, side in (("down", "below", "after"), ("up", "above", "before"), ("right", "right", "after"), ("left", "left", "before")):
             if at := state.get(key):
-                out.append(f"OUT OF SIGHT {key}: " + ", ".join(f"more after #{n} (scroll {way} #{n})" if n and way == "down" else f"more before #{n} (scroll {way} #{n})" if n else f"more of this page (scroll {way})" for n in at))
+                out.append(f"OUT OF SIGHT {key}: " + ", ".join(f"more {side} #{n} (scroll {way} #{n})" if n else f"more of this page (scroll {way})" for n in at))
     if state.get("thin"):
         out.append("This app shows little of itself: use its menus, shortcuts, or look.")
     return "\n".join(out)
@@ -320,9 +327,7 @@ def diff(a: dict, b: dict, under: dict | None = None) -> list[str]:
     if ta and tb:
         if ta["total"] != tb["total"]:
             out.append(f"the text has {tb['total']} lines, before {ta['total']}")
-        elif ta["first"] == tb["first"] and (
-            changed := [ta["first"] + i for i, (x, y) in enumerate(zip(ta["lines"], tb["lines"])) if not _same_line(x, y)]
-        ):
+        elif changed := [n for i, x in enumerate(ta["lines"]) if 0 <= (n := ta["first"] + i) - tb["first"] < len(tb["lines"]) and not _same_line(x, tb["lines"][n - tb["first"]])]:
             out.append("text changed on line " + ", ".join(map(str, changed[:6])))
         if ta["caret"] != tb["caret"]:
             out.append(f"the caret is on line {tb['caret']}")
@@ -330,6 +335,8 @@ def diff(a: dict, b: dict, under: dict | None = None) -> list[str]:
             out.append(f"the caret is at column {tb.get('column')}")
         if ta.get("selection") != tb.get("selection") or ta.get("selected") != tb.get("selected"):
             out.append("the selection changed")
+        if ta.get("seen") != tb.get("seen"):
+            out.append(f"lines {tb['seen'][0]}-{tb['seen'][1]} are in sight" if tb.get("seen") else "all lines are in sight")
     if a.get("copies") != b.get("copies"):
         out.append("something new is on the clipboard")
     if a.get("saved") and b.get("saved") and a["saved"] != b["saved"] and a.get("window") == b.get("window"):
@@ -435,6 +442,7 @@ class Core:
         self.on: set[tuple[str, str, str]] = set()  # menu items that had their tick already
         self.on_again = False
         self.left = self.backed = self.blind = False
+        self.talked = False  # a done after talk was sent back once
         self.winding = 0  # rounds, and steps that failed or did nothing
         self.did: list[str] = []  # the lines that acted, for "undo that"
         self.unchecked: set[tuple] = set()  # sent, and nobody saw a result
@@ -582,8 +590,9 @@ class Core:
                     self.steps.append(f"{raw[:120]} -> not run: {exc}{REST}")
                     return None, state, moved, why
                 if line.ends:
-                    if talk and line.verb in ("done", "done_if"):
+                    if talk and line.verb in ("done", "done_if") and not (self.talked and not ran):
                         # The talk may be of a step that was never done.
+                        self.talked = True
                         self.steps.append(f"{line.raw} -> not yet: you wrote it after talk. Write only the done line if the STATE shows it")
                         return None, state, moved, why
                     self.blind = ran > 0  # written before the model saw what its lines did
@@ -664,6 +673,10 @@ class Core:
                     self.did.append(line.raw + ("" if changed else " (nothing showed)"))
                 if changed:
                     self.steps.append(f"{line.raw} -> " + "; ".join(changed)[:500])
+                    # Several pages written at once go past what they look for.
+                    if line.verb == "scroll" and not line.named and _fits(request, after) > _fits(request, got.get("before") or batch):
+                        self.steps[-1] += "; what they named may be in sight now" + REST
+                        return None, state, moved, "I did not get to the end."
                 elif got.get("already") and line.verb == "menu":
                     # The model must see this: it may have been asked to turn it off.
                     self.on.add(key)
@@ -677,7 +690,7 @@ class Core:
                     self.winding += 1
                     if self.problem:
                         self.problem = "The next try changed nothing on the screen."
-                    end_ = "; it is at that end already, or another part has the focus: the other direction may be what they want" if line.verb == "scroll" or ENDS & set(line.args.get("keys") or ()) else ""
+                    end_ = "; it is at that end already, or another part has the focus: the other direction may be what they want" + (", or the list that holds an element: scroll down #N" if line.verb == "scroll" and "n" not in line.args else "") if line.verb == "scroll" or ENDS & set(line.args.get("keys") or ()) else ""
                     self.steps.append(f"{line.raw} -> nothing changed on the screen{end_}{REST}")
                     return None, state, moved, "Nothing changed on the screen."
         finally:
@@ -687,7 +700,7 @@ class Core:
 
     async def do(self, line: Line, batch: dict) -> dict | None:
         args = dict(line.args)
-        if line.named:
+        if line.named and line.verb == "press":
             n, wrong = meant(batch, args["n"], line.named)
             if wrong:
                 return {"ok": False, "error": wrong, "state": None}
@@ -712,6 +725,8 @@ class Core:
                 before = last.get("state") or before or batch
                 last = await self.send(line, args, before)
             return last or got
+        if line.verb == "scroll" and line.named:
+            return await self.scroll_to(line, args, batch, got)
         if got and before:
             got = {**got, "before": before}
         if got and got.get("ask"):
@@ -726,6 +741,25 @@ class Core:
             got = got and {**got, "before": before}
             if got and got.get("ask"):
                 return {"ok": False, "error": "it changed while the user was asked"}
+        return got
+
+    async def scroll_to(self, line: Line, args: dict, batch: dict, got: dict | None) -> dict | None:
+        """Page after page until the words show or the end is there."""
+        before = batch
+        for _ in range(PAGES):
+            now = (got or {}).get("state")
+            if not got or not got.get("ok") or not now or has(now, line.named):
+                return got
+            if not diff(before, now):
+                return {**got, "ok": False, "error": f"{_q(line.named)} did not show up to the end; it may be the other way, or have another name"}
+            # The numbers are new on each page: the same list is where its last or first element was.
+            if "n" in args:
+                sides = now.get({"down": "below", "up": "above"}.get(args["target"], args["target"])) or []
+                if not sides:
+                    return {**got, "ok": False, "error": f"{_q(line.named)} did not show up to the end; it may be the other way, or have another name"}
+                args = {**args, "n": min(sides, key=lambda k: abs(k - args["n"])) or args["n"]}
+            before = now
+            got = await self.send(line, args, now)
         return got
 
     async def send(self, line: Line, args: dict, batch: dict) -> dict | None:
@@ -837,6 +871,12 @@ def meant(state: dict, n: int, name: str) -> tuple[int, str]:
     if len(same) == 1 and not part:  # "Save" for "Save as" with a "Save" beside it stays unclear
         return same[0], ""
     return n, f"#{n} is {_flat(own['role'])} {_q(own.get('name'))}, not {_q(name)}; see the STATE for the right number"
+
+
+def _fits(request: str, state: dict) -> int:
+    """How many words of the request the best name on the screen has."""
+    want = set(_words(request))
+    return max((len(want.intersection(_words(str(e.get("name") or "")))) for e in state.get("elements") or []), default=0)
 
 
 def _is_talk(raw: str) -> bool:

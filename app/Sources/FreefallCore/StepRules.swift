@@ -96,6 +96,8 @@ public struct CoreText: Codable, Equatable, Sendable {
     /// First and last selected line; nil without a selection.
     public var selected: [Int]?
     public var selection: String?
+    /// First and last line in sight; nil when all are, or the app does not say.
+    public var seen: [Int]?
     public var lines: [String]
     public init(first: Int, total: Int, caret: Int, column: Int? = nil, selected: [Int]? = nil, selection: String? = nil, lines: [String]) {
         self.first = first
@@ -123,6 +125,8 @@ public struct CoreState: Codable, Equatable, Sendable {
     /// A list goes on out of sight after (before) these elements; 0 is the page itself.
     public var below: [Int]?
     public var above: [Int]?
+    public var left: [Int]?
+    public var right: [Int]?
     public var menus: [CoreMenu]
     public var thin: Bool?
     /// The address of the page a browser has open, from the browser itself. For
@@ -457,6 +461,14 @@ public struct StepLines: Equatable, Sendable {
 
     public func applying(_ e: Edit) -> String { (text as NSString).replacingCharacters(in: e.range, with: e.text) }
 
+    /// The lines between two heights, counted from a line whose place is known.
+    public func inSight(top: Double, bottom: Double, caretLine: Int, at y: Double, height: Double) -> NSRange? {
+        guard height > 1, bottom > top else { return nil }
+        let first = max(1, caretLine + Int(((top - y) / height).rounded(.up))), last = min(count, caretLine + Int(((bottom - y) / height).rounded(.down)) - 1)
+        guard first <= last else { return nil }
+        return NSRange(location: starts[first - 1], length: max(1, NSMaxRange(range(last)) - starts[first - 1]))
+    }
+
     /// How much of a line the state shows: a paragraph can be one long line, and
     /// near the caret it is the one being edited.
     public static func shown(_ n: Int, caret: Int, selected: ClosedRange<Int>? = nil) -> Int {
@@ -468,10 +480,16 @@ public struct StepLines: Equatable, Sendable {
         lines.first { $0 <= count && line($0).count > Self.shown($0, caret: caret, selected: selected) }
     }
 
-    /// About `span` lines around the caret, for the state.
-    public func around(caret: Int, selected: NSRange, span: Int = 40) -> CoreText {
+    /// About `span` lines around the caret, for the state. When the user has
+    /// scrolled away from it, what they see.
+    public func around(caret: Int, selected: NSRange, span: Int = 40, visible: NSRange? = nil) -> CoreText {
         let c = number(at: min(caret, length))
-        let first = max(1, min(c - span / 2, count - span + 1)), last = min(count, first + span - 1)
+        var seen: ClosedRange<Int>?
+        if let v = visible, v.length > 0, v.location >= 0, v.location < length, v.length < length {
+            seen = number(at: v.location)...number(at: min(NSMaxRange(v), length) - 1)
+        }
+        let middle = seen.map { $0.contains(c) ? c : ($0.lowerBound + $0.upperBound) / 2 } ?? c
+        let first = max(1, min(middle - span / 2, count - span + 1)), last = min(count, first + span - 1)
         let inside = selected.length > 0 && NSMaxRange(selected) <= length ? number(at: selected.location)...number(at: NSMaxRange(selected)) : nil
         // Bridge once for the whole excerpt, and never count all of a long line.
         let source = text as NSString
@@ -481,10 +499,47 @@ public struct StepLines: Equatable, Sendable {
             return line[..<end] + "…"
         }
         var t = CoreText(first: first, total: count, caret: c, column: min(caret, length) - starts[c - 1] + 1, lines: excerpt)
+        t.seen = seen.map { [$0.lowerBound, $0.upperBound] }
         if selected.length > 0, selected.location + selected.length <= length {
             t.selected = [number(at: selected.location), number(at: selected.location + selected.length)]
             t.selection = String(source.substring(with: selected).prefix(200))
         }
         return t
+    }
+}
+
+public enum StepScroll {
+    /// One page in turns of the wheel, in points. A little stays in sight, so
+    /// nothing is passed over.
+    public static func page(_ room: Double) -> [Int] {
+        var left = max(20, Int(room * 0.85)), out: [Int] = []
+        while left > 0 {
+            out.append(min(left, 120))
+            left -= 120
+        }
+        return out
+    }
+}
+
+/// The sides on which a list or a page goes on out of sight.
+public struct Edges: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let up = Edges(rawValue: 1), down = Edges(rawValue: 2), left = Edges(rawValue: 4), right = Edges(rawValue: 8)
+
+    public init(up: Bool, down: Bool) { self = [up ? .up : [], down ? .down : []] }
+
+    /// Chrome shrinks what is out of sight to nothing, at the edge it is behind.
+    /// One such child can be a hidden label; the two first or last are a list. At
+    /// the end of the window one is enough: the page goes on below.
+    public static func flat(_ first: [CGRect], _ last: [CGRect], in f: CGRect, window: CGRect? = nil) -> Edges {
+        func all(_ r: [CGRect], _ is_: (CGRect) -> Bool) -> Bool { r.count == 2 && r.allSatisfy(is_) }
+        var out: Edges = []
+        if all(first, { $0.height < 1.5 && $0.width > 1.5 && $0.maxY <= f.minY + 1.5 }) { out.insert(.up) }
+        if all(last, { $0.height < 1.5 && $0.width > 1.5 && $0.minY >= f.maxY - 1.5 }) { out.insert(.down) }
+        if let w = window, abs(f.maxY - w.maxY) < 2, let k = last.last, k.height < 1.5, k.width > 1.5, k.minY >= f.maxY - 1.5 { out.insert(.down) }
+        if all(first, { $0.width < 1.5 && $0.maxX <= f.minX + 1.5 }) { out.insert(.left) }
+        if all(last, { $0.width < 1.5 && $0.minX >= f.maxX - 1.5 }) { out.insert(.right) }
+        return out
     }
 }

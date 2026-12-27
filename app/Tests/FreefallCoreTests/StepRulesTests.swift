@@ -113,3 +113,48 @@ import Testing
     #expect(p == [CGPoint(x: 50, y: 10), CGPoint(x: 25, y: 10), CGPoint(x: 75, y: 10), CGPoint(x: 10, y: 10)])
     #expect(StepNames.points(in: CGRect(x: 0, y: 0, width: 100, height: 80)).count == 6)
 }
+
+/// A line of the wheel is 40 points in Chrome and 10 in a list of the Mac: a page of lines passed over half of it.
+@Test func aPageIsWhatIsInSight() {
+    #expect(StepScroll.page(800).reduce(0, +) == 680)
+    #expect(StepScroll.page(800).allSatisfy { $0 > 0 && $0 <= 120 })
+    #expect(StepScroll.page(100) == [85])
+    #expect(StepScroll.page(0) == [20])
+}
+
+/// The user scrolled away from the caret: "this line" is one they see.
+@Test func theTextInSightIsShown() {
+    let l = StepLines((1...300).map { "line \($0)" }.joined(separator: "\n"))
+    let at = NSRange(location: l.starts[99], length: l.starts[130] - l.starts[99])
+    let t = l.around(caret: 0, selected: NSRange(), visible: at)
+    #expect(t.seen == [100, 130] && t.caret == 1)
+    #expect(t.first <= 100 && t.first + t.lines.count > 130)
+    let near = l.around(caret: l.starts[104], selected: NSRange(), visible: at)
+    #expect(near.first == 85 && near.seen == [100, 130])
+    #expect(l.around(caret: 0, selected: NSRange(), visible: NSRange(location: 0, length: l.length)).seen == nil)
+    #expect(l.around(caret: 0, selected: NSRange(), visible: NSRange(location: 99999, length: 5)).seen == nil)
+}
+
+@Test func theLinesInSightAreCountedFromTheCaret() {
+    let l = StepLines((1...200).map { "line \($0)" }.joined(separator: "\n"))
+    let r = l.inSight(top: 100, bottom: 320, caretLine: 1, at: -1120, height: 22)  // line 1 is far above
+    #expect(r.map { [l.number(at: $0.location), l.number(at: NSMaxRange($0))] } == [57, 65])
+    #expect(l.inSight(top: 0, bottom: 100, caretLine: 1, at: 200, height: 22) == nil)
+}
+
+/// Measured in Chrome, Dec 27: a list of 40 folders in a panel of 500 points, a table of 30 weeks in 700.
+@Test func aWebPanelThatGoesOnIsSeen() {
+    let f = CGRect(x: 22, y: 142, width: 260, height: 500)
+    let shown = [CGRect(x: 22, y: 142, width: 260, height: 38), CGRect(x: 22, y: 180, width: 260, height: 37)]
+    let under = Array(repeating: CGRect(x: 22, y: 642, width: 260, height: 0), count: 2)
+    let over = Array(repeating: CGRect(x: 22, y: 142, width: 260, height: 1), count: 2)
+    #expect(Edges.flat(shown, under, in: f) == .down)
+    #expect(Edges.flat(over, under, in: f) == [.up, .down])
+    #expect(Edges.flat(shown, shown, in: f).isEmpty)
+    #expect(Edges.flat([over[0], shown[0]], shown, in: f).isEmpty)  // one hidden label
+    #expect(Edges.flat(shown, [shown[1], under[0]], in: f).isEmpty)
+    #expect(Edges.flat(shown, [shown[1], under[0]], in: f, window: CGRect(x: 0, y: 0, width: 1200, height: 642)) == .down)
+    let row = CGRect(x: 33, y: 212, width: 699, height: 24)
+    let beside = Array(repeating: CGRect(x: 732, y: 238, width: 0, height: 1), count: 2)
+    #expect(Edges.flat(shown, beside, in: row) == .right)
+}
