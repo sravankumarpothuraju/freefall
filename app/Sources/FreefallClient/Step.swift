@@ -587,6 +587,11 @@ final class CoreStepper {
                     if Self.rows.contains(r.role) || AXNode.pressRoles.contains(r.role) { down = r.role == "AXRow" && name.isEmpty }
                 }
             }
+            // An open branch of a web page's tree has its leaves inside its own row.
+            if r.role == "AXRow", r.subrole == "AXOutlineRow", !down {
+                let leaves = r.children.prefix(12).filter { $0.role == "AXGroup" || $0.role == "AXList" }.flatMap { $0.children.prefix(150) }.filter { $0.role == "AXRow" }
+                stack.append(contentsOf: leaves.reversed().map { ($0, own, nowDialog) })
+            }
             guard down else { continue }
             // A paragraph with links in it is one text; its links come at the end.
             if state.elements.count < 165, r.role == "AXGroup", own.isEmpty, (3...120).contains(r.children.count), let f = r.frame, f.height > 8,
@@ -1297,7 +1302,7 @@ final class CoreStepper {
                 // The day of a date is a number box: a click only puts the focus there.
                 if node.role == "AXSlider" {
                     try go()
-                    try slide(node, to: text)
+                    try slide(node, to: text, root, pid)
                     return true
                 }
                 let number = node.role == "AXIncrementor"
@@ -1469,7 +1474,7 @@ final class CoreStepper {
     }
 
     /// A slider goes to a number, or to a part of its way ("70%").
-    private func slide(_ node: AXNode, to text: String) throws {
+    private func slide(_ node: AXNode, to text: String, _ root: AXNode, _ pid: pid_t) throws {
         func at(_ key: String) -> Double? { (node.attr(key) as? NSNumber)?.doubleValue }
         guard let was = at(kAXValueAttribute) else { throw Refused.failed("this slider does not say where it is; use the arrow keys") }
         guard let want = StepNames.place(text, min: at(kAXMinValueAttribute), max: at(kAXMaxValueAttribute)) else { throw Refused.failed("a slider takes a number") }
@@ -1481,8 +1486,16 @@ final class CoreStepper {
                 if let v = at(kAXValueAttribute), near(v) { return }
             }
         }
-        // Step by step, as with its arrow keys, to the nearest place it has.
+        // As a hand does it: there on its way, when that is far; then step by
+        // step, as with its arrow keys, to the nearest place it has.
         var v = at(kAXValueAttribute) ?? was
+        if let low = at(kAXMinValueAttribute), let high = at(kAXMaxValueAttribute), high > low, abs(v - want) > (high - low) / 20,
+           let f = node.frame, f.width > f.height, node.shown(f).width > f.width - 2 {
+            let p = CGPoint(x: f.minX + f.width * (want - low) / (high - low), y: f.midY)
+            if (try? click(p, pid, onTop: { self.executor.onTop(node, at: $0, of: root) })) != nil {
+                for _ in 0..<12 { try pause(0.025); if let now = at(kAXValueAttribute), now != v { v = now; break } }
+            }
+        }
         let end = Date().addingTimeInterval(8)
         while !near(v), Date() < end {
             guard node.perform(v < want ? kAXIncrementAction : kAXDecrementAction) else { throw Refused.failed("the slider did not take that; press it and use the arrow keys") }
@@ -1493,6 +1506,25 @@ final class CoreStepper {
             if passed, abs(now - want) > abs(v - want) { _ = node.perform(now < want ? kAXIncrementAction : kAXDecrementAction); try pause(0.1); return }
             v = now
             if passed { return }
+        }
+        // Some take only their arrow keys: one tells how far a step goes.
+        func key(_ up: Bool, _ times: Int) throws {
+            for _ in 0..<times {
+                guard alive() else { throw Refused.failed("stopped") }
+                _ = executor.execute(.press(keys: [up ? "right" : "left"]), mapping: nil, stillAimed: alive)
+            }
+            try pause(0.12)
+        }
+        if !near(v), node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) == true {
+            try pause(0.05)
+            guard root.focused.map({ $0.isRelated(to: node) }) == true else { throw Refused.failed("the slider did not take the focus") }
+            try key(want > v, 1)
+            let step = abs((at(kAXValueAttribute) ?? v) - v), now = at(kAXValueAttribute) ?? v
+            if step > 0 {
+                let left = (abs(want - now) / step).rounded()
+                if left >= 1 { try key(want > now, Int(Swift.min(left, 120))) }
+                return
+            }
         }
         if v == was { throw Refused.failed("the slider does not move") }
     }
@@ -1513,7 +1545,16 @@ final class CoreStepper {
     }
 
     private func click(_ node: AXNode, _ root: AXNode, _ pid: pid_t, times: Int = 1, held: [String] = []) throws {
-        try send(try free(node, root, pid), times: times, held: held)
+        // The empty part of a page's row can do nothing: its name does what the row is for.
+        // Where the name is no element of its own, it stands at the start; the
+        // middle of an open branch of a tree is one of its leaves.
+        var hand: CGPoint?
+        if Self.rows.contains(node.role), node.isInPage, let f = node.frame {
+            let p = CGPoint(x: f.minX + min(12, f.width / 4), y: f.minY + min(10, f.height / 2))
+            hand = node.handle.flatMap { try? free($0, root, pid) }
+                ?? (inTheWay(p, pid) { self.executor.onTop(node, at: $0, of: root) } == nil ? p : nil)
+        }
+        try send(try hand ?? free(node, root, pid), times: times, held: held)
     }
 
     /// A point of it that nothing covers.
