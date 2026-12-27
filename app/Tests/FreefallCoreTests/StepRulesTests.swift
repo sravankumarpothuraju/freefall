@@ -234,6 +234,16 @@ import Testing
     #expect(StepNames.way(from: a, to: a).allSatisfy { $0 == a })
 }
 
+@Test func aDrawnLineGoesThroughItsPoints() {
+    let p = [CGPoint(x: 0, y: 0), CGPoint(x: 240, y: 0), CGPoint(x: 240, y: 120), CGPoint(x: 0, y: 120)]
+    let w = StepNames.way(through: p)
+    for q in p.dropFirst() { #expect(w.contains { hypot($0.x - q.x, $0.y - q.y) < 0.01 }, "\(q)") }
+    #expect(abs(w.last!.x) < 0.01 && abs(w.last!.y - 120) < 0.01)
+    #expect(w.allSatisfy { $0.y < 0.01 || $0.x > 239.9 || $0.y > 119.9 })  // no corner is cut
+    #expect(StepNames.way(through: Array(p.prefix(2))) == StepNames.way(from: p[0], to: p[1]))
+    #expect(StepNames.way(through: []).isEmpty)
+}
+
 @Test func aQuestionAboutLinesHasTheirFirstWords() {
     #expect(StepNames.quote(["  Thank you."]) == ": \"Thank you.\"")
     #expect(StepNames.quote(["", "one", "two"]) == ": \"one…\"")

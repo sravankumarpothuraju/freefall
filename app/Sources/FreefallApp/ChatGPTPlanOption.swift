@@ -59,6 +59,7 @@ extension AppState {
     /// A key was saved for `account`. On the Demo model this selects that
     /// key's provider, so Demo never silently stays on; then the brain restarts.
     func keySaved(account: String) {
+        defaults.set(KeyWait.build, forKey: "keyOpenedBy." + account)  // the user is here: it may be read at once
         AppState.keyPresence.clear()
         if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
             provider = name

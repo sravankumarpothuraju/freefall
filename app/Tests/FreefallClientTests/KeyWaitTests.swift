@@ -54,6 +54,19 @@ private final class Asked: @unchecked Sendable {
         #expect(keys(w, k)["LOCKED"] == "new" || patient["LOCKED"] == "new")
     }
 
+    /// Dec 27: each new build opened one more password window at its start, one behind the other.
+    @Test func aStartAsksForNoKeyItCanDoWithout() {
+        func split(_ asking: Bool, _ opened: String?, saved: Bool = true) -> ([String], [String]) {
+            let s = KeyWait.split(["BACKUP"], build: "2", asking: asking, opened: { _ in opened }, saved: { _ in saved })
+            return (s.read, s.locked)
+        }
+        #expect(split(false, nil) == ([], ["BACKUP"]))
+        #expect(split(false, "1") == ([], ["BACKUP"]))  // allowed for the build before
+        #expect(split(false, "2") == (["BACKUP"], []))
+        #expect(split(true, "1") == (["BACKUP"], []))  // the user clicked
+        #expect(split(false, nil, saved: false) == (["BACKUP"], []))  // nothing to ask for
+    }
+
     @Test func theStartWaitsForAKeyItNeedsAndSaysSo() {
         let w = KeyWait(patience: 0.1), k = Asked()
         k.lock.withLock { k.value = "secret" }

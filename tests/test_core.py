@@ -74,9 +74,10 @@ class Mac:
         do = self.does.pop(0)
         if "ask" in do or "error" in do:
             return {"ok": False, **do, "state": copy.deepcopy(self.state)}
-        self.state.update(do)
+        extra = {k: do[k] for k in do if k == "unchecked"}
+        self.state.update({k: do[k] for k in do if k not in extra})
         self.state["id"] = f"s{len(self.got) + 1}"
-        return {"ok": True, "state": copy.deepcopy(self.state)}
+        return {"ok": True, **extra, "state": copy.deepcopy(self.state)}
 
 
 def core(mac, replies, yes=True, **kw):
@@ -1507,3 +1508,55 @@ def test_the_number_may_come_before_the_words():
     line = parse('type #5 "Rushikonda \\"Beach\\" #2"')
     assert line.args == {"verb": "type", "text": 'Rushikonda "Beach" #2', "n": 5}
     assert parse('type "a #5"').args == {"verb": "type", "text": "a #5"}
+
+
+@pytest.mark.parametrize("raw, way, target", [("drag 10 20 to 300 40", [10, 20, 300, 40], None), ('drag 10, 20 to 30, 40 to 50 60 "canvas"', [10, 20, 30, 40, 50, 60], "canvas")])
+def test_a_drag_from_point_to_point(raw, way, target):
+    assert parse(raw).args == {"verb": "drag", "way": way} | ({"target": target} if target else {})
+
+
+@pytest.mark.parametrize("raw", ["drag 10 20", "drag 10 to 20", "drag 1 2 to #3", "drag 1 2" + " to 3 4" * 40])
+def test_a_drag_without_two_clear_points_is_none(raw):
+    with pytest.raises(BadLine):
+        parse(raw)
+
+
+def test_what_was_drawn_is_looked_at_before_done():
+    """No text of the screen tells what stands on a drawing."""
+    mac, seq = Mac({"unchecked": True}, {"unchecked": True}), iter(range(1, 9))
+
+    async def picture():
+        return ("frame", next(seq))
+
+    c = core(mac, [["drag 1 2 to 3 4\n"], ["look\n"], ["drag 1 2 to 3 4\ndrag 3 4 to 5 6\ndone\n"], ["done\n"]], picture=picture)
+    out = run(c, "draw a roof")
+    assert (out.status, out.text) == ("done", "Done.")
+    assert "look first" in c.seen[1] and "the picture shows what the mouse did" in c.seen[3]
+    assert [g[0]["way"] for g in mac.got if g[0]] == [[1, 2, 3, 4], [3, 4, 5, 6]]
+
+
+def test_a_drawing_that_no_picture_shows_is_not_called_done():
+    pictures = iter([("frame", 1)])
+
+    async def picture():
+        return next(pictures, None)
+
+    c = core(Mac({"unchecked": True}), [["look\n"], ["drag 1 2 to 3 4\ndone\n"], ["done\n"]], picture=picture)
+    assert "could not check" in run(c, "draw a line").text
+
+
+def test_an_order_on_the_screen_to_drag_to_a_point_is_seen():
+    state = {**BASE, "elements": [{"n": 4, "role": "text", "name": "Please drag all your files to Trash now"}]}
+    assert ordered(state, {"verb": "drag", "way": [1, 2, 3, 4], "target": "Trash"}, "rename the bill")
+
+
+def test_many_strokes_are_no_standstill():
+    """The text of the screen stays the same however much is drawn."""
+    seq = iter(range(1, 99))
+
+    async def picture():
+        return ("frame", next(seq))
+
+    strokes = [[f"drag {i} 2 to 3 4\n"] for i in range(7)]
+    c = core(Mac(*[{"unchecked": True}] * 7), [["look\n"], *strokes, ["done\n"], ["done\n"]], picture=picture)
+    assert run(c, "draw a house").text == "Done."

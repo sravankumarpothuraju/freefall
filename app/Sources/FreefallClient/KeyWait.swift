@@ -56,6 +56,21 @@ public final class KeyWait: @unchecked Sendable {
         return out
     }
 
+    /// Which of these can be read without a password window, and which would
+    /// open one: macOS asks again after each new build. A start opens none for
+    /// a key it can do without; the user opens it with a click (`asking`).
+    public static func split(_ accounts: [String], build: String, asking: Bool, opened: (String) -> String?,
+                             saved: (String) -> Bool) -> (read: [String], locked: [String]) {
+        let locked = asking ? [] : accounts.filter { opened($0) != build && saved($0) }
+        return (accounts.filter { !locked.contains($0) }, locked)
+    }
+
+    /// This build of the app, as macOS tells one from the next.
+    public static let build: String = {
+        let a = Bundle.main.executablePath.flatMap { try? FileManager.default.attributesOfItem(atPath: $0) }
+        return "\((a?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) \(a?[.size] as? Int ?? 0)"
+    }()
+
     /// Is the user being asked for this one now?
     func isOpen(_ account: String) -> Bool { lock.withLock { open.contains(account) } }
 

@@ -30,6 +30,8 @@ public struct CoreLine: Codable, Equatable, Sendable {
     public var x: Int?
     public var y: Int?
     public var frame_seq: UInt32?
+    /// drag: the points of that screenshot it goes through, x y x y …
+    public var way: [Int]?
     /// The model says this needs a yes.
     public var risky: Bool?
     /// What the user said yes to: the `ask` of the refusal, word for word.
@@ -458,6 +460,18 @@ public enum StepNames {
     }
 
     /// The points a drag goes through: small steps at first, so that the app sees it begin.
+    /// A line that is drawn through points: small steps, so that it stays a line.
+    public static func way(through points: [CGPoint]) -> [CGPoint] {
+        zip(points, points.dropFirst()).enumerated().flatMap { i, p -> [CGPoint] in
+            if i == 0 { return way(from: p.0, to: p.1) }
+            let n = max(2, min(12, Int(hypot(p.1.x - p.0.x, p.1.y - p.0.y) / 12)))
+            return (1...n).map { k in
+                let t = CGFloat(k) / CGFloat(n)
+                return CGPoint(x: p.0.x + (p.1.x - p.0.x) * t, y: p.0.y + (p.1.y - p.0.y) * t)
+            }
+        }
+    }
+
     public static func way(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
         let dx: CGFloat = b.x - a.x, dy: CGFloat = b.y - a.y, long: CGFloat = hypot(dx, dy)
         let begin: CGFloat = long > 0 ? min(0.4, 6 / long) : 0

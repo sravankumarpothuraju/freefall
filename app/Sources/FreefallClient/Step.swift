@@ -1114,7 +1114,7 @@ final class CoreStepper {
                     .contains(where: { n in n.frame.map { n.shown($0).intersection(shown) }.map { !$0.isNull && $0.height > 4 } ?? false }) { return true }
             }
             let now = sight()
-            if now == before { still += 1; try pause(0.5) } else { still = 0 }  // it may still load
+            if now == before { still += 1; if still < 2 { try pause(0.5) } } else { still = 0 }  // it may still load
             before = now
         }
         return false
@@ -1312,6 +1312,7 @@ final class CoreStepper {
             return true
 
         case "drag":
+            if l.way != nil { return try dragPoints(l, root: root, pid: pid, app: name, mapping: mapping, gate: { try ask($0, risk: $1, context: $2) }, go: go) }
             let (a, _, what, _, _) = try same(l.n, seen), (b, _, place, inDialog, _) = try same(l.to, seen)
             guard !CFEqual(a.element, b.element) else { throw Refused.failed("it is dragged onto itself") }
             guard !a.isSecure, !b.isSecure else { throw Refused.failed("that is a password field") }
@@ -1326,7 +1327,7 @@ final class CoreStepper {
             try ask("Drag \(load) to \"\(place.isEmpty ? "a place without a name" : short(place))\" in \(name)",
                     risk: StepRisk.onto(place) || inDialog && place.isEmpty, context: (all.isEmpty ? [what] : all).joined(separator: "\n") + "\n" + place)
             try go()
-            try drag(from, to)
+            try drag(StepNames.way(from: from, to: to), from: from)
             return true
 
         case "menu":
@@ -1760,7 +1761,8 @@ final class CoreStepper {
     /// As a hand does it: apps begin a drag after some movement, and a target
     /// has to see the pointer over it before the button is let go. A stop in
     /// the middle lets go where it began: nothing is dropped.
-    private func drag(_ a: CGPoint, _ b: CGPoint) throws {
+    private func drag(_ way: [CGPoint], from a: CGPoint) throws {
+        let b = way.last ?? a
         func out(_ e: OSEvent, then ms: Int) throws {
             do { try executor.postAll([e], to: .system) } catch { throw Refused.failed("the drag did not go out") }
             for _ in 0..<max(1, ms / 25) {
@@ -1773,7 +1775,7 @@ final class CoreStepper {
         }
         try out(OSEvent(.mouseMove, x: a.x, y: a.y), then: 25)
         try out(OSEvent(.mouseDown, x: a.x, y: a.y, clickState: 1), then: 200)
-        for p in StepNames.way(from: a, to: b) { try out(OSEvent(.mouseDrag, x: p.x, y: p.y), then: 25) }
+        for p in way { try out(OSEvent(.mouseDrag, x: p.x, y: p.y), then: 25) }
         try out(OSEvent(.mouseDrag, x: b.x, y: b.y), then: 500)
         try out(OSEvent(.mouseUp, x: b.x, y: b.y, clickState: 1), then: 0)
     }
@@ -1788,18 +1790,44 @@ final class CoreStepper {
         do { try executor.postAll(evs, to: .system) } catch { throw Refused.failed("the click did not go out") }
     }
 
+    /// What the mouse reaches: an Open or Save window drawn by macOS is on top of the app's own.
+    private func reached(at p: CGPoint, root: AXNode, pid: pid_t) -> AXNode? {
+        let top = AXNode.anywhere(at: p)
+        let hit = top?.pid == pid && top?.role != "AXApplication" ? top : root.elementOrDeepest(at: p)
+        // Some apps answer with the whole window: the thing in it counts. Not found: nobody knows its name.
+        if let h = hit, ["AXWindow", "AXSheet", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"].contains(h.role) {
+            return h.smallest(at: p) ?? (h.role == "AXWindow" || h.role == "AXSheet" ? nil : h)
+        }
+        return hit
+    }
+
+    /// Through points of the screenshot: a line on a drawing, a corner that is
+    /// pulled. What is drawn is mostly told in no words: the brain looks.
+    private func dragPoints(_ l: CoreLine, root: AXNode, pid: pid_t, app: String, mapping: Mapping?,
+                            gate: (String, Bool, String) throws -> Void, go: () throws -> Void) throws -> Bool {
+        guard let w = l.way, w.count >= 4, w.count % 2 == 0, let m = mapping else { throw Refused.failed("drag needs two points, after look") }
+        let points = stride(from: 0, to: w.count, by: 2).map { i in m.toGlobal(Double(w[i]), Double(w[i + 1])) }.map { CGPoint(x: $0.x, y: $0.y) }
+        for p in points { if let why = inTheWay(p, pid, nil) { throw Refused.failed(why) } }
+        let a = reached(at: points[0], root: root, pid: pid), b = reached(at: points[points.count - 1], root: root, pid: pid)
+        guard a?.isSecure != true, b?.isSecure != true else { throw Refused.failed("that is a password field") }
+        func name(_ n: AXNode?) -> String { n.flatMap(Read.init)?.name ?? "" }
+        // Inside one thing it moves or draws in there. Onto another, that one
+        // may throw away or send: its name counts, or what the model says of it.
+        let one = a.flatMap { a in b.map { CFEqual(a.element, $0.element) } } ?? false
+        let place = [name(b), l.target ?? ""].filter { !$0.isEmpty }, dialog = b.map(Self.dialogText) ?? ""
+        let risk = place.contains(where: StepRisk.onto) || !one && (place.isEmpty || !dialog.isEmpty)
+        try gate("Drag with the mouse to \(place.first.map { "\"\($0.prefix(60))\"" } ?? "a place without a name") in \(app)", risk, "\(points) \(dialog)")
+        try go()
+        try drag(StepNames.way(through: points), from: points[0])
+        return false
+    }
+
     /// A point the model saw in the screenshot after `look`.
     private func pressPoint(_ l: CoreLine, root: AXNode, pid: pid_t, app: String, mapping: Mapping?,
                             gate: (String, Bool, String) throws -> Void, go: () throws -> Void) throws -> Bool {
         guard let x = l.x, let y = l.y, let m = mapping else { throw Refused.failed("press needs #N, or a point after look") }
         let g = m.toGlobal(Double(x), Double(y)), p = CGPoint(x: g.x, y: g.y)
-        // What the click reaches: an Open or Save window drawn by macOS is on top of the app's own.
-        let top = AXNode.anywhere(at: p)
-        var hit = top?.pid == pid && top?.role != "AXApplication" ? top : root.elementOrDeepest(at: p)
-        // Some apps answer with the whole window: the thing in it counts. Not found: nobody knows its name.
-        if let h = hit, ["AXWindow", "AXSheet", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"].contains(h.role) {
-            hit = h.smallest(at: p) ?? (h.role == "AXWindow" || h.role == "AXSheet" ? nil : h)
-        }
+        let hit = reached(at: p, root: root, pid: pid)
         if hit?.isSecure == true, hit?.isText == true { throw Refused.failed("that is a password field") }
         let r = hit.flatMap(Read.init)
         let real = r.map { $0.name.isEmpty ? (hit?.value.map { String($0.prefix(80)) } ?? "") : $0.name } ?? ""

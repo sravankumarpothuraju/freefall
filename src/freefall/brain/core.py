@@ -28,6 +28,7 @@ READ_ON = "read -> a part"
 ASK_AFTER = 12  # then the user says whether to go on: each call uses their plan
 STEPS_SHOWN = 40
 MAX_LINES = 8  # per reply
+WAY_POINTS = 40  # of one line that is drawn
 SLOW_S = 15  # one slow scroll; it goes on while the page moves
 SLOW_PARTS = 12
 NOTED = "you noted: "
@@ -59,7 +60,7 @@ window "App" X Y W H         put an app's window at a part of the screen, 0 to 1
 open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward, or an open window by its title. When an app on this Mac has the name they said, it is the app, not its website
 scroll down                  or up, left, right: one page. "scroll down slowly" moves on by itself until they say stop, for reading along. scroll down #N scrolls the list that holds #N. scroll down #N to "words" goes on until these words show: use it when they name something the state does not list and it says OUT OF SIGHT
 read                         the whole text of the page, list or document in front at once, also what is out of sight. For a question, a count, a comparison or a summary that needs more than the state shows; do not scroll through it for that
-look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end
+look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end; and drag X Y to X Y "what it ends on" (from point to point: to draw a line or a shape, to pull a corner; more points, to X Y to X Y, for a line with bends)
 note "words"                 keeps something for later: a result so far when you count, compare or sum up over many pages. What you read in another window or before you scrolled comes back by itself, under READ BEFORE
 End with one of these:
 done                         the lines above do everything asked. When they asked a question, the answer goes with it, short: done "816". If your lines first have to bring the answer on the screen, stop after them and write it when you see it
@@ -156,6 +157,11 @@ def parse(raw: str) -> Line:
         out = line("drag", n=int(m[1]), to=int(m[3]))
         out.named, out.onto = _unquote(m[2] or ""), _unquote(m[4] or "")
         return out
+    if m := re.fullmatch(rf"drag (\d+[ ,]+\d+(?:\s+to \d+[ ,]+\d+)+)(?:\s+{_STR})?", s):
+        way = [int(x) for x in re.findall(r"\d+", m[1])]
+        if len(way) > 2 * WAY_POINTS:
+            raise BadLine(f"at most {WAY_POINTS} points in one line")
+        return line("drag", way=way, target=_unquote(m[2])[:80] if m[2] else None)
     if m := re.fullmatch(rf"press (\d+)[ ,]+(\d+)(?:\s+{_STR})?(?:\s+(cmd|shift))?", s):
         return line("press", x=int(m[1]), y=int(m[2]), target=_unquote(m[3])[:80] if m[3] else None, keys=[m[4]] if m[4] else None)
     if m := re.fullmatch(r"scroll (up|down|left|right)(?:\s+(slowly))?(?:\s+#(\d+))?(?:\s+(slowly))?", s):
@@ -558,6 +564,8 @@ class Core:
         self.winding = 0  # rounds, and steps that failed or did nothing
         self.did: list[str] = []  # the lines that acted, for "undo that"
         self.unchecked: set[tuple] = set()  # sent, and nobody saw a result
+        self.drawn = False  # with the mouse, from point to point: only a picture shows it
+        self.drew = False  # in this round: the same text of the screen is no standstill
         self.frame = None
         self.idle = ""  # what is true when the last action did nothing
         self.problem = ""  # the last action failed
@@ -655,12 +663,13 @@ class Core:
             old = bool(late and self.frame and self.frame is self.shown)
             if old:
                 self.frame = None  # the picture is from before that
-            if (old or self.problem or self.idle or why) and not self.frame and self.picture:
+            if (old or self.problem or self.idle or why or self.drew) and not self.frame and self.picture:
                 self.frame = await self.see(PICTURE_S)
-                if self.frame:
+                if self.pictured():
                     self.steps.append("a picture of the screen is attached: you may press a point in it")
-            if any(x.startswith((NOTED, READ_ON)) and x not in self.steps[:before] for x in self.steps[before:]):
+            if self.drew or any(x.startswith((NOTED, READ_ON)) and x not in self.steps[:before] for x in self.steps[before:]):
                 seen.clear()  # it learned something here
+            self.drew = False
             here = show(state)
             seen[here] = seen.get(here, 0) + 1
             if seen[here] >= SAME_SCREEN:
@@ -744,6 +753,13 @@ class Core:
             self.log("core_no_picture", why=type(exc).__name__)
             return None
 
+    def pictured(self) -> bool:
+        """The model sees next what the mouse drew, or there is no picture."""
+        self.drawn = False
+        if self.frame:
+            self.unchecked = {x for x in self.unchecked if x[0] != "drag"}
+        return bool(self.frame)
+
     async def again(self, state: dict) -> tuple[dict, bool]:
         """A dialog or a page can come after the step was read: the next
         model call must not get the screen from before it."""
@@ -796,6 +812,11 @@ class Core:
                         self.talked = True
                         self.steps.append(f"{line.raw} -> not yet: you wrote it after talk. Write only the done line if the STATE shows it")
                         return None, state, moved, why
+                    if self.drawn and line.verb != "ask" and self.picture:
+                        self.frame = await self.see(LOOK_S)
+                        if self.pictured():
+                            self.steps.append(f"{line.raw[:120]} -> not yet: the picture shows what the mouse did. Write it again if the picture is what they asked for")
+                            return None, state, True, ""
                     self.blind = ran > 0  # written before the model saw what its lines did
                     end, state = await self.finish(line, state, batch)
                     if end:
@@ -818,7 +839,7 @@ class Core:
                     self.frame = (await self.see(LOOK_S) if self.picture else None) or (self.shown if again else None)
                     self.steps.append("look -> " + ("you have the picture already: act on it, or say what you can not find" if again else "the picture is attached" if self.frame else "no picture is available here, also not later: use what the STATE tells. When the rest of the screen does not tell it either, do what can be done and say in done or cant what is not shown"))
                     return None, state, moved or bool(self.frame and not again), "" if self.frame else "I could not see it."
-                numbered = line.verb == "text" or "n" in line.args or "x" in line.args
+                numbered = line.verb == "text" or "n" in line.args or "x" in line.args or "way" in line.args
                 # The same #N of another state is another thing.
                 key = (line.raw, show(state), show(batch) if numbered else "")
                 if key in self.on:  # told before, and written again: go on
@@ -894,6 +915,11 @@ class Core:
                 if line.verb == "type" and (state.get("focus") or {}).get("role") == "combo box":
                     offers = got.get("before") or self.states[-1] if self.states else batch
                 unseen = bool(got.get("unchecked")) and not changed
+                if "way" in line.args:
+                    self.drawn = self.drew = moved = True
+                    self.idle = ""  # a tool that was chosen already is no failure
+                    if self.failed in ("", "drag"):  # it worked now, and a picture will show it
+                        self.problem, self.maybe = "", False
                 what = (line.verb, line.args.get("text"))
                 self.unchecked.discard(what)
                 if got.get("unchecked"):
@@ -967,9 +993,9 @@ class Core:
                 self.sure.add(line.raw)
                 a = args["from"]
                 return {"ok": False, "error": f"nothing was changed yet: line {a} is {_q(_line(batch['text'], a).strip()[:80])}, and what you wrote looks like line {other}, {_q(_line(batch['text'], other).strip()[:80])}. Write it with the right line number, or once more the same if you mean line {a}", "state": None}
-        if "x" in args:
+        if "x" in args or "way" in args:
             if not self.shown:
-                return {"ok": False, "error": "look first, then press a point"}
+                return {"ok": False, "error": f"look first, then {line.verb} a point"}
             args["frame_seq"] = self.shown[1]
         # Pressed, then typed: the caret of the press stands somewhere in the old
         # words. It means that field, so they are replaced as with its number.
@@ -1325,7 +1351,7 @@ def ordered(state: dict, args: dict, request: str, before: list[str] = ()) -> bo
     if args.get("verb") in ("press", "drag") and args.get("n"):
         n = args["to"] if args["verb"] == "drag" else args["n"]  # where it goes is what counts
         target = next((e.get("name") for e in state.get("elements") or [] if e["n"] == n), "")
-    elif args.get("verb") in ("press", "open", "menu"):
+    elif args.get("verb") in ("press", "drag", "open", "menu"):
         target = str(args.get("target") or "").split(" > ")[-1]
         if m := re.match(r"https?://([^/?#\s]+)", target):
             target = m[1]  # the site: what comes after it can be anything

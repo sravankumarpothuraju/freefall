@@ -165,6 +165,7 @@ struct SettingsView: View {
             ForEach([state.brainNote, state.lockedKeyNote].compactMap { $0 }, id: \.self) {
                 Text($0).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
             }
+            if state.lockedKeyNote == AppState.locked { Button("Unlock the backup…") { state.unlockKeys() } }
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")

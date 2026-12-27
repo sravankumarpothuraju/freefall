@@ -78,6 +78,12 @@ had no way, and once ended in a wrong "Done". It holds the name or icon of a
 row, not its empty part, looks whether both places are free before it asks, and
 asks when the target throws away or sends.
 
+`drag X Y to X Y` goes from point to point of a picture the model has seen,
+through more points for a line with bends: to draw, or to pull a corner. No
+text tells what was drawn, so a `done` after it first gets a new picture. It
+asks when it ends on something else that has no name, stands in a dialog,
+throws away or sends.
+
 After a step that did nothing in the middle of a job, an end that was written
 before the result was seen is not believed: the model looks again, unless new
 words on the screen prove it.

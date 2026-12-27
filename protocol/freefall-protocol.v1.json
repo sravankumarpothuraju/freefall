@@ -474,6 +474,7 @@
         "keys": {"type": ["array", "null"], "items": {"type": "string"}}, "times": {"type": ["integer", "null"]},
         "rect": {"type": ["array", "null"], "items": {"type": "number"}},
         "x": {"type": ["integer", "null"]}, "y": {"type": ["integer", "null"]}, "frame_seq": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295},
+        "way": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "drag: points of the screenshot frame_seq, x y x y"},
         "risky": {"type": ["boolean", "null"], "description": "the model says the user must be asked; the client decides on its own as well"},
         "approved": {"type": ["string", "null"], "description": "the ask of the refusal the user said yes to, word for word"}
       },

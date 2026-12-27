@@ -456,6 +456,8 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// A saved key waits behind the macOS password window.
     @Published var lockedKeyNote: String?
+    /// The user clicked: the next start may bring the password window of macOS.
+    private var mayAskForKeys = false
     let keyWait = KeyWait()
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
@@ -967,12 +969,29 @@ final class AppState: ObservableObject {
     /// the main queue; replaced in tests so no real brain starts.
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.brainAccounts, needed = self.neededBrainAccounts
-        let read = self.brainKeys, wait = self.keyWait
+        let keys = self.brainKeys, wait = self.keyWait, store = self.defaults, name = { (a: String) in "keyOpenedBy." + a }
+        let read = { (a: [String]) -> [String: String] in
+            let got = keys(a)
+            for account in got.keys { store.set(KeyWait.build, forKey: name(account)) }
+            return got
+        }
+        let others = KeyWait.split(accounts.filter { !needed.contains($0) }, build: KeyWait.build, asking: self.mayAskForKeys,
+                                   opened: { store.string(forKey: name($0)) }, saved: self.keyIsSaved)
+        self.mayAskForKeys = false
+        if !others.locked.isEmpty { self.lockedKeyNote = Self.locked }
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments, keys: {
-            wait.keys(needed: accounts.filter(needed.contains), others: accounts.filter { !needed.contains($0) }, read: read,
+            wait.keys(needed: accounts.filter(needed.contains), others: others.read, read: read,
                       waiting: { a in DispatchQueue.main.async { self.keysAreLocked(a, needed: a.contains(where: needed.contains)) } },
                       late: { DispatchQueue.main.async { self.lockedKeyCame() } })
         }, done: done)
+    }
+
+    static let locked = "Freefall works, but the key for a backup model is locked. macOS asks for it again after each update."
+
+    /// The user wants the backup: one click, one password window.
+    func unlockKeys() {
+        mayAskForKeys = true
+        brainSettingsChanged()
     }
 
     /// macOS asks the user for a saved key, and has no answer yet.
