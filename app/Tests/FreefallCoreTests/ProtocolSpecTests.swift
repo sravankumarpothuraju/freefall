@@ -49,6 +49,7 @@ import Testing
         "CoreWindow": { _ = try JSONDecoder().decode(CoreWindow.self, from: $0) },
         "CoreText": { _ = try JSONDecoder().decode(CoreText.self, from: $0) },
         "CoreMenu": { _ = try JSONDecoder().decode(CoreMenu.self, from: $0) },
+        "CoreSound": { _ = try JSONDecoder().decode(CoreSound.self, from: $0) },
         "CoreState": { _ = try JSONDecoder().decode(CoreState.self, from: $0) },
         "CoreLine": { _ = try JSONDecoder().decode(CoreLine.self, from: $0) },
         "CoreStep": { _ = try JSONDecoder().decode(CoreStep.self, from: $0) },

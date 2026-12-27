@@ -145,6 +145,9 @@ public final class Executor {
     }
 
     /// The frontmost app's pid: where drive-mode key events land.
+    /// The Mac's volume; tests put their own here.
+    var sound: () -> CoreSound? = Sound.now
+    var setSound: (CoreSound) -> Bool = Sound.set
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// Private mode: the process instance capture is bound to (the app the
     /// user shares). The session sets it; nil falls back to the target app
@@ -433,6 +436,12 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            if case .press(let keys) = cmd, keys.count == 1, ["volumeup", "volumedown", "mute"].contains(keys[0]) {
+                guard let next = sound()?.after(keys[0]), setSound(next) else {
+                    return ExecOutcome(ok: false, error: "this speaker has no volume the Mac can change", via: "none")
+                }
+                return ExecOutcome(ok: true, via: "sound", postedAt: clock.now(), planned: planned, cursor: cursor)
+            }
             if targetApp == nil, held.keys.isEmpty, case .press(let keys) = cmd, let side = ScreenHalf(keys: keys) {
                 return place(side, planned: planned, stop: placementStop ?? DispatchSemaphore(value: 0))
             }

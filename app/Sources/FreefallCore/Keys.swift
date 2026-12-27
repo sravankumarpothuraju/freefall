@@ -38,6 +38,7 @@ public enum Keys {
         "spacebar": "space", "minus": "-", "equal": "=", "equals": "=", "comma": ",",
         "period": ".", "slash": "/", "backslash": "\\", "semicolon": ";", "quote": "'",
         "backtick": "`", "grave": "`", "plus": "+",
+        "volumemute": "mute",
     ]
 
     /// CGEventFlags raw values.
@@ -57,7 +58,9 @@ public enum Keys {
         let k = name.trimmingCharacters(in: .whitespaces).lowercased()
         if k.isEmpty { return nil }
         if k.count == 1, codes[k] != nil { return k }
-        let a = aliases[k] ?? k
+        // volume_up, page-down, "arrow left": the same key, written another way.
+        let one = k.replacingOccurrences(of: "(?<=[a-z])[_\\- ](?=[a-z])", with: "", options: .regularExpression)
+        let a = aliases[k] ?? aliases[one] ?? one
         return codes[a] != nil ? a : nil
     }
 

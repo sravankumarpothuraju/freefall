@@ -438,6 +438,11 @@
       "properties": {"title": {"type": "string"}, "items": {"type": "array", "items": {"type": "string"}}},
       "examples": [{"title": "File", "items": ["New", "Save"]}]
     },
+    "CoreSound": {
+      "x-direction": "client-to-brain", "x-swift": "CoreSound", "type": "object", "required": ["level", "muted"], "additionalProperties": false,
+      "properties": {"level": {"type": "integer", "minimum": 0, "maximum": 100}, "muted": {"type": "boolean"}},
+      "examples": [{"level": 75, "muted": false}]
+    },
     "CoreState": {
       "x-direction": "client-to-brain", "x-swift": "CoreState", "description": "What is on the screen as text. Password fields and password managers are never read.",
       "type": "object", "required": ["id", "app", "window", "windows", "elements", "menus"], "additionalProperties": false,
@@ -460,7 +465,8 @@
         "copies": {"type": ["integer", "null"], "description": "goes up with every copy to the clipboard; never what was copied"},
         "saved": {"type": ["number", "null"], "description": "when the file of the window was last written"},
         "places": {"type": ["integer", "null"], "description": "a sign of where the elements stand; only whether it is the same counts"},
-        "sizes": {"type": ["integer", "null"], "description": "a sign of how large they are"}
+        "sizes": {"type": ["integer", "null"], "description": "a sign of how large they are"},
+        "sound": {"anyOf": [{"$ref": "#/$defs/CoreSound"}, {"type": "null"}], "description": "how loud the Mac is; missing when its speaker has no volume of its own"}
       },
       "examples": [{"id": "s1", "app": "Notes", "window": "Plan", "windows": [], "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": []}]
     },
@@ -468,7 +474,7 @@
       "x-direction": "brain-to-client", "x-swift": "CoreLine", "description": "One tool line of the general core (src/freefall/brain/core.py).",
       "type": "object", "required": ["verb"], "additionalProperties": false,
       "properties": {
-        "verb": {"type": "string", "enum": ["press", "drag", "menu", "type", "keys", "text", "window", "open", "scroll", "read"]},
+        "verb": {"type": "string", "enum": ["press", "drag", "menu", "type", "keys", "text", "window", "open", "scroll", "read", "sound"]},
         "n": {"type": ["integer", "null"]}, "target": {"type": ["string", "null"]}, "text": {"type": ["string", "null"]},
         "from": {"type": ["integer", "null"], "description": "text: the first line; read: how many lines were read before"}, "to": {"type": ["integer", "null"]},
         "keys": {"type": ["array", "null"], "items": {"type": "string"}}, "times": {"type": ["integer", "null"]},

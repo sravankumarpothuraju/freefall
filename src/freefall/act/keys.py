@@ -5,6 +5,7 @@ Pure data, no pyobjc import, so the parser and tests can use it anywhere.
 
 from __future__ import annotations
 
+import re
 import sys
 
 KEY_CODES: dict[str, int] = {
@@ -104,6 +105,7 @@ KEY_CODES: dict[str, int] = {
 }
 
 ALIASES: dict[str, str] = {
+    "volumemute": "mute",
     "command": "cmd",
     "meta": "cmd",
     "super": "cmd",
@@ -175,7 +177,9 @@ def normalize_key(name: str) -> str | None:
     # the literal Delete key is forward delete, while Backspace remains 0x08.
     if sys.platform == "win32" and k == "delete":
         return "forwarddelete"
-    k = ALIASES.get(k, k)
+    # volume_up, page-down, "arrow left": the same key, written another way.
+    one = re.sub(r"(?<=[a-z])[_\- ](?=[a-z])", "", k)
+    k = ALIASES.get(k) or ALIASES.get(one, one)
     return k if k in KEY_CODES else None
 
 

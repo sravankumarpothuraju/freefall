@@ -33,6 +33,8 @@ BASE = {
         ('type "it\'s risky"', {"verb": "type", "text": "it's risky"}),
         ('text 4-6 ""', {"verb": "text", "from": 4, "to": 6, "text": ""}),
         ('text 4 "    x"', {"verb": "text", "from": 4, "to": 4, "text": "    x"}),
+        ("sound 40%", {"verb": "sound", "target": "40"}),
+        ("sound off", {"verb": "sound", "target": "off"}),
         ("text at 4", {"verb": "text", "from": 4, "to": 3}),
         ("text 4-6", {"verb": "text", "from": 4, "to": 6}),
         ('text after 0 "top"', {"verb": "text", "from": 1, "to": 0, "text": "top"}),
@@ -42,6 +44,15 @@ BASE = {
 )
 def test_parse(raw, args):
     assert parse(raw).args == args
+
+
+def test_the_sound_is_in_the_state_and_in_what_changed():
+    a = {"app": "Notes", "sound": {"level": 75, "muted": False}}
+    b = {"app": "Notes", "sound": {"level": 60, "muted": False}}
+    assert "SOUND: 75%" in show(a)
+    assert "SOUND" not in show({"app": "Notes"})
+    assert diff(a, b) == ["the sound is on, at 60%"]
+    assert diff(b, {**b, "sound": {"level": 60, "muted": True}}) == ["the sound is off (muted)"]
 
 
 @pytest.mark.parametrize("raw", ["click the button", 'text 6-4 "x"', "press", 'type hello', 'menu File', "rm -rf /", 'keys "a" and "b"'])

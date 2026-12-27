@@ -152,6 +152,8 @@ public struct CoreState: Codable, Equatable, Sendable {
     /// they are the same again counts: a page that moved, a view that was zoomed.
     public var places: Int?
     public var sizes: Int?
+    /// How loud the Mac is; nil when its speaker has no volume of its own.
+    public var sound: CoreSound?
     public init(id: String, app: String, window: String) {
         self.id = id
         self.app = app
@@ -159,6 +161,28 @@ public struct CoreState: Codable, Equatable, Sendable {
         windows = []
         elements = []
         menus = []
+    }
+}
+
+public struct CoreSound: Codable, Equatable, Sendable {
+    public var level: Int  // 0-100
+    public var muted: Bool
+    public init(level: Int, muted: Bool) {
+        self.level = level
+        self.muted = muted
+    }
+
+    /// What the line `sound` or a volume key makes of it. A key moves it by a
+    /// sixteenth, as on the keyboard.
+    public func after(_ word: String, times: Int = 1) -> CoreSound? {
+        switch word {
+        case "off": CoreSound(level: level, muted: true)
+        case "on": CoreSound(level: level, muted: false)
+        case "mute": CoreSound(level: level, muted: !muted)
+        case "volumeup", "volumedown":
+            CoreSound(level: min(100, max(0, Int((Double(level) + (word == "volumeup" ? 6.25 : -6.25) * Double(times)).rounded()))), muted: false)
+        default: Int(word).flatMap { (0...100).contains($0) ? CoreSound(level: $0, muted: false) : nil }
+        }
     }
 }
 

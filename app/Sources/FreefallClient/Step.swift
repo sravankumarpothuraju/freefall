@@ -267,6 +267,7 @@ final class CoreStepper {
         let id = "s\(count)"
         var state = CoreState(id: id, app: app.localizedName ?? "", window: "")
         state.copies = NSPasteboard.general.changeCount - ownCopies
+        state.sound = executor.sound()
         for w in screenWindows() where state.windows.count < 12 {
             guard let owner = NSRunningApplication(processIdentifier: w.pid), owner.activationPolicy == .regular, !Self.isVault(owner, title: w.title) else { continue }
             let a = screen(for: w.frame)
@@ -1217,7 +1218,7 @@ final class CoreStepper {
         let pid = app.processIdentifier, name = app.localizedName ?? "this app"
         let root = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(root.element, 1.5)
-        if l.verb != "open", l.verb != "window" {
+        if !["open", "window", "sound"].contains(l.verb) {
             guard state == nil || seen != nil else { throw Refused.failed("the screen it was written for is too old") }
             guard seen == nil || seen!.pid == pid else { throw Refused.failed("another app came to the front") }
             // The executor holds keys to the app it opened last. This line was
@@ -1482,6 +1483,14 @@ final class CoreStepper {
 
         case "window":
             return try place(l, front: app, go: go)
+
+        case "sound":
+            guard let was = executor.sound() else { throw Refused.failed("this speaker has no volume the Mac can change") }
+            guard let next = was.after(l.target ?? "") else { throw Refused.failed("sound takes 0 to 100, on or off") }
+            if next == was { throw Refused.already }
+            try go()
+            guard executor.setSound(next) else { throw Refused.failed("this speaker has no volume the Mac can change") }
+            return true
 
         case "open":
             guard let what = l.target, !what.isEmpty else { throw Refused.failed("open what?") }
