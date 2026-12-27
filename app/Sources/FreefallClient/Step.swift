@@ -21,7 +21,7 @@ final class CoreStepper {
             a.flatMap { x in b.map { CFEqual(x, $0) } } ?? (a == nil && b == nil)
         }
     }
-    private var woken: Set<pid_t> = [], roused: Set<CFHashCode> = []
+    private var woken: Set<pid_t> = [], roused: [CFHashCode: Int] = [:]
     private var menuCache: [pid_t: (at: Date, items: [MenuItem])] = [:]
     private var nameCache: [pid_t: (at: Date, window: String, menus: [CoreMenu])] = [:]
     private var alive: () -> Bool = { true }  // only during run, on the executor queue
@@ -153,10 +153,14 @@ final class CoreStepper {
     }
 
     /// Some apps draw what is in a window themselves and tell of it only after
-    /// somebody asked what the words in the middle are. Once for each window.
+    /// somebody asked what the words in the middle are. Once for each window;
+    /// one that is still being filled gets a few more looks.
     private func rouse(_ window: AXNode, _ root: AXNode) {
-        guard let f = window.frame, f.width > 200, f.height > 200, roused.insert(CFHash(window.element)).inserted,
-              let n = root.element(at: CGPoint(x: f.midX, y: f.midY)), n.role == "AXUnknown" else { return }
+        let key = CFHash(window.element), tries = roused[key, default: 0]
+        guard tries < 6, let f = window.frame, f.width > 200, f.height > 200 else { return }
+        roused[key] = tries + 1
+        guard let n = root.element(at: CGPoint(x: f.midX, y: f.midY)), n.role == "AXUnknown" else { return }
+        roused[key] = 6
         let was = root.focused?.role
         _ = n.title; _ = n.value
         let end = Date().addingTimeInterval(0.6)
@@ -1513,11 +1517,13 @@ final class CoreStepper {
         var v = at(kAXValueAttribute) ?? was
         if let low = at(kAXMinValueAttribute), let high = at(kAXMaxValueAttribute), high > low, abs(v - want) > (high - low) / 20,
            let f = node.frame, f.width > f.height, node.shown(f).width > f.width - 2 {
-            let p = CGPoint(x: f.minX + f.width * (want - low) / (high - low), y: f.midY)
+            let p = CGPoint(x: Swift.min(Swift.max(f.minX + f.width * (want - low) / (high - low), f.minX + 4), f.maxX - 4), y: f.midY)
             if (try? click(p, pid, onTop: { self.executor.onTop(node, at: $0, of: root) })) != nil {
                 for _ in 0..<12 { try pause(0.025); if let now = at(kAXValueAttribute), now != v { v = now; break } }
             }
         }
+        // Past the goal once can be the click, seen late; twice, it is between two places.
+        var passes = 0
         let end = Date().addingTimeInterval(8)
         while !near(v), Date() < end {
             guard node.perform(v < want ? kAXIncrementAction : kAXDecrementAction) else { throw Refused.failed("the slider did not take that; press it and use the arrow keys") }
@@ -1525,9 +1531,10 @@ final class CoreStepper {
             for _ in 0..<12 where now == v { try pause(0.025); now = at(kAXValueAttribute) ?? v }
             if now == v { break }
             let passed = (now < want) != (v < want)
-            if passed, abs(now - want) > abs(v - want) { _ = node.perform(now < want ? kAXIncrementAction : kAXDecrementAction); try pause(0.1); return }
+            if passed { passes += 1 }
+            if passes > 1, abs(now - want) > abs(v - want) { _ = node.perform(now < want ? kAXIncrementAction : kAXDecrementAction); try pause(0.1); return }
             v = now
-            if passed { return }
+            if passes > 1 { return }
         }
         // Some take only their arrow keys: one tells how far a step goes.
         func key(_ up: Bool, _ times: Int) throws {
@@ -1540,12 +1547,19 @@ final class CoreStepper {
         if !near(v), node.set(kAXFocusedAttribute, kCFBooleanTrue) || root.focused.map({ $0.isRelated(to: node) }) == true {
             try pause(0.05)
             guard root.focused.map({ $0.isRelated(to: node) }) == true else { throw Refused.failed("the slider did not take the focus") }
-            try key(want > v, 1)
-            let step = abs((at(kAXValueAttribute) ?? v) - v), now = at(kAXValueAttribute) ?? v
+            var right = want > v
+            try key(right, 1)
+            var now = at(kAXValueAttribute) ?? v
+            // At its end that key does nothing where the slider runs the other way.
+            if now == v { right.toggle(); try key(right, 1); now = at(kAXValueAttribute) ?? v }
+            let step = abs(now - v)
             if step > 0 {
-                let left = (abs(want - now) / step).rounded()
-                if left >= 1 { try key(want > now, Int(Swift.min(left, 120))) }
-                return
+                let raises = (now > v) == right  // the right key makes it more
+                let left = Swift.min((abs(want - now) / step).rounded(), 120)
+                if left >= 1 { try key((want > now) == raises, Int(left)) }
+                let end = at(kAXValueAttribute) ?? now
+                if abs(end - want) < step * 1.01 { return }
+                throw Refused.failed("the slider is at \(String(format: "%g", end)) now, not at \(String(format: "%g", want))")
             }
         }
         if v == was { throw Refused.failed("the slider does not move") }
