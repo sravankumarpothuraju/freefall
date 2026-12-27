@@ -236,6 +236,14 @@ public enum StepRisk {
     /// Words before the verb that do not change what it does.
     static let before: Set<String> = ["yes", "ok", "please", "always", "permanently", "immediately", "automatically", "just", "now", "then", "git"]
 
+    /// "Reply" opens the box to write in, or sends what is in it. With nothing
+    /// written anywhere there is nothing to send. nil: a field that can not be read.
+    public static func onlyOpens(_ name: String, written: [String?]) -> Bool {
+        let all = words(in: name)
+        guard all.contains("reply"), word(in: all.filter { $0 != "reply" }.joined(separator: " ")) == nil else { return false }
+        return written.allSatisfy { $0?.allSatisfy(\.isWhitespace) == true }
+    }
+
     public static func words(in text: String) -> [String] {
         text.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init)
     }
@@ -556,6 +564,16 @@ public struct Edges: OptionSet, Sendable {
     public static let up = Edges(rawValue: 1), down = Edges(rawValue: 2), left = Edges(rawValue: 4), right = Edges(rawValue: 8)
 
     public init(up: Bool, down: Bool) { self = [up ? .up : [], down ? .down : []] }
+
+    /// Parts of one text: most go on in the line where the one before ends.
+    /// Items of a list each start below the one before.
+    public static func flows(_ parts: [CGRect]) -> Bool {
+        guard parts.count > 1 else { return true }
+        return zip(parts, parts.dropFirst()).filter { $1.minY < $0.maxY - 2 && $1.maxY > $0.minY + 2 }.count * 2 >= parts.count - 1
+    }
+
+    /// Nothing or one point high or wide, as Chrome draws what is out of sight.
+    public static func isFlat(_ f: CGRect) -> Bool { f.height < 1.5 || f.width < 1.5 }
 
     /// Chrome shrinks what is out of sight to nothing, at the edge it is behind.
     /// One such child can be a hidden label; the two first or last are a list. At

@@ -121,6 +121,10 @@ def parse(raw: str) -> Line:
         out = line("press", n=int(m[1]), times=int(m[3]) if m[3] else None, keys=[m[4]] if m[4] else None)
         out.named = _unquote(m[2] or m[5] or "")
         return out
+    if m := re.fullmatch(rf"press {_STR}(?:\s+x(\d))?(?:\s+(cmd|shift))?", s):  # its number is looked up
+        out = line("press", n=0, times=int(m[2]) if m[2] else None, keys=[m[3]] if m[3] else None)
+        out.named = _unquote(m[1])[:200]
+        return out
     if m := re.fullmatch(rf"press (\d+)[ ,]+(\d+)(?:\s+{_STR})?(?:\s+(cmd|shift))?", s):
         return line("press", x=int(m[1]), y=int(m[2]), target=_unquote(m[3])[:80] if m[3] else None, keys=[m[4]] if m[4] else None)
     if m := re.fullmatch(r"scroll (up|down|left|right)(?:\s+(slowly))?(?:\s+#(\d+))?(?:\s+(slowly))?", s):
@@ -881,6 +885,14 @@ def meant(state: dict, n: int, name: str) -> tuple[int, str]:
         return " ".join(_flat(s).casefold().strip(" .\u2026").split())
 
     want, all_ = words(name), state.get("elements") or []
+    if n == 0:  # written without a number
+        for hits in ([e["n"] for e in all_ if words(e.get("name")) == want],
+                     [e["n"] for e in all_ if e["role"] == "row" and f" {want} " in f" {words(e.get('name'))} "]):
+            if len(hits) == 1:
+                return hits[0], ""
+            if hits:
+                return n, f"{len(hits)} elements are named {_q(name)}: " + ", ".join(f"#{k}" for k in hits[:8]) + "; write the number"
+        return n, f"nothing in the STATE is named {_q(name)}"
     own = next((e for e in all_ if e["n"] == n), None)
     if own is None or not want:
         return n, ""  # the client says what is wrong with the number
@@ -889,6 +901,9 @@ def meant(state: dict, n: int, name: str) -> tuple[int, str]:
     if not has_ or want in has_:
         return n, ""
     same = [e["n"] for e in all_ if words(e.get("name")) == want]
+    # A row has the words of all its cells, and the cells are listed as well.
+    if own["role"] in ("row", "cell") and any(f" {want} " in f" {w} " for w in has_):
+        return n, ""
     part = any(min(len(w), len(want)) > 2 and (w in want or want in w) for w in has_)
     if part and not same:
         return n, ""

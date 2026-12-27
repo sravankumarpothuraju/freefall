@@ -235,6 +235,7 @@ final class CoreStepper {
         }
         if let top = layers.last, top.layer == "menu" { layers.append((Self.innermost(top.node), "menu")) }
         var nodes: [Int: (node: AXNode, role: String, name: String, inDialog: Bool)] = [:]
+        paragraphs = []
         if let top = layers.last {
             state.layer = top.layer
             if top.layer != "menu" {
@@ -342,13 +343,46 @@ final class CoreStepper {
         }
     }
 
+    private var paragraphs: Set<Int> = []  // of the state being made
+
+    /// The words of texts and links that run on, or nil when something else is among them.
+    private func inline(_ kids: [AXNode], depth: Int = 0) -> (text: String, links: Int, plain: Int)? {
+        var text = "", links = 0, plain = 0, parts: [CGRect] = []
+        for k in kids {
+            guard alive(), let r = Read(k) else { return nil }
+            if let f = r.frame {
+                if Edges.isFlat(f) { continue }  // out of sight
+                parts.append(f)
+            }
+            switch r.role {
+            case "AXStaticText":
+                let v = k.value ?? r.name
+                text += v
+                plain += v.filter(\.isLetter).count
+            case "AXLink":
+                text += r.name
+                links += 1
+            case "AXImage": continue
+            case "AXGroup" where depth < 3 && r.name.isEmpty:
+                guard let more = inline(r.children, depth: depth + 1) else { return nil }
+                text += " " + more.text
+                links += more.links
+                plain += more.plain
+            default: return nil
+            }
+            if text.count > 6000 { break }
+        }
+        guard Edges.flows(parts) else { return nil }
+        return (text.trimmingCharacters(in: .whitespacesAndNewlines), links, plain)
+    }
+
     /// A row is one element, with all its words. What can be pressed in it comes
     /// after everything else: the comments of a story, the star of a mail.
     private func insides(_ nodes: inout [Int: (node: AXNode, role: String, name: String, inDialog: Bool)], _ state: inout CoreState) {
         let deadline = Date().addingTimeInterval(0.25)
-        for k in nodes.filter({ Self.rows.contains($0.value.role) }).keys.sorted() {
+        for k in nodes.filter({ Self.rows.contains($0.value.role) || paragraphs.contains($0.key) }).keys.sorted() {
             guard let row = nodes[k] else { continue }
-            var stack = row.node.children, seen = 0, found = 0
+            var stack = Array(row.node.children.reversed()), seen = 0, found = 0
             while let x = stack.popLast(), seen < 40, found < 8 {
                 guard alive(), Date() < deadline, state.elements.count < 240 else { return }
                 seen += 1
@@ -356,6 +390,7 @@ final class CoreStepper {
                 if AXNode.pressRoles.contains(r.role) {
                     // Named as its row: the row is it.
                     guard !r.name.isEmpty, r.name != row.name, let f = r.frame, f.width > 2, f.height > 2 else { continue }
+                    if paragraphs.contains(k), !r.name.contains(where: \.isLetter) { continue }  // [12], a footnote
                     found += 1
                     let n = state.elements.count + 1
                     var e = CoreElement(n: n, role: Self.short(r.role, r.subrole), name: r.name, selected: r.selected ? true : nil, disabled: r.enabled ? nil : true)
@@ -421,6 +456,11 @@ final class CoreStepper {
                 }
                 continue
             }
+            // Chrome lays what is out of sight flat at the edge. Forty hidden screens used
+            // up the looks before the one that shows. The box of the whole page can lie
+            // flat as well: what is in it tells.
+            if let f = r.frame, Edges.isFlat(f), !r.children.isEmpty, r.children.count <= 80,
+               r.children.allSatisfy({ $0.frame.map(Edges.isFlat) ?? false }) { continue }
             if r.role == "AXScrollArea", let f = r.frame, f.height > 90, panes.count < 12, let v = (n.node(kAXVerticalScrollBarAttribute)?.attr(kAXValueAttribute) as? NSNumber)?.doubleValue {
                 panes.append((f, Edges(up: v > 0.01, down: v < 0.99)))
             }
@@ -490,6 +530,15 @@ final class CoreStepper {
                 }
             }
             guard down else { continue }
+            // A paragraph with links in it is one text; its links come at the end.
+            if state.elements.count < 165, r.role == "AXGroup", own.isEmpty, (3...120).contains(r.children.count), let f = r.frame, f.height > 8,
+               n.attr("AXDOMClassList") != nil, let whole = inline(r.children), whole.links > 0, whole.plain > 10, whole.text.count > 20 {
+                let k = state.elements.count + 1
+                state.elements.append(CoreElement(n: k, role: "text", name: StepNames.reading(whole.text, left: &reading)))
+                nodes[k] = (n, r.role, whole.text, nowDialog)
+                paragraphs.insert(k)
+                continue
+            }
             // Long lists: only what shows.
             var kids = r.children
             // A part of a web page has no bar to ask. What is out of sight in it lies flat at its edge.
@@ -601,6 +650,11 @@ final class CoreStepper {
 
     /// The pressed one and a few of each kind from the last look, also when a long list comes first.
     private func watch(_ line: CoreLine, _ state: String?) -> [(node: AXNode, role: String)] {
+        if line.verb == "scroll", line.times == nil, let last = states.last {
+            // Some from all over the window: where they stand is what changes.
+            let all = last.nodes.sorted { $0.key < $1.key }.map(\.value)
+            return stride(from: 0, to: all.count, by: max(1, all.count / 12)).map { (all[$0].node, all[$0].role) }
+        }
         guard ["press", "keys", "menu"].contains(line.verb), let last = states.last else { return [] }
         // `n` counts in the state the line was written for, which can be an older one.
         let pressed = line.n.flatMap { n in states.last { $0.id == state }?.nodes[n] }
@@ -662,7 +716,7 @@ final class CoreStepper {
                           attrs[0] as? String == e.role,
                           !ElementContext.isSecure(role: e.role, subrole: attrs[1] as? String ?? "") else { continue }
                     // A sort can move the same rows without changing their names.
-                    let row = Self.rows.contains(e.role)
+                    let row = Self.rows.contains(e.role) || scrolling
                     let name = (attrs[2] as? String ?? "") + (attrs[3] as? String ?? "")
                     g.content[n] = Glance.Sample(name: name, value: row ? nil : e.node.value?.hashValue,
                                                  position: row ? Self.frame(attrs[4], attrs[5])?.origin : nil)
@@ -734,6 +788,8 @@ final class CoreStepper {
         }
     }
 
+    private var scrolling = false, jumped = false  // of the step that runs
+
     private func settle(from before: Glance, watch: [(node: AXNode, role: String)], first: Double) {
         let start = ProcessInfo.processInfo.systemUptime
         var wait = Settlement(before, first: first)
@@ -760,6 +816,8 @@ final class CoreStepper {
         var r = CoreResult(q.query_id, ok: true)
         r.phases_ms = [:]
         if let line = q.line {
+            scrolling = line.verb == "scroll"
+            defer { scrolling = false }
             let watched = watch(line, q.state)
             let before = glance(watched)
             r.phases_ms?["before"] = phase()
@@ -768,12 +826,15 @@ final class CoreStepper {
             defer { executor.injected.end() }
             ticked = nil
             quick = false
+            jumped = false
             do {
                 r.unchecked = try act(line, state: q.state, mapping: mapping) ? nil : true
                 r.phases_ms?["act"] = phase()
                 if line.verb == "menu" || (line.keys?.count ?? 0) > 1 { nameCache = [:] }  // Show Sidebar is Hide Sidebar now
                 let wait = ["open": quick ? 0.5 : 2.5, "window": 0.2, "text": 0.2, "type": 0.35][line.verb] ?? 0.7
-                settle(from: before, watch: watched, first: wait)
+                // A page turned with the wheel shows its elements late and in parts: the full time.
+                let late = scrolling && !jumped && watched.contains { $0.node.page != nil }
+                settle(from: before, watch: late ? [] : watched, first: wait)
                 r.phases_ms?["settle"] = phase()
                 if alive(), let ticked, Self.isTicked(ticked) { r.already = true }
             } catch Refused.already {
@@ -807,6 +868,21 @@ final class CoreStepper {
 
     /// How much of the part that scrolls is in sight. What holds something longer
     /// than itself is that part; else it is the page or the window.
+    /// What stands in the fields of the window, on a web page also of those out
+    /// of sight. The address bar is not one of them.
+    private func written(_ seen: Seen?, button: AXNode, root: AXNode) -> [String?] {
+        guard let seen else { return [nil] }
+        var fields = seen.nodes.values.filter { AXNode.textRoles.contains($0.role) }.map(\.node)
+        if let f = root.focused, AXNode.textRoles.contains(f.role) { fields.append(f) }
+        var out: [String?] = fields.filter { !$0.isInToolbar }.map(\.value)
+        if let page = button.page {
+            if case .value(let all) = SecureFieldMask.searchTextFields(page.element), all.count < SecureFieldMask.searchLimit {
+                out += all.map { AXNode($0).value }
+            } else { out.append(nil) }
+        }
+        return out
+    }
+
     /// Straight to the words, when the app knows where they are.
     private func jump(to words: String, from: AXNode, in window: CGRect, down: Bool, pid: pid_t) throws -> Bool {
         let (all, whole) = from.holding(words, until: Date().addingTimeInterval(1))
@@ -829,6 +905,7 @@ final class CoreStepper {
         func out(_ below: Bool) -> [AXNode] {
             let there = all.filter { n in
                 guard let r = n.frame, !["AXWebArea", "AXScrollArea"].contains(n.role) else { return false }
+                if Edges.isFlat(r), let box = Self.box(around: n) { return below == (abs(r.midY - box.maxY) < abs(r.midY - box.minY)) }
                 return below ? r.midY >= view.maxY - 3 : r.midY <= view.minY + 3
             }
             return below ? there : there.reversed()
@@ -842,9 +919,20 @@ final class CoreStepper {
         guard to.perform("AXScrollToVisible") else { return false }
         for _ in 0..<12 {
             try pause(0.05)
-            if to.frame != was { return true }
+            if to.frame != was { jumped = true; return true }
         }
         return false
+    }
+
+    /// What it is in that can be seen: the panel at whose edge it lies flat.
+    private static func box(around node: AXNode) -> CGRect? {
+        var at = node.parent
+        for _ in 0..<30 {
+            guard let n = at, let f = n.frame else { return nil }
+            if !Edges.isFlat(f) { return f }
+            at = n.parent
+        }
+        return nil
     }
 
     private func panel(from node: AXNode?, in window: CGRect, sideways: Bool) -> CGFloat {
@@ -926,7 +1014,8 @@ final class CoreStepper {
             // A web page's own words: a title with "delete" in it deletes nothing.
             let title = !inDialog && (["AXStaticText", "AXHeading"].contains(role) || role == "AXLink" && StepRisk.words(in: own).count > 4)
             let loses = inDialog && Self.loses(own, around)
-            let risk = !content && !title && (loses || StepRisk.word(in: own, dialog: inDialog) != nil || (item && StepRisk.inMenu([own]))
+            let opens = !inDialog && !item && StepRisk.word(in: own) == "reply" && StepRisk.onlyOpens(own, written: written(seen, button: node, root: root))
+            let risk = !content && !title && !opens && (loses || StepRisk.word(in: own, dialog: inDialog) != nil || (item && StepRisk.inMenu([own]))
                 || (inDialog && !Self.isWayOut(own, around) && StepRisk.word(in: around, dialog: true) != nil)
                 || (inDialog && own.isEmpty && AXNode.pressRoles.contains(role)))
             try ask("Press \"\(own.isEmpty ? "a button without a name" : own)\"\(around.isEmpty ? "" : " (\(around.prefix(90)))") in \(name)", risk: risk, context: around,

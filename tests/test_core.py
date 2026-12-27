@@ -724,3 +724,21 @@ def test_the_app_looks_for_the_words_itself_first():
     c = core(mac, [['scroll down #5 to "Climate"\n'], ["done"]])
     run(c)
     assert [g[0].get("text") for g in mac.got] == ["Climate", None, None]  # then page after page
+
+
+def test_a_part_of_a_row_names_the_row():
+    """Dec 27: the mail from Ravi, refused because its row says more than Ravi."""
+    rows = [{"n": 1, "role": "row", "name": "Not starred Ravi Trip photos"}, {"n": 2, "role": "cell", "name": "Ravi"},
+            {"n": 3, "role": "row", "name": "Asha Lunch"}, {"n": 4, "role": "button", "name": "Save As"}, {"n": 5, "role": "button", "name": "Save"}]
+    state = {**BASE, "elements": rows}
+    assert meant(state, 1, "Ravi") == (1, "")
+    assert meant(state, 3, "Ravi") == (2, "")  # the slip to the neighbour
+    assert meant(state, 4, "Save")[1]
+
+
+def test_a_press_without_a_number_is_looked_up():
+    rows = [{"n": 1, "role": "row", "name": "Ravi Trip photos"}, {"n": 2, "role": "button", "name": "Save"}, {"n": 3, "role": "button", "name": "Edit"}, {"n": 4, "role": "button", "name": "Edit"}]
+    state = {**BASE, "elements": rows}
+    line = parse('press "Save" x2')
+    assert line.args["n"] == 0 and line.args["times"] == 2 and meant(state, 0, line.named) == (2, "")
+    assert meant(state, 0, "Ravi") == (1, "") and "#3, #4" in meant(state, 0, "Edit")[1] and "nothing" in meant(state, 0, "Sa")[1]

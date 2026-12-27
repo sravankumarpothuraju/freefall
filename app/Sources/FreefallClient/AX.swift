@@ -307,6 +307,27 @@ public struct AXNode: CustomStringConvertible {
         return false
     }
 
+    var isInToolbar: Bool {
+        var at = parent
+        for _ in 0..<12 {
+            guard let n = at else { return false }
+            if n.role == "AXToolbar" { return true }
+            at = n.parent
+        }
+        return false
+    }
+
+    /// The outermost web page around it.
+    var page: AXNode? {
+        var at: AXNode? = self, out: AXNode?
+        for _ in 0..<80 {
+            guard let n = at else { return out }
+            if n.role == "AXWebArea" { out = n }
+            at = n.parent
+        }
+        return nil  // too deep to know
+    }
+
     var isInPage: Bool {
         var at: AXNode? = self
         for _ in 0..<40 {

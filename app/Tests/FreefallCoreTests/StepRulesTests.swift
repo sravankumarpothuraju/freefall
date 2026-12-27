@@ -190,3 +190,19 @@ import Testing
     #expect(label(field, form, [field], field: true) == "Weight")
     #expect(label(CGRect(x: 400, y: 300, width: 26, height: 15), texts, [one, two]) == nil)
 }
+
+/// Dec 27: "Reply" asked, and then "Send" asked again.
+@Test func replyAsksOnlyWhenSomethingIsWritten() {
+    #expect(StepRisk.word(in: "Reply") == "reply")
+    #expect(StepRisk.onlyOpens("Reply", written: []) && StepRisk.onlyOpens("Reply to Asha", written: ["", " \n"]))
+    #expect(!StepRisk.onlyOpens("Reply", written: ["Friday works"]) && !StepRisk.onlyOpens("Reply", written: ["", nil]))
+    #expect(!StepRisk.onlyOpens("Send reply", written: []) && !StepRisk.onlyOpens("Post", written: []) && !StepRisk.onlyOpens("Reply and delete", written: []))
+}
+
+/// Dec 27: a page of 18,902 elements, 820 of them in sight.
+@Test func aParagraphFlowsAndAListDoesNot() {
+    func r(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x, y: y, width: w, height: h) }
+    #expect(Edges.flows([r(0, 0, 300, 40), r(120, 20, 60, 20), r(0, 20, 300, 60), r(0, 80, 50, 20)]))
+    #expect(!Edges.flows([r(0, 0, 100, 20), r(0, 20, 100, 20), r(0, 40, 100, 20)]))
+    #expect(Edges.isFlat(r(286, 142, 672, 1)) && Edges.isFlat(r(286, 960, 672, 0)) && !Edges.isFlat(r(0, 0, 10, 10)))
+}
