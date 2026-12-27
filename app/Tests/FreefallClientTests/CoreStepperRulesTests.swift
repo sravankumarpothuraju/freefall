@@ -158,3 +158,8 @@ import Testing
         }
     }
 }
+
+@Test func aYesIsForOneFolderEvenWhenTheQuestionShowsOnlyTheName() {
+    #expect(CoreStepper.folders(in: "shop \u{2013} /work/A/Foo.java") != CoreStepper.folders(in: "shop \u{2013} /work/B/Foo.java"))
+    #expect(CoreStepper.folders(in: "TCP/IP notes").isEmpty)
+}

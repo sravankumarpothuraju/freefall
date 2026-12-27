@@ -9,6 +9,7 @@ import time
 import uuid
 from contextlib import suppress
 
+from .. import apps
 from ..audio.stt import voice_stays_local
 from ..brain.core import SYSTEM, Core, Outcome
 from ..providers import chatgpt, get_provider
@@ -218,6 +219,7 @@ class CoreRun:
         notes = memory_hint(self.s.memory) if self.s.memory else ""
         core = Core(self.step, self.think, self.approve, self.picture, self.log, self.history(), notes)
         core.also = self.s.also_heard.pop(normalized(self.t.title), "")
+        core.apps = apps.meant(self.t.title)
         t0 = time.perf_counter()
         out = Outcome("stopped")
         try:

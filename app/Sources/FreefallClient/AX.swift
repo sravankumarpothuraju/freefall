@@ -192,6 +192,66 @@ public struct AXNode: CustomStringConvertible {
         return true
     }
 
+    /// The part of its frame that the window and the panels around it show.
+    func shown(_ frame: CGRect) -> CGRect {
+        var out = frame, at = parent
+        for _ in 0..<40 {
+            guard let n = at else { break }
+            if ["AXScrollArea", "AXWindow", "AXSheet"].contains(n.role), let f = n.frame, f.width > 0, f.height > 0 { out = out.intersection(f) }
+            at = n.parent
+        }
+        return out.isNull ? .zero : out
+    }
+
+    /// Whether the panel around it can still scroll that way; nil when it does not say.
+    func scrolls(up: Bool) -> Bool? {
+        var at: AXNode? = self
+        for _ in 0..<40 {
+            guard let n = at else { return nil }
+            if n.role == "AXWebArea" { return nil }  // a page passes it on by itself
+            if n.role == "AXScrollArea" {
+                guard let bar = n.node(kAXVerticalScrollBarAttribute), let v = (bar.attr(kAXValueAttribute) as? NSNumber)?.doubleValue else { return nil }
+                return up ? v > 0.001 : v < 0.999
+            }
+            at = n.parent
+        }
+        return nil
+    }
+
+    /// The tree, table or list this is in.
+    var list: AXNode? {
+        var at = parent
+        for _ in 0..<20 {
+            guard let n = at else { return nil }
+            if ["AXOutline", "AXTable", "AXList"].contains(n.role) { return n }
+            at = n.parent
+        }
+        return nil
+    }
+
+    /// The same thing listed a second time: Java apps (IntelliJ) show the row
+    /// of a tree beside its parent and again inside it, and the screen answers
+    /// with the other one. Same place, same words.
+    func isTwin(of other: AXNode) -> Bool {
+        guard ["AXRow", "AXCell", "AXStaticText"].contains(other.role), let theirs = other.list, let ours = list, CFEqual(theirs.element, ours.element) else { return false }
+        guard let a = frame, let b = other.frame, abs(a.minX - b.minX) < 1.5, abs(a.minY - b.minY) < 1.5,
+              abs(a.width - b.width) < 1.5, abs(a.height - b.height) < 1.5 else { return false }
+        func words(_ n: AXNode) -> String { n.title.isEmpty ? n.attr(kAXDescriptionAttribute) as? String ?? "" : n.title }
+        let mine = words(self)
+        return !mine.isEmpty && mine == words(other)
+    }
+
+    /// Whether something inside it that can be pressed by itself is at `p`.
+    func hasButton(at p: CGPoint) -> Bool {
+        var at = AXNode.anywhere(at: p)
+        for _ in 0..<8 {
+            guard let n = at, !CFEqual(n.element, element), !n.isTwin(of: self) else { return false }
+            if AXNode.pressRoles.contains(n.role) { return true }
+            at = n.parent
+        }
+        return false
+    }
+
     var isInScroller: Bool {
         var at: AXNode? = self
         for _ in 0..<40 {

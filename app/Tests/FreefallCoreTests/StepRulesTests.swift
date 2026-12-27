@@ -107,3 +107,9 @@ import Testing
         #expect(q.line?.from == 2 && q.line?.text == "" && q.line?.approved == nil)
     }
 }
+
+@Test func aPressTriesOtherPartsOfARow() {
+    let p = StepNames.points(in: CGRect(x: 0, y: 0, width: 100, height: 20))
+    #expect(p == [CGPoint(x: 50, y: 10), CGPoint(x: 25, y: 10), CGPoint(x: 75, y: 10), CGPoint(x: 10, y: 10)])
+    #expect(StepNames.points(in: CGRect(x: 0, y: 0, width: 100, height: 80)).count == 6)
+}

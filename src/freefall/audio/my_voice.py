@@ -125,7 +125,8 @@ def _profile(part="voice"):
 
 def forget() -> None:
     try:
-        path().unlink(missing_ok=True)
+        with _lock:  # not while something heard is being added to it
+            path().unlink(missing_ok=True)
     except OSError as exc:
         raise MyVoiceError(f"Cannot delete your voice profile: {exc.strerror or exc}") from exc
 
@@ -238,28 +239,28 @@ def check(pcm: bytes, rate: int) -> str:
 def measure(pcm: bytes, rate: int, *, confirmed: bool = True) -> tuple[str, str]:
     """The verdict, and how close and how long it was, for the log. These
     numbers say nothing about the voice itself or what was said.
-    `confirmed`: also beside what the user said yes to, "Was that you?"."""
+    `confirmed`: also beside what the user said yes to, "Was that you?". That
+    settles a doubt; a voice the profile knows as another one stays another."""
     rows, more = _profile(), _kept("confirmed") if confirmed else None
-
-    def score(rows, vector):
-        value = _score(rows, vector)
-        near = -1.0 if more is None else float((more @ vector).max())
-        return max(value, near) if near >= ANSWER_SAME else value  # one piece alone has to fit well
-
     wave = speech(pcm, rate)
     seconds = len(wave) / RATE
     if len(wave) < FRAME * 4:
         return "unsure", f"{seconds:.1f} s of speech"
     size = int(PIECE_CHECK_S * RATE)
     with _lock:
-        value = score(rows, _embed(wave))
+        one = _embed(wave)
+        value = _score(rows, one)
         whose, lowest = verdict(value, seconds), value
+        near = -1.0 if more is None or whose != "unsure" or seconds < SHORT_S else float((more @ one).max())
+        if near >= ANSWER_SAME:
+            whose = "me"
         if whose == "me" and len(wave) >= size * 3 // 2:
             starts = [*range(0, len(wave) - size, size // 2), len(wave) - size]
-            lowest = min(score(rows, _embed(wave[i : i + size])) for i in starts)
+            lowest = min(_score(rows, _embed(wave[i : i + size])) for i in starts)
             if lowest < PIECE_OTHER:
                 whose = "unsure"
     also = f", lowest part {lowest:.2f}" if lowest < value else ""
+    also += f", beside your confirmed ones {near:.2f}" if near > -1 else ""
     return whose, f"match {value:.2f}{also}, {seconds:.1f} s of speech"
 
 
@@ -281,7 +282,8 @@ def measure_yes(pcm: bytes, rate: int) -> tuple[str, str]:
     if whose == "me":
         kept = one[None] if known is None else np.concatenate([known, one[None]])[-ANSWERS_KEPT:]
         try:
-            _save(_profile(), answers=kept, confirmed=_kept("confirmed"))
+            with _lock:
+                _save(_profile(), answers=kept, confirmed=_kept("confirmed"))
         except MyVoiceError:
             pass  # only the next short yes is harder
         return whose, how
@@ -294,12 +296,12 @@ def remember(pcm: bytes, rate: int) -> bool:
     part of it was someone else, or a song would be taken for the user."""
     import numpy as np
 
-    rows = _profile()
     wave = speech(pcm, rate)
     size = int(PIECE_CHECK_S * RATE)
     if len(wave) < RATE:
         return False
     with _lock:
+        rows = _profile()  # as it is now: forgotten or recorded again counts
         one = np.asarray(_embed(wave), "<f4")
         starts = [*range(0, len(wave) - size, size // 2), len(wave) - size] if len(wave) >= size * 3 // 2 else []
         lowest = min([_score(rows, _embed(wave[i : i + size])) for i in starts], default=1.0)
@@ -360,7 +362,8 @@ def learn(pcm: bytes, rate: int) -> None:
     same = np.nanmedian(near, axis=1) >= SAME
     if same.mean() < 0.7:
         raise MyVoiceError("I heard more than one voice, or music. Please try again in a quiet room.")
-    _save(rows[same])
+    with _lock:
+        _save(rows[same])
 
 
 def _save(rows, **parts) -> None:

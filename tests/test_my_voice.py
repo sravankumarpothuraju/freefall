@@ -5,7 +5,7 @@ import asyncio
 import base64
 import json
 import stat
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -344,7 +344,7 @@ def test_identity_retries_use_only_same_question_audio(reply):
         s.start.assert_not_awaited()
         assert s.whose.await_count == 5
         await say(s, ME)
-        s.whose.assert_awaited_with(ME + ME)
+        s.whose.assert_awaited_with(ME + ME, confirmed=False)
         for _ in range(5):
             await asyncio.sleep(0)
         await s.transcription
@@ -474,3 +474,62 @@ def test_a_recording_the_user_said_yes_to_is_known_next_time():
     finally:
         my_voice._embedder = real
     assert my_voice.check(OTHER, RATE) == "other"
+
+
+def test_what_was_learned_later_settles_a_doubt_and_nothing_else(monkeypatch):
+    """A review found: a voice far from the profile passed beside one remembered
+    recording, and two unsure answers approved an action through it."""
+    learned()
+    rows, near = my_voice._profile(), np.array([[0.4, 0.0, 0.917]], np.float32)
+    my_voice._save(rows, confirmed=near)
+    assert my_voice.measure(BOTH, RATE)[0] == "me"  # unsure alone, and the user said it was them
+    assert my_voice.measure(BOTH, RATE, confirmed=False)[0] == "unsure"
+    monkeypatch.setattr(my_voice, "_embedder", lambda w: np.array([0.1, 0.0, 0.995], np.float32))
+    assert my_voice.measure(ME, RATE)[0] == "other"
+
+    async def run():
+        s = session("yes")
+        monkeypatch.setattr(my_voice, "_embedder", lambda w: near[0])
+        assert not await s.yes_is_mine("k", ME) and not await s.yes_is_mine("k", ME) and not await s.yes_is_mine("k", ME, "me")
+
+    asyncio.run(run())
+
+
+def test_a_forgotten_profile_does_not_come_back(monkeypatch):
+    import threading
+
+    learned()
+    real, busy, go = my_voice._embedder, threading.Event(), threading.Event()
+
+    def slow(wave):
+        busy.set()
+        go.wait(5)
+        return real(wave)
+
+    monkeypatch.setattr(my_voice, "_embedder", slow)
+    learning = threading.Thread(target=my_voice.remember, args=(ME, RATE))
+    learning.start()
+    assert busy.wait(5)
+    forgetting = threading.Thread(target=my_voice.forget)
+    forgetting.start()
+    go.set()
+    learning.join(5), forgetting.join(5)
+    assert not my_voice.path().exists()
+
+
+@pytest.mark.parametrize("reply, starts", [("Maybe it was me", False), ("Not that was me", False), ("Yeah it was me", True), ("It was me", True)])
+def test_only_a_clear_answer_says_who_it_was(reply, starts):
+    learned()
+
+    async def run():
+        s = session("open Notes")
+        s.ask_who("open Notes")
+        await asyncio.sleep(0)
+        key, s.resolve = s.who[0], Mock()
+        s.transcribe.return_value = reply
+        s.whose = AsyncMock(return_value="me")
+        await say(s, ME)
+        assert (((key, True),) in s.resolve.call_args_list) is starts
+        s.drop_who()
+
+    asyncio.run(run())

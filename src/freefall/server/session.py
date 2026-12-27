@@ -1021,13 +1021,14 @@ class Session:
         else:
             await self.emit("audio.wake", recording=recording)
 
-    async def whose(self, pcm, *, yes=False):
+    async def whose(self, pcm, *, yes=False, confirmed=True):
         """"me", "other" or "unsure"; "unknown" when the voice cannot be checked,
         which is said on screen: nothing is started, and nothing fails silently."""
         if not self.only_my_voice:
             return "me"
         try:
-            whose, how = await asyncio.to_thread(my_voice.measure_yes if yes else my_voice.measure, pcm, 24000)
+            check = my_voice.measure_yes if yes else partial(my_voice.measure, confirmed=confirmed)
+            whose, how = await asyncio.to_thread(check, pcm, 24000)
         except Exception as exc:
             log(f"only my voice: could not check ({type(exc).__name__})")
             if self.clock.now() - self.voice_told > VOICE_TOLD_S:
@@ -1174,13 +1175,13 @@ class Session:
                     return
                 identity = self.who
                 whose = await checking if checking else "me"
-                if identity and (answer_verdict(text) == "yes" or re.fullmatch(r"(?:\w+ )?(?:that|it) was me", words)):
+                if identity and (answer_verdict(text) == "yes" or (it := re.fullmatch(r"(\w+ )?(?:that|it) was me", words)) and (not it[1] or answer_verdict(it[1]) == "yes")):
                     if self.who is not identity or asked is not None and identity not in asked:
                         return
                     key = identity[0]
                     if await self.yes_is_mine(key, pcm, whose):
                         self.resolve(key, True)
-                    elif self.who is identity and whose == "unsure":
+                    elif self.who is identity and whose not in {"other", "unknown"}:
                         await self.emit("say", text="Please answer in a full sentence, or click Approve.")
                     return
                 if whose in {"other", "unknown"}:
@@ -1326,8 +1327,9 @@ class Session:
     async def yes_is_mine(self, key, pcm, whose=None):
         """One short "yes" is often too short to tell whose voice it is. Said
         again to the same question, the answers are judged together, at the
-        same limit. A clearly other voice starts over."""
-        if whose is None or whose == "unsure":
+        same limit. A clearly other voice starts over. Only the recorded profile
+        counts here, never what was learned later."""
+        if whose not in {"other", "unknown"}:
             whose = await self.whose(pcm, yes=True)
         if whose == "me":
             return True
@@ -1337,7 +1339,7 @@ class Session:
             return False
         parts = [*(before if asked == key else []), pcm][-4:]
         self.unsure_yes = (key, parts)
-        return len(parts) > 1 and await self.whose(b"".join(parts)) == "me"
+        return len(parts) > 1 and await self.whose(b"".join(parts), confirmed=False) == "me"
 
     async def audio_error(self, short: str, detail: str, fallback: bool = False, recording: str | None = None) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay

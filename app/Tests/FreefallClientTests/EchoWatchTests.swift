@@ -1,0 +1,42 @@
+import Foundation
+import Testing
+@testable import FreefallClient
+
+/// Runs `seconds` of readings; returns the times and values of each change.
+private func run(_ w: inout EchoWatch, from: Double, seconds: Double, level: Double, on: inout Bool, playing: Set<UInt32>) -> [Bool] {
+    var out: [Bool] = []
+    for i in 0..<Int(seconds * 25) {
+        if let next = w.change(level: level, now: from + Double(i) * 0.04, on: on, idle: true, playing: { playing }) {
+            on = next
+            out.append(next)
+        }
+    }
+    return out
+}
+
+@Suite struct EchoWatchTests {
+    @Test func onWhileAnotherAppPlaysAndOffAfterIt() {
+        var w = EchoWatch(), on = false
+        #expect(run(&w, from: 0, seconds: 5, level: 0.01, on: &on, playing: []) == [])
+        #expect(run(&w, from: 5, seconds: 5, level: 0.2, on: &on, playing: [1]) == [true])
+        #expect(run(&w, from: 10, seconds: 20, level: 0.01, on: &on, playing: [1]) == [])
+        #expect(run(&w, from: 30, seconds: 10, level: 0.01, on: &on, playing: []) == [false])
+    }
+
+    /// A review found: app B starts, then app A stops; it went off while B played.
+    @Test func theNextAppTakesOver() {
+        var w = EchoWatch(), on = false
+        _ = run(&w, from: 0, seconds: 5, level: 0.01, on: &on, playing: [])
+        _ = run(&w, from: 5, seconds: 5, level: 0.2, on: &on, playing: [1])
+        _ = run(&w, from: 10, seconds: 5, level: 0.01, on: &on, playing: [1, 2])
+        #expect(run(&w, from: 15, seconds: 60, level: 0.01, on: &on, playing: [2]) == [])
+        #expect(on)
+        #expect(run(&w, from: 75, seconds: 10, level: 0.01, on: &on, playing: []) == [false])
+    }
+
+    @Test func anAppThatIsOpenButSilentIsLeftOut() {
+        var w = EchoWatch(), on = false
+        #expect(run(&w, from: 0, seconds: 60, level: 0.01, on: &on, playing: [7]) == [])
+        #expect(run(&w, from: 60, seconds: 5, level: 0.2, on: &on, playing: [7, 1]) == [true])
+    }
+}

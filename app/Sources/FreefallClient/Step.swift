@@ -13,10 +13,12 @@ final class CoreStepper {
     /// Where the model was told that delete keys act on the text.
     private var toldText: String?
     private struct Asked: Equatable {
-        let what: String, pid: pid_t, window: AXUIElement?, context: String
+        let what: String, pid: pid_t, window: AXUIElement?, context: String, focus: AXUIElement?, at: NSRange?
         static func == (a: Asked, b: Asked) -> Bool {
-            a.what == b.what && a.pid == b.pid && a.context == b.context
-                && (a.window.flatMap { w in b.window.map { CFEqual(w, $0) } } ?? (a.window == nil && b.window == nil))
+            a.what == b.what && a.pid == b.pid && a.context == b.context && a.at == b.at && same(a.window, b.window) && same(a.focus, b.focus)
+        }
+        private static func same(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool {
+            a.flatMap { x in b.map { CFEqual(x, $0) } } ?? (a == nil && b == nil)
         }
     }
     private var woken: Set<pid_t> = []
@@ -238,6 +240,11 @@ final class CoreStepper {
             walk(window, bounds: window.frame, dialog: false, focus: focus, into: &state, nodes: &nodes)
         }
         if state.elements.count < 4, state.text == nil, state.layer == nil { state.thin = true }
+        if let s = window?.attr(kAXDocumentAttribute) as? String, s.hasPrefix("http") { state.page = s }
+        trueSelection(nodes, &state)
+        if let focus, let k = nodes.first(where: { CFEqual($0.value.node.element, focus.element) })?.key { state.focus?.n = k }
+        if state.layer != "menu", let b = (layers.last?.node ?? window)?.node(kAXDefaultButtonAttribute) ?? window?.node(kAXDefaultButtonAttribute),
+           let r = Read(b), !r.name.isEmpty { state.returns = String(r.name.prefix(60)) }
         guard alive() else { return (nil, "stopped") }
         state.menus = menuNames(root, pid, window: state.window)
         guard alive() else { return (nil, "stopped") }
@@ -268,6 +275,23 @@ final class CoreStepper {
     private func remember(_ s: Seen) {
         states.append(s)
         if states.count > 16 { states.removeFirst() }
+    }
+
+    /// Java apps call every row of a tree selected. A click that worked then
+    /// looked like nothing had changed. The tree itself knows which ones are.
+    private func trueSelection(_ nodes: [Int: (node: AXNode, role: String, name: String, inDialog: Bool)], _ state: inout CoreState) {
+        let rows = nodes.filter { $0.value.role == "AXRow" }
+        guard rows.count > 1, rows.keys.allSatisfy({ state.elements[$0 - 1].selected == true }) else { return }
+        var known: [(tree: AXNode, places: [CGRect])] = []
+        for (k, row) in rows {
+            guard let tree = row.node.parent, let f = row.node.frame else { continue }
+            if !known.contains(where: { CFEqual($0.tree.element, tree.element) }) {
+                guard let on = tree.attr(kAXSelectedRowsAttribute) as? [AXUIElement] else { continue }
+                known.append((tree, on.compactMap { AXNode($0).frame }))
+            }
+            let places = known.first { CFEqual($0.tree.element, tree.element) }?.places ?? []
+            state.elements[k - 1].selected = places.contains { abs($0.minX - f.minX) < 1.5 && abs($0.minY - f.minY) < 1.5 } ? true : nil
+        }
     }
 
     private func walk(_ start: AXNode, bounds: CGRect?, dialog: Bool, focus: AXNode?, into state: inout CoreState,
@@ -640,6 +664,10 @@ final class CoreStepper {
         }
         // Read before a menu opens and takes the focus.
         let erases = ["delete", "forwarddelete"].contains(l.keys?.last.flatMap(Keys.normalize) ?? "")
+        // What keys do depends on where the cursor is: a yes is for that place.
+        let spot = l.verb != "keys" ? nil : root.focused.map { f in
+            (node: f, at: f.isSecure ? nil : f.attr(kAXSelectedTextRangeAttribute).flatMap(Self.range))
+        }
         let aim = l.verb == "menu" || (l.verb == "keys" && ((l.keys?.count ?? 0) > 1 || erases)) ? target(root) : ""
         // A yes is good once, for this question on this window and dialog.
         // The model marks far too much as risky (New Folder, Save, Escape). Its
@@ -649,7 +677,7 @@ final class CoreStepper {
             let what = what + aim
             let w = root.node(kAXFocusedWindowAttribute)
             let now = Asked(what: what, pid: pid, window: w?.element,
-                            context: (w?.attr(kAXDocumentAttribute) as? String ?? "") + "\n" + context)
+                            context: (w?.attr(kAXDocumentAttribute) as? String ?? "") + "\n" + Self.folders(in: w?.title ?? "") + "\n" + context, focus: spot?.node.element, at: spot?.at)
             let yes = l.approved == what && asked == now
             asked = yes ? nil : now
             if !yes { throw Refused.ask(what) }
@@ -691,8 +719,10 @@ final class CoreStepper {
             }
             // A list in an Open or Save window: it can be chosen where a click is not possible.
             if l.times == nil, Self.rows.contains(role) || item == false && role == "AXStaticText" && inDialog {
+                // "Selected" is only proof when it was not so before: Java apps say it of every row.
+                let before = node.row?.attr(kAXSelectedAttribute) as? Bool ?? false
                 do { try click(node, root, pid); return true } catch let e as Refused {
-                    guard case .failed = e, let row = node.row, row.set(kAXSelectedAttribute, kCFBooleanTrue),
+                    guard case .failed = e, !before, let row = node.row, row.set(kAXSelectedAttribute, kCFBooleanTrue),
                           row.attr(kAXSelectedAttribute) as? Bool == true else { throw e }
                     return true
                 }
@@ -712,9 +742,13 @@ final class CoreStepper {
             guard let w = root.node(kAXFocusedWindowAttribute), let f = w.frame, f.width > 0 else { throw Refused.failed("no window to scroll") }
             // Where the pointer is, when that scrolls: a page beside a list. Not on a tab or a toolbar.
             let at = CGEvent(source: nil)?.location ?? .zero
-            let p = f.contains(at) && executor.ownWindowOnTop(at: at, pid: pid) && root.element(at: at)?.isInScroller == true ? at : CGPoint(x: f.midX, y: f.midY)
-            guard executor.ownWindowOnTop(at: p, pid: pid) else { throw Refused.failed("something covers it") }
             let sign = l.target == "up" ? 1 : -1, slow = l.times ?? 0
+            let middle = CGPoint(x: f.midX, y: f.midY)
+            var p = f.contains(at) && executor.ownWindowOnTop(at: at, pid: pid) && root.element(at: at)?.isInScroller == true ? at : middle
+            // The pointer may rest on a list that is at its end, while they mean
+            // the page beside it. Its scroll bar tells before anything moves.
+            if p != middle, executor.ownWindowOnTop(at: middle, pid: pid), let under = root.elementOrDeepest(at: p), under.scrolls(up: sign > 0) == false { p = middle }
+            if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not scrolled: \(other) is at that point") }
             let steps = slow > 0 ? min(slow, 20) * 5 : 12
             for _ in 0..<steps {
                 try go()
@@ -819,6 +853,15 @@ final class CoreStepper {
         }
     }
 
+    private static let path = #"(?<![^\s\[(])~?/(?:[^/\[\]|–—]+/)+"#
+
+    /// What the question leaves out of a title; a yes is still only for these.
+    static func folders(in title: String) -> String {
+        var out = "", at = title.startIndex
+        while let r = title.range(of: path, options: .regularExpression, range: at..<title.endIndex) { out += title[r] + " "; at = r.upperBound }
+        return out
+    }
+
     /// What a menu item or shortcut would act on, for the question: the selected
     /// things, else the window. A yes is good only while this stays the same.
     private func target(_ root: AXNode) -> String {
@@ -830,7 +873,8 @@ final class CoreStepper {
         }
         if names.isEmpty, let w = root.node(kAXFocusedWindowAttribute) {
             // Some titles animate a sign or count: "(3) Chat", "build 12s".
-            let title = w.title.split { !$0.isLetter && !$0.isNumber && !"._-".contains($0) }.filter { !$0.contains(where: \.isNumber) || $0.contains(where: \.isLetter) }
+            // Of a path only the last name: IntelliJ has whole paths in its titles.
+            let title = w.title.replacingOccurrences(of: Self.path, with: "", options: .regularExpression).split { !$0.isLetter && !$0.isNumber && !"._-".contains($0) }.filter { !$0.contains(where: \.isNumber) || $0.contains(where: \.isLetter) }
                 .joined(separator: " ").replacingOccurrences(of: #"\b\d+(s|m|h|ms|min)\b"#, with: "", options: .regularExpression)
             if !title.isEmpty { names = [String(title.prefix(80))] }
         }
@@ -887,15 +931,37 @@ final class CoreStepper {
 
     private func click(_ node: AXNode, _ root: AXNode, _ pid: pid_t, times: Int = 1, held: [String] = []) throws {
         guard let f = node.frame, f.width > 0, f.height > 0 else { throw Refused.failed("it has no place on the screen") }
-        try click(CGPoint(x: f.midX, y: f.midY), pid, times: times, held: held) { self.executor.onTop(node, at: $0, of: root) }
+        let seen = node.shown(f)
+        guard seen.width > 1, seen.height > 1 else { throw Refused.failed("it is scrolled out of sight; scroll to it first") }
+        // A row can be wider than its panel, and something small can lie on its
+        // middle: any point of it that is free will do, as for a person.
+        // Not one of its own buttons, though: that would do something else.
+        var first: String?
+        for (i, p) in StepNames.points(in: seen).enumerated() {
+            guard let why = inTheWay(p, pid, { self.executor.onTop(node, at: $0, of: root) && (i == 0 || !node.hasButton(at: $0)) }) else {
+                return try send(p, times: times, held: held)
+            }
+            first = first ?? why
+            guard alive() else { throw Refused.failed("stopped") }
+        }
+        throw Refused.failed(first ?? "something covers it")
     }
 
     private func click(_ p: CGPoint, _ pid: pid_t, times: Int = 1, held: [String] = [], onTop: ((CGPoint) -> Bool)? = nil) throws {
-        if let other = executor.windowInTheWay(at: p, pid: pid) { throw Refused.failed("not pressed: \(other) is at that point") }
+        if let why = inTheWay(p, pid, onTop) { throw Refused.failed(why) }
+        try send(p, times: times, held: held)
+    }
+
+    /// Why a click at `p` would not reach it; nil when it does.
+    private func inTheWay(_ p: CGPoint, _ pid: pid_t, _ onTop: ((CGPoint) -> Bool)?) -> String? {
+        if let other = executor.windowInTheWay(at: p, pid: pid) { return "not pressed: \(other) is at that point" }
         guard onTop?(p) ?? true else {
-            let there = AXNode.anywhere(at: p).map { Self.short($0.role, $0.subrole) } ?? "nothing"
-            throw Refused.failed("something covers it (\(there))")
+            return "something covers it (\(AXNode.anywhere(at: p).map { Self.short($0.role, $0.subrole) } ?? "nothing"))"
         }
+        return nil
+    }
+
+    private func send(_ p: CGPoint, times: Int, held: [String]) throws {
         let flags = Keys.flags(for: held.filter { ["cmd", "shift"].contains($0) })
         var evs = [OSEvent(.mouseMove, x: p.x, y: p.y)]
         for k in 1...max(1, times) {
@@ -910,7 +976,13 @@ final class CoreStepper {
                             gate: (String, Bool, String) throws -> Void, go: () throws -> Void) throws -> Bool {
         guard let x = l.x, let y = l.y, let m = mapping else { throw Refused.failed("press needs #N, or a point after look") }
         let g = m.toGlobal(Double(x), Double(y)), p = CGPoint(x: g.x, y: g.y)
-        let hit = root.elementOrDeepest(at: p)
+        // What the click reaches: an Open or Save window drawn by macOS is on top of the app's own.
+        let top = AXNode.anywhere(at: p)
+        var hit = top?.pid == pid && top?.role != "AXApplication" ? top : root.elementOrDeepest(at: p)
+        // Some apps answer with the whole window: the thing in it counts. Not found: nobody knows its name.
+        if let h = hit, ["AXWindow", "AXSheet", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"].contains(h.role) {
+            hit = h.smallest(at: p) ?? (h.role == "AXWindow" || h.role == "AXSheet" ? nil : h)
+        }
         if hit?.isSecure == true, hit?.isText == true { throw Refused.failed("that is a password field") }
         let r = hit.flatMap(Read.init)
         let real = r.map { $0.name.isEmpty ? (hit?.value.map { String($0.prefix(80)) } ?? "") : $0.name } ?? ""
@@ -1103,6 +1175,25 @@ final class CoreStepper {
                     hit = StepNames.find(part, in: titles)
                     if hit != .none { break }
                 }
+            }
+            // A menu also holds what an item becomes while Option or Control is
+            // down, often with the same name (Finder: Go > Enclosing Folder). The
+            // user sees one of them: the one with the plainest shortcut.
+            // Only when the menu marks them as such: with one main item, or each
+            // with its own and all on one key. Two windows with one name stay a question.
+            if case .many(let few) = hit, let one = few.first, few.allSatisfy({ titles[$0] == titles[one] }) {
+                func mods(_ i: Int) -> Int { ((items[i].attr(kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue ?? 0).nonzeroBitCount }
+                func main(_ i: Int) -> AXUIElement? { items[i].node("AXMenuItemPrimaryUIElement")?.element }
+                func key(_ i: Int) -> String {
+                    [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdVirtualKeyAttribute].map { items[i].attr($0).map { "\($0)" } ?? "" }.joined()
+                }
+                func pair(_ i: Int, _ best: Int) -> Bool {
+                    if let a = main(i), CFEqual(a, items[best].element) { return true }
+                    guard let a = main(i), let b = main(best) else { return false }
+                    return CFEqual(a, b) || !key(best).isEmpty && key(i) == key(best)
+                }
+                let best = few.min { mods($0) < mods($1) } ?? one
+                if few.allSatisfy({ $0 == best || mods($0) > mods(best) && pair($0, best) }) { hit = .one(best) }
             }
             switch hit {
             case .one(let i):

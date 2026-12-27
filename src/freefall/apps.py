@@ -220,3 +220,24 @@ def hint(request, names):
         else:
             i += 1
     return None
+
+
+
+def meant(text: str, names=None) -> list[str]:
+    """The apps on this computer whose name is in `text` or sounds like a word
+    of it: "nodes" is Notes, "cloud" is Claude. A hint for the model, which
+    sees the screen. It is told only these, never the whole list."""
+    names = installed() if names is None else names
+    split = {n: re.findall(r"[a-z0-9]+", n.lower()) for n in names}
+    words = re.findall(r"[a-z0-9]+", re.sub(r"[\"“”][^\"“”]*[\"“”]", " ", text).lower())  # not a text to type
+    whole = {*words, *(a + b for a, b in zip(words, words[1:]))}
+    sounds = {k for w in whole if len(k := sound(w)) >= 3}
+    said, like = [], []
+    for name, parts in split.items():
+        # "Chrome" is enough for Google Chrome, "code" is not for one of three.
+        own = [p for i, p in enumerate(parts) if len(p) >= 4 and sum(p in other for other in split.values()) <= (1 if i else 2)]
+        if parts and (all(p in words for p in parts) or "".join(parts) in whole or any(p in words for p in own)):
+            said.append(name)
+        elif sound(name) in sounds:
+            like.append(name)
+    return [*said, *like][:6]

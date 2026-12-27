@@ -1282,6 +1282,10 @@ public final class Executor {
         if ownWindowOnTop(at: p, pid: pid) { return nil }
         guard targetApp != nil || frontmostPID() == pid else { return "another app" }
         let top = stackAround(pid).first { $0.contains(Double(p.x), Double(p.y)) }
+        // An Open or Save window of a sandboxed app is drawn by a process of
+        // macOS without a place in the Dock, but its elements are the app's.
+        if let owner = top?.owner, owner != "Freefall", !NSWorkspace.shared.runningApplications.contains(where: { $0.localizedName == owner && $0.activationPolicy == .regular }),
+           let hit = AXNode.anywhere(at: p), hit.pid == pid, hit.role != "AXApplication", hit.frame?.contains(p) == true { return nil }
         return top.map { "a window of \($0.owner ?? "another app")" } ?? "no window"
     }
 
@@ -1292,7 +1296,7 @@ public final class Executor {
             var at = a
             for _ in 0..<8 {
                 guard let h = at else { return false }
-                if CFEqual(h.element, node.element) { return true }
+                if CFEqual(h.element, node.element) || h.isTwin(of: node) { return true }
                 at = h.parent
             }
             return false

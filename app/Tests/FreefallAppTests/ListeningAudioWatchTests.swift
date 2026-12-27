@@ -500,6 +500,19 @@ private func talk(_ seconds: TimeInterval, loud: Double, room: Double) -> [(Doub
     #expect(!early && full)
 }
 
+@Test func theNewestHintDecidesHowLongToWait() {
+    var pause = TalkPause()
+    for i in 0...20 { _ = pause.ends(level: i < 10 ? 0 : 0.6, now: Double(i) / 20, seq: UInt32(i)) }
+    pause.take(ShortPause(seq: 24))
+    pause.take(ShortPause(seq: 27, more: true))
+    let still = pause.ends(level: 0, now: 3.2, seq: 64)
+    var done = pause
+    #expect(!still)
+    done.take(ShortPause(seq: 65))
+    let over = done.ends(level: 0, now: 3.3, seq: 66)
+    #expect(over)
+}
+
 @Test func anUnfinishedSentenceGetsMoreTime() {
     var pause = TalkPause()
     for i in 0...20 { _ = pause.ends(level: i < 10 ? 0 : 0.6, now: Double(i) / 20, seq: UInt32(i)) }

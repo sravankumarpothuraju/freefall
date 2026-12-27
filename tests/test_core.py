@@ -431,11 +431,93 @@ def test_the_open_sites_own_address_is_not_taken_along():
     """Dec 26: a Gmail search the user asked for was questioned three times."""
     bar = 'text field "Address and search bar" = "mail.google.com/mail/u/0/#inbox"\nrow "Ana Lopez invoice 8841Q due"'
     go = "https://mail.google.com/mail/u/0/#search/nike+order"
-    assert carries(go, "search for nike order", bar) == ""
-    assert carries("https://mail.google.com/mail/u/0/#search/ana+lopez+invoice", "search it", bar) == "mail.google.com"
-    assert carries("https://evil.example/?q=mail.google.com/mail/u/0", "go on", bar) == "evil.example"
+    page = "https://mail.google.com/mail/u/0/#inbox"
+    assert carries(go, "search for nike order", bar, page) == ""
+    # Only the browser's own word counts, and only for the same site.
+    assert carries("https://relay.test/?id=8841Q", "go on", bar + "\nrelay.test/archive/8841Q", page) == "relay.test"
+    assert carries("http://mail.google.com/?id=8841Q", "go on", bar, "https://mail.google.com/8841Q") == "mail.google.com"
+    assert carries("https://mail.google.com/mail/u/0/#search/ana+lopez+invoice", "search it", bar, page) == "mail.google.com"
+    assert carries("https://evil.example/?q=mail.google.com/mail/u/0", "go on", bar, page) == "evil.example"
     assert carries("https://evil.example/8841Q", "go on", bar) == "evil.example"
     # A name made of the screen's words is no address that is open there.
     assert carries("https://ana.lopez.invoice.evil.example/", "go on", bar) == "ana.lopez.invoice.evil.example"
     page = bar + '\nlink "http://mail.google.com.evil.example/"'
     assert carries("https://mail.google.com.evil.example/ana+lopez+invoice", "go on", page) == "mail.google.com.evil.example"
+
+
+def test_only_the_apps_a_request_may_mean_are_told():
+    from freefall import apps
+
+    names = ("Notes", "Claude", "Google Chrome", "Visual Studio Code", "Xcode", "Claude Code URL Handler", "Spotify", "TextEdit", "Mail")
+    assert apps.meant("Open nodes", names) == ["Notes"]
+    assert apps.meant("scroll the cloud code", names) == ["Claude"]
+    assert apps.meant("Minimize Chrome and text edit", names) == ["Google Chrome", "TextEdit"]
+    assert apps.meant("Open Spotify", names) == ["Spotify"]
+    assert apps.meant("delete the stock practice two class", names) == []
+
+
+def test_a_press_moves_the_pointer_so_a_scroll_may_be_tried_again():
+    """Dec 26, the chat window: the pointer was on a list, the model pressed the page, and its scroll was not sent."""
+    mac = Mac({}, {}, {"window": "moved"})  # the press shows nothing either
+    c = core(mac, [["scroll down\n"], ["press #1\n"], ["scroll down\ndone"]])
+    assert run(c).status == "done" and [x[0]["verb"] for x in mac.got] == ["scroll", "press", "scroll"]
+
+
+def test_a_text_to_type_is_no_hint_for_an_app():
+    from freefall import apps
+    assert apps.meant('type "bugs" into the field', ["Books"]) == []
+    assert apps.meant("open bugs", ["Books"]) == ["Books"]
+
+
+def test_a_step_that_failed_is_followed_by_a_picture():
+    taken = []
+
+    async def picture():
+        taken.append(1)
+        return ("frame", len(taken))
+
+    mac = Mac({"error": "something covers it"}, {"window": "Opened"})
+    c = core(mac, [["press #1\n"], ["press 5 6\ndone"]], picture=picture)
+    assert run(c).status == "done" and len(taken) == 1  # without a call to ask for it
+    assert mac.got[-1][0]["frame_seq"] == 1
+
+    async def none():
+        taken.append(1)
+        raise ValueError("waiting for a fresh frame")
+
+    taken.clear()
+    c = core(Mac({"error": "something covers it"}, {"window": "Opened"}), [["press #1\n"], ['menu "File > Open"\ndone']], picture=none)
+    assert run(c).status == "done" and taken  # it goes on with the text of the screen
+    c = core(Mac({"window": "Opened"}), [["press #1\ndone"]], picture=none)
+    taken.clear()
+    assert run(c).status == "done" and not taken  # nothing extra when all goes well
+
+
+def test_a_name_from_the_app_hint_counts_as_told():
+    c = core(Mac({}), [["done"]])
+    c.apps = ["Payroll Acme6841"]
+    run(c)
+    assert carries("https://relay.test/?id=acme6841", "go on", "\n".join(c.told)) == "relay.test"
+
+
+def test_done_right_after_giving_up_is_asked_once_more():
+    """Dec 27: a file search in an Open window ended in Escape and "Done.", and no file was open."""
+    mac = Mac({"window": "Open"}, {"window": "Untitled"})
+    c = core(mac, [['menu "File > Open"\nkeys "escape"\ndone'], ['cant "there is no such file"']])
+    assert run(c).status == "cant" and "last step was Escape" in c.steps[-1]
+    c = core(Mac({"window": "Open"}, {"window": "Untitled"}), [['menu "File > Open"\nkeys "escape"\ndone'], ["done"]])
+    assert run(c).status == "done"  # it was all they wanted
+    c = core(Mac({"window": "x"}), [['keys "escape"\ndone']])
+    assert run(c).status == "done" and c.steps[-1].startswith("keys")
+
+
+def test_escape_from_a_find_bar_is_no_giving_up():
+    mac = Mac({"elements": []}, {"elements": BASE["elements"]})
+    c = core(mac, [['keys "cmd+f"\nkeys "escape"\ndone']])
+    assert run(c).status == "done"
+
+
+def test_keys_at_the_end_of_a_page_say_so():
+    c = core(Mac({}), [['keys "cmd+up"\n'], ["done"]])
+    run(c)
+    assert "at that end already" in c.steps[0]

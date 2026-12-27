@@ -5,12 +5,15 @@ What the user asks for in Drive goes through one small loop. It replaces lists o
 1. The Mac app reads what is in front as text: windows, controls with numbers, menus, the focused text with line numbers.
 2. The model gets the request and that text once, and writes a few tool lines.
 3. Each line runs as soon as it is written. The app looks again, and what changed is the only proof that it worked.
-4. A line that changed nothing or failed stops the rest. The model gets the new state and writes again, at most 5 times.
+4. A line that changed nothing or failed stops the rest. The model gets the new state and writes again
+   while that makes progress, with a picture of the screen after a failure. After 12 model calls it asks if it should go on.
+5. The model also gets the names of the installed apps that are, or sound like, a word of the request: "nodes" is Notes.
+   Never the whole list.
 
 ## Tools
 
-`press`, `menu`, `keys`, `type`, `text`, `window`, `open`, `look`. A reply ends with `done`, `done_if`, `ask` or `cant`.
-There are eight tools. A new kind of request should not need a ninth.
+`press`, `menu`, `keys`, `type`, `text`, `window`, `open`, `scroll`, `look`. A reply ends with `done`, `done_if`, `ask` or `cant`.
+There are nine tools. A new kind of request should not need a tenth.
 
 ## Asking first
 

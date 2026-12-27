@@ -122,6 +122,11 @@ public struct CoreState: Codable, Equatable, Sendable {
     public var more: Bool?
     public var menus: [CoreMenu]
     public var thin: Bool?
+    /// The address of the page a browser has open, from the browser itself. For
+    /// the check of links, not for the model.
+    public var page: String?
+    /// The button Return presses here.
+    public var returns: String?
     /// Goes up with every copy: the only sign of one. Never what was copied.
     public var copies: Int?
     /// When the file of the window was last written: the sign of a save.
@@ -337,6 +342,13 @@ public enum StepRisk {
 
 /// Finding a menu item by a name the model wrote.
 public enum StepNames {
+    /// Where to press something, the best place first: the middle, then other
+    /// parts along it. The very left can hold an arrow that opens a row.
+    public static func points(in f: CGRect) -> [CGPoint] {
+        let x = [0.5, 0.25, 0.75, 0.1].map { f.minX + f.width * $0 }, y = [0.5, 0.25, 0.75].map { f.minY + f.height * $0 }
+        return x.map { CGPoint(x: $0, y: y[0]) } + (f.height > 30 ? [CGPoint(x: x[0], y: y[1]), CGPoint(x: x[0], y: y[2])] : [])
+    }
+
     /// "Undo Typing" is "Undo Paste" a moment later; the list is read less often.
     public static func lasting(_ title: String) -> String {
         for word in ["Undo", "Redo"] where title.hasPrefix(word + " ") { return word }

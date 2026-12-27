@@ -841,7 +841,7 @@ public final class ClientSession {
         MainActor.assumeIsolated { executor.readScreens() }
         let areas = executor.visibleAreas
         let mapping = q.line?.frame_seq.flatMap { frames[$0] }
-        let ticket = generation, stop = placementStop
+        let ticket = generation, stop = placementStop, here = Disclosure.isLoopback(host: config.brainURL.host ?? "")
         if q.line != nil {
             busy = true
             micGraceUntil = -.infinity
@@ -852,7 +852,9 @@ public final class ClientSession {
             // take 25 s and say the app did not answer.
             func halted() { self.send(EventType.coreResult, CoreResult(q.query_id, ok: false, error: "stopped")) }
             guard self.generation == ticket else { DispatchQueue.main.async(execute: halted); return }
-            let r = self.stepper.run(q, areas: areas, mapping: mapping, stop: stop) { [weak self] in self?.generation == ticket }
+            var r = self.stepper.run(q, areas: areas, mapping: mapping, stop: stop) { [weak self] in self?.generation == ticket }
+            // An address can hold a key. It is for a check on this Mac, not for a brain elsewhere.
+            if !here { r.state?.page = nil }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { halted(); return }
                 self.busy = self.inFlight != nil || !self.queue.isEmpty

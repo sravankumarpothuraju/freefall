@@ -18,6 +18,8 @@ from urllib.parse import unquote_plus, urlsplit
 
 from ..open_links import instant_link
 
+ENDS = {"home", "end", "pageup", "pagedown", "up", "down"}  # keys that go somewhere
+PICTURE_S = 2.0  # wait this long for a picture nobody asked for
 ROUNDS = 80  # model calls per request, against a run without end. What ends a
 # request that goes nowhere: two in a row without a change, or the same screen again and again
 SAME_SCREEN = 4
@@ -39,7 +41,7 @@ keys "cmd+s"                 a shortcut or key. Repeat with a number: keys "down
 type "text"                  into the focused field, at the caret, replacing the selection. With #N at the end: into that text field. Anything else (a cell, a row) must be pressed first
 text 4-6 "new lines"         replace whole lines of the focused text (TEXT in the state). "" removes the lines. text 4-6 alone selects them. text at 4 puts the caret at the start of line 4 and shows it. text after 4 "new line" inserts below line 4 (after 0: at the top)
 window "App" X Y W H         put an app's window at a part of the screen, 0 to 1: left half 0 0 .5 1, right half .5 0 .5 1, all 0 0 1 1
-open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward
+open "name"                  an app, a folder path, or a web address (https://...). Also brings an open app forward. When an app on this Mac has the name they said, it is the app, not its website
 scroll down                  or up: one page. "scroll down slowly" moves on by itself until they say stop, for reading along
 look                         see a screenshot, only when the state does not show what you need. Afterwards you may also write: press X Y "what stands there" (a point in it, with its name or what the icon does, for example "Send button"), also with cmd or shift at the end
 End with one of these:
@@ -223,10 +225,11 @@ def show(state: dict) -> str:
     if wins:
         out.append("WINDOWS, front first (x y w h): " + "; ".join(wins))
     if f := state.get("focus"):
-        out.append(f"FOCUS: {_flat(f['role'])} {_q(f.get('name'))}")
+        out.append(f"FOCUS: {_flat(f['role'])} {_q(f.get('name'))}" + (f" (#{f['n']})" if f.get("n") else "")
+                   + (f"; return presses {_q(state['returns'])}" if state.get("returns") else ""))
     if t := state.get("text"):
         last = t["first"] + len(t["lines"]) - 1
-        head = f"TEXT in focus, lines {t['first']}-{last} of {t['total']}, caret on line {t['caret']}"
+        head = f"TEXT in focus, lines {t['first']}-{last} of {t['total']}, caret on line {t['caret']}" + (f", column {t['column']}" if t.get("column") else "")
         if sel := t.get("selected"):
             head += f", selected {sel[0]}-{sel[1]}: {t.get('selection', '')!r}"
         out.append(head + ":")
@@ -358,7 +361,7 @@ def _words(s: str) -> list[str]:
     return _WORD.findall(s.casefold())
 
 
-def carries(address: str, request: str, seen: str) -> str:
+def carries(address: str, request: str, seen: str, page: str = "") -> str:
     """The site, when this web address would take words of the screen or the
     notes along that the user did not say. Opening it sends them there, so a
     page that tells the model to do it must not succeed without a yes."""
@@ -375,8 +378,14 @@ def carries(address: str, request: str, seen: str) -> str:
         return ""
     sent = _words(unquote_plus(" ".join((site, parts.path, parts.query, parts.fragment))))
     said, there = _words(request), _words(seen)
-    # The site's own address is on the screen while it is open: it knows that already.
-    own = _words(unquote_plus(" ".join(re.findall(rf"(?<![\w.@/-]){re.escape(site)}(?:[/?#][^\s\"]*)?(?![\w.-])", seen, re.I))))
+    # The site that is open knows its own address. `page` is from the browser:
+    # an address in a text on the screen can be anyone's. What comes after a #
+    # stays in the browser; the site is not told.
+    try:
+        here = urlsplit(page)
+        own = _words(unquote_plus(f"{site} {here.path} {here.query}")) if (here.scheme, here.netloc) == (parts.scheme, parts.netloc) else []
+    except ValueError:
+        own = []
     known, shown = set(said) | set(own), set(there)
     if any(len(w) >= 4 and any(c.isdigit() for c in w) and w in shown and w not in known for w in sent):
         return site  # a code, a number, an id
@@ -412,6 +421,7 @@ class Core:
         self.tried: set[tuple[str, str, str]] = set()
         self.on: set[tuple[str, str, str]] = set()  # menu items that had their tick already
         self.on_again = False
+        self.left = self.backed = False
         self.did: list[str] = []  # the lines that acted, for "undo that"
         self.unchecked: set[tuple] = set()  # sent, and nobody saw a result
         self.frame = None
@@ -425,6 +435,7 @@ class Core:
         self.held_back = False  # the last call went without them
         self.request = ""
         self.also = ""  # the same sound, read with the names on the screen in mind
+        self.apps: list[str] = []  # on this Mac, with a name like a word of the request
         self.told = [notes]  # all the model was shown for this request
         self.states: list[dict] = []  # of the app now in front, since the last `open`
 
@@ -449,10 +460,12 @@ class Core:
         out.append(f"REQUEST: {request}")
         if self.also:
             out.append(f"THE SAME SOUND MAY ALSO BE: {_flat(self.also)}\n(Take the one that fits the screen and the earlier requests; do only one of them.)")
+        if self.apps:
+            out.append(f"APPS on this Mac whose name is, or sounds like, a word of the request: {', '.join(map(_flat, self.apps))}")
         if self.steps:
             out.append("DONE SO FAR for this request:\n" + "\n".join(map(_flat, self.steps[-STEPS_SHOWN:])))
         shown = show(state)
-        self.told += [menus, shown] if menus else [shown]
+        self.told += [x for x in (menus, " ".join(self.apps), shown) if x]
         out.append("STATE NOW:\n" + shown)
         return "\n\n".join(out)
 
@@ -490,6 +503,18 @@ class Core:
             still = 0 if moved else still + 1
             if still >= 3:
                 break
+            # A person would look now. Asking for it would cost a whole call.
+            old = bool(late and self.frame and self.frame is self.shown)
+            if old:
+                self.frame = None  # the picture is from before that
+            if (old or (self.problem or self.idle or why) and (moved or not self.shown)) and not self.frame and self.picture:
+                try:
+                    async with asyncio.timeout(PICTURE_S):
+                        self.frame = await self.picture()
+                except Exception as exc:  # nice to have: the text of the screen is there
+                    self.log("core_no_picture", why=type(exc).__name__)
+                if self.frame:
+                    self.steps.append("a picture of the screen is attached: you may press a point in it")
             here = show(state)
             seen[here] = seen.get(here, 0) + 1
             if seen[here] >= SAME_SCREEN:
@@ -545,9 +570,10 @@ class Core:
                     return None, state, moved, why
                 ran += 1
                 if line.verb == "look":
-                    self.frame = await self.picture() if self.picture and not self.shown else None
-                    self.steps.append("look -> " + ("the picture is attached" if self.frame else "you just had the picture: act on it, or say what you can not find" if self.shown else "no picture is available"))
-                    return None, state, moved or bool(self.frame), "" if self.frame else "I could not see it."
+                    again = self.shown and not moved  # the same picture: it stays, so a point in it can still be pressed
+                    self.frame = (await self.picture() if self.picture else None) or (self.shown if again else None)
+                    self.steps.append("look -> " + ("you have the picture already: act on it, or say what you can not find" if again else "the picture is attached" if self.frame else "no picture is available"))
+                    return None, state, moved or bool(self.frame and not again), "" if self.frame else "I could not see it."
                 numbered = line.verb == "text" or "n" in line.args or "x" in line.args
                 # The same #N of another state is another thing.
                 key = (line.raw, show(state), show(batch) if numbered else "")
@@ -572,6 +598,8 @@ class Core:
                     self.states = []
                 else:
                     self.states.append(state)
+                self.backed = line.args.get("keys") == ["escape"] and state["app"] == after["app"] and (
+                    state["window"] != after["window"] or state.get("layer") not in (None, "menu") and not after.get("layer"))
                 state = after
                 moved = moved or bool(changed)
                 acts = line.verb != "text" or "text" in line.args
@@ -598,6 +626,8 @@ class Core:
                     self.problem, self.maybe, self.idle = "", False, ""
                 elif so:
                     self.maybe = True  # another tool found it so: maybe that was all
+                if line.verb == "press":  # the pointer is at another place now, and scrolls there
+                    self.tried = {k for k in self.tried if not k[0].startswith("scroll")}
                 if acts and (changed or not so):
                     self.did.append(line.raw + ("" if changed else " (nothing showed)"))
                 if changed:
@@ -614,7 +644,7 @@ class Core:
                     self.idle, self.failed = NOTHING, line.verb
                     if self.problem:
                         self.problem = "The next try changed nothing on the screen."
-                    end_ = "; it is at that end already, or another part has the focus: the other direction may be what they want" if line.verb == "scroll" else ""
+                    end_ = "; it is at that end already, or another part has the focus: the other direction may be what they want" if line.verb == "scroll" or ENDS & set(line.args.get("keys") or ()) else ""
                     self.steps.append(f"{line.raw} -> nothing changed on the screen{end_}{REST}")
                     return None, state, moved, "Nothing changed on the screen."
         finally:
@@ -630,7 +660,7 @@ class Core:
             args["frame_seq"] = self.shown[1]
         before = None
         address = args.get("target") if line.verb == "open" else args.get("text") if line.verb == "type" else ""
-        if site := carries(address or "", self.request, "\n".join(self.told)):
+        if site := carries(address or "", self.request, "\n".join(self.told), batch.get("page") or ""):
             if not await self.approve(f"Open {site} with words from your screen in the address"):
                 self.steps.append(f"{line.raw} -> the user said no")
                 return {"refused": True}
@@ -690,6 +720,12 @@ class Core:
         # Also the words waited for can stand in the question that opened.
         if new := self.opened_dialog(batch, state):
             self.unseen = f"not yet: a {new} opened and may wait for an answer", f"A {new} is open."
+            return None, state
+        # Escape out of a window or dialog, after other steps, is giving up more
+        # often than the end of the work. Asked once, on the screen as it is now.
+        if self.backed and len(self.did) > 1 and not (self.left or self.problem):
+            self.left = True
+            self.unseen = "the last step was Escape, which leaves without doing it. Say done only if the screen shows that the request itself is done; go on, or say cant with what is missing", "I left it before it was done."
             return None, state
         cut = False
         # Words that were there before the lines ran prove nothing.

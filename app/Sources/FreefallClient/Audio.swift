@@ -193,16 +193,18 @@ public struct EchoWatch {
         asked = now
         let apps = playing()
         defer { last = apps }
+        silent.formIntersection(apps)  // one that opens again may play now
         guard !on else {
             let since = onSince ?? now
             if onSince == nil { (onSince, played, recent) = (now, now, []) }
+            // The next app may take over before the first one stops.
+            cause.formUnion(apps.subtracting(last).subtracting(silent))
             if !apps.isDisjoint(with: cause) { played = now }
             guard idle, now - played >= 5 || now - since >= Self.again else { return nil }
             unknown = apps
             return false
         }
         onSince = nil
-        silent.formIntersection(apps)
         var open = unknown ?? apps
         open.formIntersection(apps)
         if let l = low(2, share: 0.5), l < Self.quiet {
@@ -545,7 +547,9 @@ public struct TalkPause: Equatable, Sendable {
         guard spoken >= needed, let heard = lastSpeech else { return now - start >= Self.giveUp }
         // A delayed hint must cover the most recent speech in this recording.
         let covers = { [speechSeq] (hint: UInt32?) in hint.map { $0 > speechSeq && $0 <= seq } ?? false }
-        return now - heard >= (answer || covers(shortPauseSeq) ? 0.5 : covers(moreSeq) ? Self.thinking : Self.pause)
+        // The newest one knows the most of what was said.
+        let more = covers(moreSeq) && (moreSeq ?? 0) >= (shortPauseSeq ?? 0)
+        return now - heard >= (answer ? 0.5 : more ? Self.thinking : covers(shortPauseSeq) ? 0.5 : Self.pause)
     }
 
     /// The quietest moments of the last three seconds are the room. When they
