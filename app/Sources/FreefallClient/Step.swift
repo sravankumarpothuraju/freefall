@@ -433,7 +433,12 @@ final class CoreStepper {
         let deadline = Date().addingTimeInterval(0.7)
         // Where a list or the page goes on out of sight: nobody can ask for what they do not know of.
         var places: [(k: Int, frame: CGRect)] = [], panes: [(frame: CGRect, on: Edges)] = [], page: Edges = []
-        defer { goesOn(places, panes, page, &state) }
+        defer {
+            goesOn(places, panes, page, &state)
+            let zero = bounds?.origin ?? .zero
+            state.places = StepScroll.sign(places.flatMap { [$0.frame.minX - zero.x, $0.frame.minY - zero.y] }, from: state.places)
+            state.sizes = StepScroll.sign(places.flatMap { [$0.frame.width, $0.frame.height] }, from: state.sizes)
+        }
         // Switches and fields without a name, and the words around them.
         var bare: [(k: Int, frame: CGRect)] = [], texts: [(frame: CGRect, name: String)] = [], controls: [CGRect] = []
         defer {

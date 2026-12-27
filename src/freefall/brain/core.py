@@ -377,6 +377,11 @@ def diff(a: dict, b: dict, under: dict | None = None) -> list[str]:
         if not new and not gone:
             now = [f"\"{q[1]}\"" for p, q in zip(x, y) if p != q and q[1]]
             out.append("the same elements are in another order" + (": " + ", ".join(now[:5]) if now else ""))
+    if not out:  # the same words: a page can have moved, or show them larger
+        if None not in (a.get("sizes"), b.get("sizes")) and a["sizes"] != b["sizes"]:
+            out.append("the same things are larger or smaller now")
+        elif None not in (a.get("places"), b.get("places")) and a["places"] != b["places"]:
+            out.append("the same things are at another place on the screen now")
     return out
 
 

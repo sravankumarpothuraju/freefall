@@ -206,3 +206,10 @@ import Testing
     #expect(!Edges.flows([r(0, 0, 100, 20), r(0, 20, 100, 20), r(0, 40, 100, 20)]))
     #expect(Edges.isFlat(r(286, 142, 672, 1)) && Edges.isFlat(r(286, 960, 672, 0)) && !Edges.isFlat(r(0, 0, 10, 10)))
 }
+
+@Test func aSignChangesWithAMoveAndNotWithAPoint() {
+    let a = StepScroll.sign([9, 90, 300, 21])
+    #expect(a == StepScroll.sign([9.5, 91, 301, 22]))
+    #expect(a != StepScroll.sign([9, 94, 300, 21]) && a != StepScroll.sign([90, 9, 300, 21]))
+    #expect(StepScroll.sign([.nan, .infinity, -1e12]) >= 0 && StepScroll.sign(Array(repeating: 1e9, count: 500)) >= 0)
+}

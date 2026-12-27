@@ -830,3 +830,12 @@ def test_an_edit_of_the_right_line_is_not_asked_about(n, new):
 def test_a_step_with_a_few_words_too_many():
     assert parse('scroll down #55 to the "Pay now" button').named == "Pay now"
     assert parse('done "number12 = 12" (line 15 of LongList.java)').text == "number12 = 12"
+
+
+def test_a_zoom_and_a_moved_page_are_changes():
+    """Dec 27, a PDF in Preview: it zoomed, and "nothing changed on the screen"."""
+    a = {**BASE, "places": 5, "sizes": 7}
+    assert diff(a, {**a, "sizes": 8, "places": 6}) == ["the same things are larger or smaller now"]
+    assert diff(a, {**a, "places": 6}) == ["the same things are at another place on the screen now"]
+    assert not diff(a, a) and not diff(BASE, a)
+    assert "place" not in " ".join(diff(a, {**a, "window": "B", "places": 6}))

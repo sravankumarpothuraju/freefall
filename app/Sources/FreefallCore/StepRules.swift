@@ -140,6 +140,10 @@ public struct CoreState: Codable, Equatable, Sendable {
     public var copies: Int?
     /// When the file of the window was last written: the sign of a save.
     public var saved: Double?
+    /// Signs of where the elements stand and how large they are. Only whether
+    /// they are the same again counts: a page that moved, a view that was zoomed.
+    public var places: Int?
+    public var sizes: Int?
     public init(id: String, app: String, window: String) {
         self.id = id
         self.app = app
@@ -545,6 +549,12 @@ public struct StepLines: Equatable, Sendable {
 }
 
 public enum StepScroll {
+    /// One number for many, the same for the same ones in the same order.
+    public static func sign(_ values: [Double], from start: Int? = nil) -> Int {
+        // Two points are no move: an app can round its places anew each time.
+        values.reduce(start ?? 17) { ($0 &* 31 &+ Int(($1.isFinite ? max(-1e6, min(1e6, $1)) : 0) / 3)) & 0x1F_FFFF_FFFF_FFFF }
+    }
+
     /// One page in turns of the wheel, in points. A little stays in sight, so
     /// nothing is passed over.
     public static func page(_ room: Double) -> [Int] {

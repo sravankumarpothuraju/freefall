@@ -457,7 +457,9 @@
         "page": {"type": ["string", "null"], "description": "address of the open page, from the browser itself; for the link check, not for the model"},
         "returns": {"type": ["string", "null"], "description": "the button Return presses here"},
         "copies": {"type": ["integer", "null"], "description": "goes up with every copy to the clipboard; never what was copied"},
-        "saved": {"type": ["number", "null"], "description": "when the file of the window was last written"}
+        "saved": {"type": ["number", "null"], "description": "when the file of the window was last written"},
+        "places": {"type": ["integer", "null"], "description": "a sign of where the elements stand; only whether it is the same counts"},
+        "sizes": {"type": ["integer", "null"], "description": "a sign of how large they are"}
       },
       "examples": [{"id": "s1", "app": "Notes", "window": "Plan", "windows": [], "elements": [{"n": 1, "role": "button", "name": "Share"}], "menus": []}]
     },
