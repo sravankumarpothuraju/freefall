@@ -165,7 +165,7 @@ def test_session_controls_and_busy_speech():
             s.emit.reset_mock()
             await s.listen(b"", transcript=text, continuous=True, busy=True)
             # The task ended meanwhile: a new request runs, a late "stop" has nothing to stop.
-            assert [c.args[0] for c in s.emit.await_args_list] == (["audio.heard"] if text in ("mic off", "open Notes") else [])
+            assert [c.args[0] for c in s.emit.await_args_list] == (["audio.heard"] if text in ("mic off", "stop listening now", "open Notes") else [])
         s.start.assert_awaited_once_with("open Notes", user=True)
         s.start.reset_mock()
         s.emit.reset_mock()
