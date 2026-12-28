@@ -15,7 +15,19 @@
 </p>
 
 > ### About this fork
-> This is [Sravan Kumar Pothuraju](https://github.com/sravankumarpothuraju)'s fork of [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) (MIT). I run Freefall daily on macOS 27 and fix the problems I hit. Every change below comes from a real failure found while using it, with tests.
+> This is [Sravan Kumar Pothuraju](https://github.com/sravankumarpothuraju)'s fork of [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) (MIT). I use Freefall on macOS 27, fix the problems I hit, and add tests for them.
+>
+> **What I built on top of the original**
+>
+> - **One general loop in place of phrase lists** ([how it works](docs/core.md)). The Mac app reads the screen as text, the model writes a few tool lines, and each line is checked against what really changed on the screen. No request words, app names or jobs are written into this loop.
+> - **It asks before risky steps.** Closing, deleting, sending, paying and commits need a yes. The Mac app checks this by itself, and the model cannot take the question away. Password fields are never read or typed into.
+> - **Hands-free voice that can answer only to its owner.** The voice check runs on the Mac, is off until you turn it on, and "Stop" works from any voice.
+> - **Tests from real failures**, in Python and Swift, with saved screens and whole requests on a pretend Mac.
+>
+> Still open: the newest voice changes need more use with a real microphone.
+>
+> <details>
+> <summary><b>Earlier fixes, one by one</b> (what was wrong, and the pull request)</summary>
 >
 > | Change | What was wrong | Pull request |
 > |---|---|---|
@@ -61,6 +73,8 @@
 > | Window sizes by voice ("make the left a little bigger", "60/40"), and finished steps are not repeated | Dragging a window edge failed, and a finished move ran again until told to stop | [#41](https://github.com/sravankumarpothuraju/freefall/pull/41) |
 > | ChatGPT-plan steps are faster, 146 phrasings are a fixed test list, the microphone reopens after audio changes, and pasting into a password field asks | A step took 3.7 s; 24 of the phrasings were not understood; hands-free could show "listening" and hear nothing | [#42](https://github.com/sravankumarpothuraju/freefall/pull/42) |
 > | Everyday Mac, IntelliJ, Claude and Chrome tab requests run from one shortcut table, and commit, push and closing a tab always ask first | On a list of 161 everyday phrasings, 55 were understood and 17 did the wrong thing, such as "open OrderService class" looking for an app | Branch `developer-commands` |
+>
+> </details>
 >
 > Everything else in this README describes the original project.
 
